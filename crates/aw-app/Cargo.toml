@@ -1,0 +1,19 @@
+[package]
+name = "aw-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rune.workspace = true
+aw-client.workspace = true
+aw-core.workspace = true
+aw-server.workspace = true
+aw-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+hostname.workspace = true
+ureq.workspace = true
+dirs.workspace = true
