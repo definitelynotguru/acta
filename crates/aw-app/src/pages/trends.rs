@@ -886,9 +886,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 active,
                 t,
                 move |s, _| {
-                    s.route = crate::routes::Route::Trends {
+                    s.set_route(crate::routes::Route::Trends {
                         host: Some(selected_host.clone()),
-                    };
+                    });
                     s.pages.trends.host_menu_open = false;
                     refresh_trends(s);
                 },

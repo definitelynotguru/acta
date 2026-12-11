@@ -712,9 +712,9 @@ fn bucket_row(_s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
         )
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             crate::pages::bucket_detail::prefetch(s, &link_id);
-            s.route = Route::Bucket {
+            s.set_route(Route::Bucket {
                 id: link_id.clone(),
-            };
+            });
         });
     el().key(format!("row-{id}"))
         .w_full()

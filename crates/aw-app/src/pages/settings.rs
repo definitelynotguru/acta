@@ -151,9 +151,9 @@ fn nav_item(
             t.surface_muted
         })
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            s.route = Route::Settings {
+            s.set_route(Route::Settings {
                 group: group.clone(),
-            };
+            });
         })
 }
 
@@ -1392,7 +1392,7 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
                         .key("goto-category-builder")
                         .cursor(Cursor::Pointer)
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.route = Route::CategoryBuilder;
+                            s.set_route(Route::CategoryBuilder);
                         }),
                 )
                 .child(text(" to quickly create categories from uncategorized activity.").font(type_::LABEL).color(t.text_muted)),

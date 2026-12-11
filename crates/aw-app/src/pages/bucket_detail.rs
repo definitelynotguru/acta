@@ -1867,7 +1867,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .focus_on_press()
                                 .press_on_return()
                                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                    s.route = Route::Buckets;
+                                    s.set_route(Route::Buckets);
                                 }),
                         ),
                 ),

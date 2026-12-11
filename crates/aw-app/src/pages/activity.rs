@@ -2064,7 +2064,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .cursor(Cursor::Pointer)
                         .ml(4.0)
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.route = Route::Buckets;
+                            s.set_route(Route::Buckets);
                         }),
                 ),
         );
@@ -2455,9 +2455,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .cursor(Cursor::Pointer)
                                         .ml(4.0)
                                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                            s.route = Route::Settings {
+                                            s.set_route(Route::Settings {
                                                 group: crate::routes::SettingsGroup::General,
-                                            };
+                                            });
                                         }),
                                 ),
                         )
@@ -2500,9 +2500,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .press_on_return()
                             .cursor(Cursor::Pointer)
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                s.route = Route::Settings {
+                                s.set_route(Route::Settings {
                                     group: crate::routes::SettingsGroup::Categorization,
-                                };
+                                });
                             }),
                     )
                     .child(

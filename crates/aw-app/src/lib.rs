@@ -58,6 +58,23 @@ pub struct AppState {
     pub updater: updater_ui::UpdaterState,
 }
 
+pub(crate) fn category_navigation_guard_needed(from: &Route, to: &Route, dirty: bool) -> bool {
+    dirty
+        && from != to
+        && matches!(from, Route::Settings { .. } | Route::CategoryBuilder)
+}
+
+fn confirm_unsaved_category_leave() -> bool {
+    rune::MessageDialog::warning(
+        "Your categories have unsaved changes, are you sure you want to leave?",
+    )
+    .title("Unsaved Changes")
+    .button(rune::MessageButton::default_action("Leave"))
+    .button(rune::MessageButton::cancel("Stay"))
+    .show()
+    == Some(0)
+}
+
 impl AppState {
     pub fn new(server_url: String) -> Self {
         Self {
@@ -84,7 +101,23 @@ impl AppState {
     }
 
     pub fn set_route(&mut self, route: Route) {
+        self.set_route_with_confirmation(route, confirm_unsaved_category_leave);
+    }
+
+    fn set_route_with_confirmation(
+        &mut self,
+        route: Route,
+        confirm_leave: impl FnOnce() -> bool,
+    ) {
         if self.route == route {
+            return;
+        }
+        if category_navigation_guard_needed(
+            &self.route,
+            &route,
+            self.pages.category_builder.editor.dirty,
+        ) && !confirm_leave()
+        {
             return;
         }
         let query_navigation = match &route {
@@ -871,8 +904,8 @@ pub fn spec() -> AppSpec<AppState> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppState, configured_landing_route, next_visible_clock_wake,
-        unsaved_category_close_response, visible_clock_slot,
+        AppState, category_navigation_guard_needed, configured_landing_route,
+        next_visible_clock_wake, unsaved_category_close_response, visible_clock_slot,
     };
     use crate::routes::Route;
 
@@ -905,6 +938,52 @@ mod tests {
             unsaved_category_close_response(true, false),
             rune::CloseResponse::Defer
         );
+    }
+
+    #[test]
+    fn category_navigation_guard_applies_when_leaving_settings_or_builder_dirty() {
+        assert!(category_navigation_guard_needed(
+            &Route::Settings {
+                group: crate::routes::SettingsGroup::General
+            },
+            &Route::Home,
+            true
+        ));
+        assert!(category_navigation_guard_needed(
+            &Route::CategoryBuilder,
+            &Route::Home,
+            true
+        ));
+        assert!(!category_navigation_guard_needed(
+            &Route::CategoryBuilder,
+            &Route::Home,
+            false
+        ));
+        assert!(!category_navigation_guard_needed(
+            &Route::Home,
+            &Route::CategoryBuilder,
+            true
+        ));
+    }
+
+    #[test]
+    fn dirty_category_navigation_can_be_cancelled_or_confirmed() {
+        let mut state = AppState::default();
+        state.route = Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+        };
+        state.pages.category_builder.editor.dirty = true;
+
+        state.set_route_with_confirmation(Route::Home, || false);
+        assert_eq!(
+            state.route,
+            Route::Settings {
+                group: crate::routes::SettingsGroup::Categorization
+            }
+        );
+
+        state.set_route_with_confirmation(Route::Home, || true);
+        assert_eq!(state.route, Route::Home);
     }
 
     #[test]

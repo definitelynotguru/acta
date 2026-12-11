@@ -543,9 +543,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .press_on_return()
                     .cursor(Cursor::Pointer)
                     .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        s.route = Route::Settings {
+                        s.set_route(Route::Settings {
                             group: SettingsGroup::General,
-                        };
+                        });
                     }),
             )
             .child(text(".").font(type_::SMALL.italic()).color(t.text)),
