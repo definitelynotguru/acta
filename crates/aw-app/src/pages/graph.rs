@@ -4,7 +4,7 @@ use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use rune::{
-    Color, Cx, El, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row, spacer, text,
+    Color, Cx, El, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row, spacer, text,
     text_input,
 };
 
@@ -35,6 +35,7 @@ pub struct State {
     pub query_time_seconds: f64,
     pub error: Option<String>,
     pub drag_origin: Option<(usize, f32, f32)>,
+    pub loader: Latest<(Vec<Event>, Vec<GNode>, Vec<GLink>, f64, Option<String>)>,
 }
 
 impl Default for State {
@@ -64,6 +65,7 @@ impl Default for State {
             query_time_seconds: 0.0,
             error: None,
             drag_origin: None,
+            loader: Latest::default(),
         }
     }
 }
@@ -139,6 +141,7 @@ pub fn generate_graph_query(s: &mut AppState) {
             Load::Ready(core) => Some(core),
             _ => None,
         }) else {
+            s.pages.graph.loader.cancel();
             s.pages.graph.error = Some("Activity data is still loading.".into());
             return;
         };
@@ -152,6 +155,7 @@ pub fn generate_graph_query(s: &mut AppState) {
             parse_date(&s.pages.graph.start_edit.text, false),
             parse_date(&s.pages.graph.stop_edit.text, true),
         ) else {
+            s.pages.graph.loader.cancel();
             s.pages.graph.error = Some("Invalid date range".into());
             return;
         };
@@ -211,63 +215,80 @@ pub fn generate_graph_query(s: &mut AppState) {
         (query, start, stop, cats, max_depth)
     };
     let (query, start, stop, cats, max_depth) = prepared;
-    let query_started = std::time::Instant::now();
-    match crate::api::query(&s.server_url, &query, vec![(start, stop)]) {
-        Ok(mut results) => {
-            let result = if results.is_empty() {
-                serde_json::Value::Array(Vec::new())
-            } else {
-                results.remove(0)
-            };
-            let mut events = result
-                .as_array()
-                .map(|items| {
-                    items
+    let exclude_uncategorized = s.pages.graph.exclude_uncategorized;
+    s.pages.graph.events.clear();
+    s.pages.graph.nodes.clear();
+    s.pages.graph.links.clear();
+    s.pages.graph.error = None;
+    s.pages.graph.generated = false;
+    s.pages.graph.loader.request(
+        (
+            s.server_url.clone(),
+            query,
+            start,
+            stop,
+            cats,
+            max_depth,
+            exclude_uncategorized,
+        ),
+        |(server_url, query, start, stop, cats, max_depth, exclude_uncategorized)| {
+            let query_started = std::time::Instant::now();
+            match crate::api::query(&server_url, &query, vec![(start, stop)]) {
+                Ok(mut results) => {
+                    let result = if results.is_empty() {
+                        serde_json::Value::Array(Vec::new())
+                    } else {
+                        results.remove(0)
+                    };
+                    let mut events = result
+                        .as_array()
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| {
+                                    serde_json::from_value::<Event>(item.clone()).ok()
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    events.sort_by_key(|event| event.timestamp);
+                    events.reverse();
+                    let categorized = events
                         .iter()
-                        .filter_map(|item| serde_json::from_value::<Event>(item.clone()).ok())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            events.sort_by_key(|event| event.timestamp);
-            events.reverse();
-            let categorized = events
-                .iter()
-                .cloned()
-                .map(|event| {
-                    let category = event_category(&event);
-                    (event, category)
-                })
-                .collect::<Vec<_>>();
-            let (mut nodes, links) = generate_graph(
-                &categorized,
-                max_depth,
-                s.pages.graph.exclude_uncategorized,
-                &cats,
-            );
-            // ForceGraph.vue's simulation is live, but the final rendered geometry is a stable
-            // node layout. Bake one canonical 640px-wide layout into the snapshot so drag edits
-            // persist across unrelated frame rebuilds.
-            layout_graph(&mut nodes, &links, 640.0);
-            s.pages.graph.events = events;
-            s.pages.graph.nodes = nodes;
-            s.pages.graph.links = links;
-            s.pages.graph.query_time_seconds = query_started.elapsed().as_secs_f64();
-            s.pages.graph.error = None;
-            s.pages.graph.generated = true;
-        }
-        Err(err) => {
-            s.pages.graph.events.clear();
-            s.pages.graph.nodes.clear();
-            s.pages.graph.links.clear();
-            s.pages.graph.query_time_seconds = query_started.elapsed().as_secs_f64();
-            s.pages.graph.error = Some(if err.is_empty() {
-                "The request failed.".into()
-            } else {
-                err
-            });
-            s.pages.graph.generated = true;
-        }
-    }
+                        .cloned()
+                        .map(|event| {
+                            let category = event_category(&event);
+                            (event, category)
+                        })
+                        .collect::<Vec<_>>();
+                    let (mut nodes, links) =
+                        generate_graph(&categorized, max_depth, exclude_uncategorized, &cats);
+                    // ForceGraph.vue's simulation is live, but the final rendered geometry is a
+                    // stable node layout. Bake one canonical 640px-wide layout into the snapshot
+                    // so drag edits persist across unrelated frame rebuilds.
+                    layout_graph(&mut nodes, &links, 640.0);
+                    (
+                        events,
+                        nodes,
+                        links,
+                        query_started.elapsed().as_secs_f64(),
+                        None,
+                    )
+                }
+                Err(err) => (
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    query_started.elapsed().as_secs_f64(),
+                    Some(if err.is_empty() {
+                        "The request failed.".into()
+                    } else {
+                        err
+                    }),
+                ),
+            }
+        },
+    );
 }
 
 fn generate_graph(
@@ -754,6 +775,21 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 },
             ));
         root = root.child(options);
+    }
+
+    if state.loader.is_pending() {
+        root = root.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .mt(16.0)
+                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                .child(
+                    text("Generating graph…")
+                        .font(type_::LABEL)
+                        .color(t.text_muted),
+                ),
+        );
     }
 
     if state.generated && state.error.is_none() {

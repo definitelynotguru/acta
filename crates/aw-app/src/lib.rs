@@ -213,6 +213,17 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((events, nodes, links, elapsed, error)) = s.pages.graph.loader.take() {
+        let state = &mut s.pages.graph;
+        state.events = events;
+        state.nodes = nodes;
+        state.links = links;
+        state.query_time_seconds = elapsed;
+        state.error = error;
+        state.generated = true;
+        tx.instant();
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -336,7 +347,8 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.timeline.category_loader.set_waker(waker.clone());
             s.pages.timeline.afk_loader.set_waker(waker.clone());
             s.pages.timeline.range_events_loader.set_waker(waker.clone());
-            s.pages.trends.loader.set_waker(waker);
+            s.pages.trends.loader.set_waker(waker.clone());
+            s.pages.graph.loader.set_waker(waker);
         }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)
