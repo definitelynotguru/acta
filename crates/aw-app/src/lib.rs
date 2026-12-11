@@ -46,6 +46,9 @@ pub struct AppState {
     pub module_alerts: std::collections::BTreeMap<String, ModuleAlertStatus>,
     pub module_alert_window: Option<WindowHandle>,
     pub embedded_server: Option<server::EmbeddedServer>,
+    /// Whole-second clock slot used to wake visible time-of-day/running-time
+    /// controls without repainting every frame on every route.
+    pub visible_clock_slot: i64,
 }
 
 impl AppState {
@@ -62,6 +65,7 @@ impl AppState {
             module_alerts: std::collections::BTreeMap::new(),
             module_alert_window: None,
             embedded_server: None,
+            visible_clock_slot: -1,
         }
     }
 
@@ -149,11 +153,31 @@ pub fn activity_route(host: &str) -> Route {
     }
 }
 
+fn visible_clock_slot(now: f64) -> i64 {
+    now.max(0.0).floor() as i64
+}
+
+fn next_visible_clock_wake(now: f64) -> std::time::Duration {
+    let now = now.max(0.0);
+    let fraction = now.fract();
+    let delay = if fraction == 0.0 { 1.0 } else { 1.0 - fraction };
+    std::time::Duration::from_secs_f64(delay.max(0.001))
+}
+
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.force_refresh {
         s.next_refresh = 0.0;
         changed = true;
+    }
+    if matches!(s.route, Route::Stopwatch) {
+        let slot = visible_clock_slot(now);
+        if slot != s.visible_clock_slot {
+            s.visible_clock_slot = slot;
+            tx.instant();
+            changed = true;
+        }
+        tx.wake_after(next_visible_clock_wake(now));
     }
     if let Some(result) = s.core_loader.take() {
         match result {
@@ -726,6 +750,26 @@ pub fn spec() -> AppSpec<AppState> {
         }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_visible_clock_wake, visible_clock_slot};
+
+    #[test]
+    fn visible_clock_advances_only_at_whole_seconds() {
+        assert_eq!(visible_clock_slot(10.0), 10);
+        assert_eq!(visible_clock_slot(10.999), 10);
+        assert_eq!(visible_clock_slot(11.0), 11);
+        assert_eq!(visible_clock_slot(-1.0), 0);
+    }
+
+    #[test]
+    fn visible_clock_wake_targets_next_whole_second() {
+        assert_eq!(next_visible_clock_wake(10.0).as_millis(), 1000);
+        assert_eq!(next_visible_clock_wake(10.25).as_millis(), 750);
+        assert_eq!(next_visible_clock_wake(10.999).as_millis(), 1);
     }
 }
 
