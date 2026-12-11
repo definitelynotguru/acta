@@ -383,6 +383,9 @@ fn modal_text_field(
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
+    let locale = locale.as_str();
+    let tr = |key: &'static str| crate::i18n::tr(locale, key);
     let st = &s.pages.category_builder;
     let ignored: Vec<String> = effective(s, "category_builder_ignored_words")
         .as_array()
@@ -406,7 +409,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .filter(|hostname| !hostname.is_empty() && *hostname != "unknown")
                 .next()
         })
-        .unwrap_or("Not selected")
+        .unwrap_or(tr("ui.categoryBuilder.notSelected"))
         .to_string();
     let today = chrono::Utc::now().date_naive();
     let start = today - chrono::Duration::days(1);
@@ -415,7 +418,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut list = col().w_full();
     if entries.is_empty() {
         list = list.child(
-            text("No words found in the selected time period")
+            text(tr("ui.categoryBuilder.noWords"))
                 .font(type_::BODY)
                 .color(t.text)
                 .w_full()
@@ -448,7 +451,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             )
             .child(word_button(
                 format!("create-{word}"),
-                "New rule",
+                tr("ui.categoryBuilder.newRule"),
                 rgb(40, 167, 69),
                 rgb(40, 167, 69),
                 rgb(255, 255, 255),
@@ -465,7 +468,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         // Append rule opens the same modal-style category picker as upstream.
         let append_control = col().child(word_button(
             format!("append-{word}"),
-            "Append rule",
+            tr("ui.categoryBuilder.appendRule"),
             rgb(255, 193, 7),
             rgb(255, 193, 7),
             rgb(33, 37, 41),
@@ -488,7 +491,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         word_row = word_row
             .child(word_button(
                 format!("ignore-{word}"),
-                "Ignore",
+                tr("ui.categoryBuilder.ignore"),
                 rgb(108, 117, 125),
                 rgb(108, 117, 125),
                 rgb(255, 255, 255),
@@ -512,9 +515,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(outline_button(
                 format!("show-{word}"),
                 if showing {
-                    "Hide events"
+                    tr("ui.categoryBuilder.hideEvents")
                 } else {
-                    "Show events"
+                    tr("ui.categoryBuilder.showEvents")
                 },
                 t,
                 move |s: &mut AppState, _tx: &mut Tx| {
@@ -535,8 +538,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 row()
                     .w_full()
                     .py(4.0)
-                    .child(text("Title").font(type_::SMALL).color(t.text).grow(1.0))
-                    .child(text("Duration").font(type_::SMALL).color(t.text)),
+                    .child(
+                        text(tr("ui.categoryBuilder.titleColumn"))
+                            .font(type_::SMALL)
+                            .color(t.text)
+                            .grow(1.0),
+                    )
+                    .child(
+                        text(tr("ui.categoryBuilder.duration"))
+                            .font(type_::SMALL)
+                            .color(t.text),
+                    ),
             );
             let mut grouped: HashMap<(String, String), f64> = HashMap::new();
             for (app, title, seconds) in &entry.examples {
@@ -579,10 +591,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .mt(12.0)
                 .child(
-                    text(format!(
-                        "Showing {} of {} words",
-                        visible.len(),
-                        entries.len()
+                    text(crate::i18n::interpolate(
+                        tr("ui.categoryBuilder.showingWords"),
+                        &[
+                            ("shown", visible.len().to_string().as_str()),
+                            ("total", entries.len().to_string().as_str()),
+                        ],
                     ))
                     .font(type_::SMALL)
                     .color(t.text_muted)
@@ -590,7 +604,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 )
                 .child(outline_button(
                     "words-show-more".into(),
-                    "Show more",
+                    tr("extraViews.categoryBuilder.showMore"),
                     t,
                     |s: &mut AppState, _tx: &mut Tx| {
                         s.pages.category_builder.visible_count += 10;
@@ -601,28 +615,54 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mut page = page_card("page-category_builder", t)
         .gap(10.0)
-        .child(page_title("Categorization helper", t))
+        .child(page_title(tr("ui.categoryBuilder.title"), t))
         .child(
-            text("This tool helps you create categories from your uncategorized time. It scans a recent window for the most common app/title words (by time, not count) so you can promote each one into a new category, append it to an existing rule, or ignore it. Words under 60s are hidden.")
+            text(tr("ui.categoryBuilder.intro"))
                 .font(type_::BODY)
                 .color(t.text)
                 .w_full()
                 .wrap(),
         )
         .child(
-            row().w_full().items_start()
+            row()
+                .w_full()
+                .items_start()
                 .child(
-                    col().grow(1.0).gap(1.0)
-                        .child(text("Options").font(rune::tok::TextStyle::new(12.8, 700.0)).color(t.text))
-                        .child(text(format!("Hostname: {hostname}")).font(type_::SMALL).color(t.text))
-                        .child(text(format!("Date range: {} - {}", start.format("%Y-%m-%d"), stop.format("%Y-%m-%d"))).font(type_::SMALL).color(t.text)),
+                    col()
+                        .grow(1.0)
+                        .gap(1.0)
+                        .child(
+                            text(tr("search.options"))
+                                .font(rune::tok::TextStyle::new(12.8, 700.0))
+                                .color(t.text),
+                        )
+                        .child(
+                            text(format!("{}: {hostname}", tr("ui.search.hostname")))
+                                .font(type_::SMALL)
+                                .color(t.text),
+                        )
+                        .child(
+                            text(format!(
+                                "{}: {} - {}",
+                                tr("extraViews.categoryBuilder.range"),
+                                start.format("%Y-%m-%d"),
+                                stop.format("%Y-%m-%d")
+                            ))
+                            .font(type_::SMALL)
+                            .color(t.text),
+                        ),
                 )
                 .child(outline_button(
                     "category-builder-options".into(),
-                    if st.show_options { "Hide options" } else { "Show options" },
+                    if st.show_options {
+                        tr("extraViews.categoryBuilder.hideOptions")
+                    } else {
+                        tr("extraViews.categoryBuilder.showOptions")
+                    },
                     t,
                     |s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.category_builder.show_options = !s.pages.category_builder.show_options;
+                        s.pages.category_builder.show_options =
+                            !s.pages.category_builder.show_options;
                     },
                 )),
         );
@@ -638,9 +678,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page = page
         .child(crate::shell::divider(t).mt(2.0))
         .child(
-            text("Common words in \"Uncategorized\" events")
-                .font(type_::H5)
-                .color(t.text),
+            text(crate::i18n::interpolate(
+                tr("ui.categoryBuilder.commonWords"),
+                &[("category", "Uncategorized")],
+            ))
+            .font(type_::H5)
+            .color(t.text),
         )
         .child(list);
 
@@ -653,23 +696,30 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .gap(8.0)
                 .child(
-                    text(format!("{} ignored words", ignored.len()))
-                        .font(type_::SMALL)
-                        .color(t.text_muted),
+                    text(crate::i18n::interpolate(
+                        tr("extraViews.categoryBuilder.ignoredWords"),
+                        &[("count", ignored.len().to_string().as_str())],
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.text_muted),
                 )
                 .child(
-                    text(if st.show_ignored { "Hide" } else { "Show" })
-                        .font(type_::LABEL)
-                        .color(t.primary)
-                        .key("toggle-ignored")
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.category_builder.show_ignored =
-                                !s.pages.category_builder.show_ignored;
-                        }),
+                    text(if st.show_ignored {
+                        tr("extraViews.categoryBuilder.hide")
+                    } else {
+                        tr("extraViews.categoryBuilder.show")
+                    })
+                    .font(type_::LABEL)
+                    .color(t.primary)
+                    .key("toggle-ignored")
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.pages.category_builder.show_ignored =
+                            !s.pages.category_builder.show_ignored;
+                    }),
                 )
                 .child(
-                    text("Reset")
+                    text(tr("extraViews.categoryBuilder.reset"))
                         .font(type_::LABEL)
                         .color(t.primary)
                         .key("reset-ignored")
@@ -692,7 +742,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(spacer())
                         .child(outline_button(
                             format!("unignore-{word}"),
-                            "Unignore",
+                            tr("extraViews.categoryBuilder.unignore"),
                             t,
                             move |s: &mut AppState, _tx: &mut Tx| {
                                 let current: Vec<String> =
@@ -725,24 +775,28 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .py(14.0)
             .child(modal_text_field(
                 "category-builder-name",
-                "Name",
+                tr("ui.categoryEditor.name"),
                 &editor.edit_name,
                 |s: &mut AppState| &mut s.pages.category_builder.editor.edit_name,
                 t,
             ))
             .child(modal_text_field(
                 "category-builder-regex",
-                "Rule",
+                tr("ui.categoryEditor.pattern"),
                 &editor.edit_regex,
                 |s: &mut AppState| &mut s.pages.category_builder.editor.edit_regex,
                 t,
             ))
             .child(
-                text(if editor.edit_ignore_case {
-                    "☑ Case insensitive"
-                } else {
-                    "☐ Case insensitive"
-                })
+                text(format!(
+                    "{} {}",
+                    if editor.edit_ignore_case {
+                        "☑"
+                    } else {
+                        "☐"
+                    },
+                    tr("ui.categoryEditor.caseInsensitive")
+                ))
                 .font(type_::LABEL)
                 .color(t.text)
                 .key("category-builder-ignore-case")
@@ -755,13 +809,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let pattern = editor.edit_regex.text.clone();
         if !valid_rule_regex(&pattern) {
             body = body.child(
-                text("Invalid regular expression")
+                text(tr("settings.activePattern.invalid"))
                     .font(type_::SMALL)
                     .color(t.danger),
             );
         } else if regex_is_broad(&pattern) {
             body = body.child(
-                text("Warning: this pattern is very broad")
+                text(tr("settings.activePattern.tooBroad"))
                     .font(type_::SMALL)
                     .color(t.warning),
             );
@@ -795,6 +849,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 rgb(255, 255, 255),
                 t.primary,
                 |s: &mut AppState, _tx: &mut Tx| {
+                    let locale = crate::effective_locale(s);
                     let server = effective_classes(s);
                     let editor = &mut s.pages.category_builder.editor;
                     let name = editor.edit_name.text.trim().to_string();
@@ -803,7 +858,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         return;
                     }
                     if !valid_rule_regex(&editor.edit_regex.text) {
-                        editor.status = "Invalid regular expression".into();
+                        editor.status = crate::i18n::tr(&locale, "settings.activePattern.invalid").into();
                         return;
                     }
                     editor.ensure_loaded(server);
@@ -828,7 +883,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.category_builder.creating_word = None;
                 },
             ));
-        page = page.child(modal_frame("New category", t, body, buttons));
+        page = page.child(modal_frame(
+            tr("ui.categoryEditor.editTitle"),
+            t,
+            body,
+            buttons,
+        ));
     }
 
     if st.append_open.is_some() {
@@ -865,41 +925,41 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .px(16.0)
             .py(14.0)
             .child(
-                text("Select category to append rule to")
+                text(tr("ui.categoryBuilder.rule"))
                     .font(type_::LABEL)
                     .color(t.text_muted),
             )
             .child(options)
             .child(modal_text_field(
                 "category-builder-append-word",
-                "Word",
+                tr("ui.categoryBuilder.word"),
                 &st.append_draft,
                 |s: &mut AppState| &mut s.pages.category_builder.append_draft,
                 t,
             ));
         if draft_valid {
             body = body.child(
-                text("Valid regular expression")
+                text(tr("ui.categoryBuilder.valid"))
                     .font(type_::SMALL)
                     .color(t.success),
             );
             if regex_is_broad(&draft) {
                 body = body.child(
-                    text("Warning: this pattern is very broad")
+                    text(tr("extraViews.categoryBuilder.tooBroad"))
                         .font(type_::SMALL)
                         .color(t.warning),
                 );
             }
         } else {
             body = body.child(
-                text("Invalid regular expression")
+                text(tr("extraViews.categoryBuilder.invalid"))
                     .font(type_::SMALL)
                     .color(t.danger),
             );
         }
         if st.append_category.is_none() {
             body = body.child(
-                text("A category is required")
+                text(tr("ui.categoryBuilder.categoryRequired"))
                     .font(type_::SMALL)
                     .color(t.danger),
             );
@@ -937,12 +997,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     let pattern = s.pages.category_builder.append_draft.text.clone();
                     let selected = s.pages.category_builder.append_category.clone();
                     if pattern.trim().is_empty() || !valid_rule_regex(&pattern) {
-                        s.pages.category_builder.editor.status =
-                            "Invalid regular expression".into();
+                        let invalid = crate::i18n::tr(
+                            &crate::effective_locale(s),
+                            "extraViews.categoryBuilder.invalid",
+                        );
+                        s.pages.category_builder.editor.status = invalid.into();
                         return;
                     }
                     let Some(cat_key) = selected else {
-                        s.pages.category_builder.editor.status = "A category is required".into();
+                        let required = crate::i18n::tr(
+                            &crate::effective_locale(s),
+                            "ui.categoryBuilder.categoryRequired",
+                        );
+                        s.pages.category_builder.editor.status = required.into();
                         return;
                     };
                     let server = effective_classes(s);
@@ -965,7 +1032,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.category_builder.append_category = None;
                 },
             ));
-        page = page.child(modal_frame("Append rule", t, body, buttons));
+        page = page.child(modal_frame(
+            tr("ui.categoryBuilder.appendRule"),
+            t,
+            body,
+            buttons,
+        ));
     }
 
     page

@@ -5,11 +5,12 @@ use crate::AppState;
 use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme, path: &str) -> El {
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme, _path: &str) -> El {
+    let locale = crate::effective_locale(s);
     page_card("page-not-found", t)
-        .child(page_title("Not Found", t))
+        .child(page_title(crate::i18n::tr(&locale, "notFound.title"), t))
         .child(
-            text(format!("No ActivityWatch route exists for {path}"))
+            text(crate::i18n::tr(&locale, "notFound.hint"))
                 .font(type_::BODY)
                 .color(t.text_muted)
                 .mt(14.0),
