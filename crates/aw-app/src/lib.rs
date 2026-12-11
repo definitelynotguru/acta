@@ -395,6 +395,86 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
+    if let Some(answer) = s.pages.alerts.check_loader.take() {
+        crate::pages::alerts::apply_check_answer(&mut s.pages.alerts, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.alerts.save_loader.take() {
+        crate::pages::alerts::apply_save_answer(&mut s.pages.alerts, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((key, result)) = s.pages.report.loader.take() {
+        crate::pages::report::apply_result(s, key, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((key, result)) = s.pages.work_report.loader.take() {
+        crate::pages::work_report::apply_result(s, key, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((key, result)) = s.pages.billing.loader.take() {
+        crate::pages::billing::apply_result(s, key, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((request, result)) = s.pages.buckets.export_loader.take() {
+        crate::pages::buckets::apply_export_answer(s, request, result, tx);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((request, result)) = s.pages.buckets.export_write_loader.take() {
+        crate::pages::buckets::apply_export_write_answer(s, request, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((request, result)) = s.pages.buckets.import_loader.take() {
+        crate::pages::buckets::apply_import_answer(s, request, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((request, result)) = s.pages.buckets.delete_loader.take() {
+        crate::pages::buckets::apply_delete_answer(s, request, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.query.saved_query_mutation_loader.take() {
+        crate::pages::query::apply_saved_query_mutation(s, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.category_builder.editor.settings_write_loader.take() {
+        crate::pages::settings::categories::apply_settings_write_answer(s, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.category_builder.editor.classes_write_loader.take() {
+        crate::pages::settings::categories::apply_classes_write_answer(s, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.category_builder.editor.import_loader.take() {
+        crate::pages::settings::categories::apply_import_answer(s, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.category_builder.editor.export_loader.take() {
+        crate::pages::settings::categories::apply_export_answer(s, answer);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((snapshot, kind, result)) = s.pages.activity.views_save_loader.take() {
+        crate::pages::activity::apply_views_save_answer(s, snapshot, kind, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((edited_view_id, result)) = s.pages.activity.views_reload_loader.take() {
+        crate::pages::activity::apply_views_reload_answer(s, edited_view_id, result);
+        tx.instant();
+        changed = true;
+    }
     if s.pages.ai_summary.copied
         && s.pages
             .ai_summary
@@ -436,25 +516,55 @@ pub fn async_work_pending(s: &AppState) -> bool {
         || s.pages.bucket_detail.edit_load_loader.is_pending()
         || s.pages.bucket_detail.edit_mutation_loader.is_pending()
         || s.pages.ai_summary.loader.is_pending()
+        || s.pages.activity.views_save_loader.is_pending()
+        || s.pages.activity.views_reload_loader.is_pending()
+        || s.pages.alerts.check_loader.is_pending()
+        || s.pages.alerts.save_loader.is_pending()
+        || s.pages.report.loader.is_pending()
+        || s.pages.work_report.loader.is_pending()
+        || s.pages.billing.loader.is_pending()
+        || s.pages.buckets.export_loader.is_pending()
+        || s.pages.buckets.export_write_loader.is_pending()
+        || s.pages.buckets.import_loader.is_pending()
+        || s.pages.buckets.delete_loader.is_pending()
+        || s.pages.query.saved_query_mutation_loader.is_pending()
+        || s.pages
+            .category_builder
+            .editor
+            .settings_write_loader
+            .is_pending()
+        || s.pages
+            .category_builder
+            .editor
+            .classes_write_loader
+            .is_pending()
+        || s.pages.category_builder.editor.import_loader.is_pending()
+        || s.pages.category_builder.editor.export_loader.is_pending()
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     shell::shell(s, cx, theme(false))
 }
 
-fn fixture_state(route: Route) -> impl Fn(&mut AppState) {
+fn server_scene_state(route: Route) -> impl Fn(&mut AppState) {
     move |s: &mut AppState| {
+        // Oracle scenes are rendered against a real server. Do not substitute
+        // the static fixture core here: pages with independent time controls
+        // (notably Timeline's trailing "last duration" range) otherwise mix
+        // fixture-day rows with wall-clock query ranges. Restart the core load
+        // for the scene route and let `--settle` drain it before capture.
         s.core_loader.cancel();
         s.route = route.clone();
-        s.core = Load::Ready(fixtures::core_fixture());
-        s.next_refresh = f64::MAX;
+        s.core = Load::Loading;
+        s.force_refresh = true;
+        s.next_refresh = 0.0;
     }
 }
 
 macro_rules! scene {
     ($name:ident, $route:expr) => {
         fn $name(s: &mut AppState) {
-            fixture_state($route)(s)
+            server_scene_state($route)(s)
         }
     };
 }
@@ -573,6 +683,44 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages
                 .bucket_detail
                 .edit_mutation_loader
+                .set_waker(waker.clone());
+            s.pages.alerts.check_loader.set_waker(waker.clone());
+            s.pages.alerts.save_loader.set_waker(waker.clone());
+            s.pages.report.loader.set_waker(waker.clone());
+            s.pages.work_report.loader.set_waker(waker.clone());
+            s.pages.billing.loader.set_waker(waker.clone());
+            s.pages.buckets.export_loader.set_waker(waker.clone());
+            s.pages.buckets.export_write_loader.set_waker(waker.clone());
+            s.pages.buckets.import_loader.set_waker(waker.clone());
+            s.pages.buckets.delete_loader.set_waker(waker.clone());
+            s.pages
+                .query
+                .saved_query_mutation_loader
+                .set_waker(waker.clone());
+            s.pages
+                .category_builder
+                .editor
+                .settings_write_loader
+                .set_waker(waker.clone());
+            s.pages
+                .category_builder
+                .editor
+                .classes_write_loader
+                .set_waker(waker.clone());
+            s.pages
+                .category_builder
+                .editor
+                .import_loader
+                .set_waker(waker.clone());
+            s.pages
+                .category_builder
+                .editor
+                .export_loader
+                .set_waker(waker.clone());
+            s.pages.activity.views_save_loader.set_waker(waker.clone());
+            s.pages
+                .activity
+                .views_reload_loader
                 .set_waker(waker.clone());
             s.pages.ai_summary.loader.set_waker(waker);
         }),

@@ -2,8 +2,9 @@ use std::cell::RefCell;
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{Local, NaiveDate, TimeZone, Utc};
-use rune::{Cx, El, TextEdit, col, el, row, spacer, text};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use rune::{Cx, El, Latest, TextEdit, col, el, row, spacer, text};
+use rune_kit::{Kit, Spinner};
 use serde_json::json;
 
 use crate::AppState;
@@ -18,6 +19,8 @@ use productivity_ui::{
     alert, button, choice_row, field_label, hairline_el, input, outline_button, save_text_file,
     select_menu, table_header, table_row,
 };
+
+pub(crate) type ReportLoad = (String, Result<(Vec<Event>, u128), String>);
 
 pub struct State {
     pub pattern: TextEdit,
@@ -36,6 +39,11 @@ pub struct State {
     result: RefCell<Vec<Event>>,
     error: RefCell<String>,
     query_ms: RefCell<Option<u128>>,
+    /// Latest canonical report query. The answer key is a fingerprint of every
+    /// control and core input that shaped the request, so central polling can
+    /// discard it when the user edited the report inputs while it was running.
+    pub loader: Latest<ReportLoad>,
+    pub generating: bool,
 }
 
 impl Default for State {
@@ -55,6 +63,8 @@ impl Default for State {
             result: RefCell::new(Vec::new()),
             error: RefCell::new(String::new()),
             query_ms: RefCell::new(None),
+            loader: Latest::default(),
+            generating: false,
         }
     }
 }
@@ -94,13 +104,61 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
     Some((window?, afk.unwrap_or_default()))
 }
 
-fn generate_report(s: &mut AppState) {
+fn input_key_with_core(s: &AppState, core: &crate::model::CoreData) -> Option<String> {
     let state = &s.pages.report;
-    state.error.borrow_mut().clear();
-    state.query_ms.borrow_mut().take();
+    let hosts = core.hostnames();
+    let host = hosts
+        .get(state.host_index)
+        .or_else(|| hosts.first())
+        .cloned()
+        .unwrap_or_default();
+    let (window_bucket, afk_bucket) = host_buckets(core, &host)?;
+    let classes = if state.mode_index == 1 {
+        serde_json::Value::Null
+    } else {
+        core.settings
+            .get("classes")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    };
+    Some(
+        json!({
+            "server_url": s.server_url.as_str(),
+            "host_index": state.host_index,
+            "host": host,
+            "window_bucket": window_bucket,
+            "afk_bucket": afk_bucket,
+            "start": state.start.text.as_str(),
+            "end": state.end.text.as_str(),
+            "filter_afk": state.filter_afk,
+            "mode_index": state.mode_index,
+            "pattern": state.pattern.text.as_str(),
+            "selected_categories": &state.selected_categories,
+            "classes": classes,
+        })
+        .to_string(),
+    )
+}
+
+/// Fingerprint of the report inputs as they currently stand. Central polling
+/// compares this with the key carried by a worker answer before applying it.
+pub(crate) fn current_input_key(s: &AppState) -> Option<String> {
+    input_key_with_core(s, s.core_ready()?)
+}
+
+#[derive(Debug)]
+struct PreparedReport {
+    key: String,
+    server_url: String,
+    query: String,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+}
+
+fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
+    let state = &s.pages.report;
     let Some(core) = s.core_ready() else {
-        *state.error.borrow_mut() = "The request failed.".into();
-        return;
+        return Err("The request failed.".into());
     };
     let hosts = core.hostnames();
     let host = hosts
@@ -109,15 +167,13 @@ fn generate_report(s: &mut AppState) {
         .cloned()
         .unwrap_or_default();
     let Some((window_bucket, afk_bucket)) = host_buckets(core, &host) else {
-        *state.error.borrow_mut() = "No window-watcher bucket found for the selected host.".into();
-        return;
+        return Err("No window-watcher bucket found for the selected host.".into());
     };
     let (fallback_start, fallback_end) = local_day_range(Local::now());
     let start = parse_day(&state.start.text, false).unwrap_or(fallback_start);
     let end = parse_day(&state.end.text, true).unwrap_or(fallback_end);
     if end <= start {
-        *state.error.borrow_mut() = "Report end must be after its start.".into();
-        return;
+        return Err("Report end must be after its start.".into());
     }
     // `SelectCategoriesOrPattern` either emits the custom regex as a synthetic
     // `searched` category, or emits every selected category plus descendants
@@ -125,8 +181,7 @@ fn generate_report(s: &mut AppState) {
     let (rules_value, filter_paths) = if state.mode_index == 1 {
         let pattern = state.pattern.text.trim().to_string();
         if pattern.is_empty() {
-            *state.error.borrow_mut() = "Choose a category or enter a regular expression.".into();
-            return;
+            return Err("Choose a category or enter a regular expression.".into());
         }
         (
             json!([[["searched"], {"type":"regex","regex":pattern}]]),
@@ -156,8 +211,7 @@ fn generate_report(s: &mut AppState) {
             })
             .collect::<Vec<_>>();
         if selected.is_empty() {
-            *state.error.borrow_mut() = "Choose a category or enter a regular expression.".into();
-            return;
+            return Err("Choose a category or enter a regular expression.".into());
         }
         let rules = selected
             .iter()
@@ -189,25 +243,85 @@ fn generate_report(s: &mut AppState) {
     query.push_str(&format!(
         "events = categorize(events, {categories});\nevents = filter_keyvals(events, \"$category\", {filter_categories});\nRETURN = events;"
     ));
-    let started = std::time::Instant::now();
-    match client_for(&s.server_url).and_then(|client| {
-        client
-            .query(&query, vec![(start, end)])
-            .map_err(|err| err.to_string())
-    }) {
-        Ok(mut values) => {
-            let mut events = values
-                .pop()
-                .and_then(|value| serde_json::from_value::<Vec<Event>>(value).ok())
-                .unwrap_or_default();
-            // Upstream displays newest events first (`orderBy timestamp desc`).
-            events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    Ok(PreparedReport {
+        key: input_key_with_core(s, core).unwrap_or_default(),
+        server_url: s.server_url.clone(),
+        query,
+        start,
+        end,
+    })
+}
+
+fn generate_report(s: &mut AppState) {
+    {
+        let state = &s.pages.report;
+        state.error.borrow_mut().clear();
+        state.query_ms.borrow_mut().take();
+    }
+    let prepared = match prepare_report(s) {
+        Ok(prepared) => prepared,
+        Err(message) => {
+            let state = &mut s.pages.report;
+            state.loader.cancel();
+            state.generating = false;
+            *state.error.borrow_mut() = message;
+            return;
+        }
+    };
+    s.pages.report.generating = true;
+    s.pages.report.loader.request(
+        (
+            prepared.server_url,
+            prepared.key,
+            prepared.query,
+            prepared.start,
+            prepared.end,
+        ),
+        |(server_url, key, query, start, end)| {
+            let started = std::time::Instant::now();
+            let result = client_for(&server_url)
+                .and_then(|client| {
+                    client
+                        .query(&query, vec![(start, end)])
+                        .map_err(|err| err.to_string())
+                })
+                .map(|mut values| {
+                    let mut events = values
+                        .pop()
+                        .and_then(|value| serde_json::from_value::<Vec<Event>>(value).ok())
+                        .unwrap_or_default();
+                    // Upstream displays newest events first (`orderBy timestamp desc`).
+                    events.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+                    (events, started.elapsed().as_millis())
+                });
+            (key, result)
+        },
+    );
+}
+
+/// Apply one worker answer on the UI thread. Answers whose inputs no longer
+/// match the page controls are dropped, but still end the generating state:
+/// the superseded network answer itself can never be rolled back or reused.
+pub(crate) fn apply_result(
+    s: &mut AppState,
+    key: String,
+    result: Result<(Vec<Event>, u128), String>,
+) {
+    let current_key = current_input_key(s);
+    let state = &mut s.pages.report;
+    state.generating = false;
+    if current_key.as_deref() != Some(key.as_str()) {
+        return;
+    }
+    match result {
+        Ok((events, query_ms)) => {
             *state.result.borrow_mut() = events;
-            *state.query_ms.borrow_mut() = Some(started.elapsed().as_millis());
+            *state.query_ms.borrow_mut() = Some(query_ms);
+            state.error.borrow_mut().clear();
         }
         Err(err) => {
             state.result.borrow_mut().clear();
-            *state.error.borrow_mut() = err.to_string();
+            *state.error.borrow_mut() = err;
         }
     }
 }
@@ -597,6 +711,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
 
+    if state.generating {
+        let kit = Kit::neutral(false);
+        page = page.child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .mt(8.0)
+                .child(Spinner::new().size(16.0).color(t.text).build(&kit))
+                .child(text("Searching...").font(type_::BODY).color(t.text)),
+        );
+    }
+
     if !events.is_empty() {
         let seconds = query_ms
             .map(|ms| format!("{:.2}", ms as f64 / 1000.0))
@@ -835,9 +961,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{category_csv_value, csv_cell, report_csv};
+    use super::{
+        apply_result, category_csv_value, csv_cell, current_input_key, prepare_report, report_csv,
+    };
     use aw_models::Event;
     use serde_json::json;
+
+    fn fixture_app() -> crate::AppState {
+        let mut app = crate::AppState::new("http://127.0.0.1:5600".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app
+    }
 
     #[test]
     fn csv_formula_neutralization_includes_leading_spreadsheet_whitespace() {
@@ -859,5 +993,70 @@ mod tests {
         assert_eq!(category_csv_value(&event), "Work,Programming");
         let csv = report_csv(&[event]);
         assert!(csv.contains("\"Work,Programming\""));
+    }
+
+    #[test]
+    fn input_key_tracks_report_control_changes() {
+        let mut app = fixture_app();
+        let key = current_input_key(&app).unwrap();
+        assert_eq!(key, current_input_key(&app).unwrap());
+        app.pages.report.filter_afk = false;
+        assert_ne!(key, current_input_key(&app).unwrap());
+        app.pages.report.filter_afk = true;
+        assert_eq!(key, current_input_key(&app).unwrap());
+        app.pages
+            .report
+            .start
+            .replace_text("2000-01-01".to_string());
+        assert_ne!(key, current_input_key(&app).unwrap());
+    }
+
+    #[test]
+    fn apply_result_discards_answer_after_inputs_change() {
+        let mut app = fixture_app();
+        let stale_key = current_input_key(&app).unwrap();
+        app.pages.report.generating = true;
+        app.pages.report.filter_afk = false;
+        let event = Event::new(
+            chrono::Utc::now(),
+            chrono::Duration::seconds(42),
+            json!({"app":"code","title":"x"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        apply_result(&mut app, stale_key, Ok((vec![event.clone()], 12)));
+        assert!(!app.pages.report.generating);
+        assert!(app.pages.report.result.borrow().is_empty());
+        assert!(app.pages.report.query_ms.borrow().is_none());
+
+        let current_key = current_input_key(&app).unwrap();
+        apply_result(&mut app, current_key, Ok((vec![event], 12)));
+        assert_eq!(app.pages.report.result.borrow().len(), 1);
+        assert_eq!(*app.pages.report.query_ms.borrow(), Some(12));
+    }
+
+    #[test]
+    fn prepare_custom_regex_query_preserves_expansion_afk_and_period_validation() {
+        let mut app = fixture_app();
+        app.pages.report.mode_index = 1;
+        app.pages
+            .report
+            .pattern
+            .replace_text("Work|Code".to_string());
+        let prepared = prepare_report(&app).unwrap();
+        assert!(prepared.query.contains("filter_period_intersect"));
+        assert!(prepared.query.contains("[\"searched\"]"));
+        assert!(prepared.query.contains("\"regex\":\"Work|Code\""));
+
+        app.pages
+            .report
+            .start
+            .replace_text("2000-01-02".to_string());
+        app.pages.report.end.replace_text("2000-01-01".to_string());
+        assert_eq!(
+            prepare_report(&app).unwrap_err(),
+            "Report end must be after its start."
+        );
     }
 }

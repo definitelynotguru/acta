@@ -1,9 +1,7 @@
-use std::cell::RefCell;
-
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{Datelike, Local, TimeZone, Utc};
-use rune::{Cx, El, col, el, row, text};
+use rune::{Cx, El, Latest, col, el, row, text};
 use serde_json::json;
 
 use crate::AppState;
@@ -20,11 +18,21 @@ use productivity_ui::{
 };
 
 #[derive(Clone, serde::Serialize)]
-struct DayRow {
+pub struct DayRow {
     date: String,
     duration: f64,
     sessions: usize,
     avg_session: f64,
+}
+
+/// One completed work-report calculation. The input snapshot travels with the
+/// rows so exports describe the calculation that produced them, matching
+/// upstream's `calculationParameters` behavior even if the controls change later.
+pub struct WorkReportOutput {
+    rows: Vec<DayRow>,
+    categories: Vec<Vec<String>>,
+    break_minutes: i64,
+    date_range: usize,
 }
 
 pub struct State {
@@ -38,9 +46,14 @@ pub struct State {
     pub selected_categories: Vec<Vec<String>>,
     pub break_minutes: i64,
     pub date_range: usize,
-    rows: RefCell<Vec<DayRow>>,
-    error: RefCell<String>,
-    loading: RefCell<bool>,
+    rows: Vec<DayRow>,
+    error: String,
+    loading: bool,
+    export_categories: Vec<Vec<String>>,
+    export_break_minutes: i64,
+    export_date_range: usize,
+    /// Background work-report query. Answers are `(input key, result)`.
+    pub loader: Latest<(String, Result<WorkReportOutput, String>)>,
 }
 
 impl Default for State {
@@ -51,9 +64,13 @@ impl Default for State {
             selected_categories: vec![vec!["Work".into()]],
             break_minutes: 5,
             date_range: 0,
-            rows: RefCell::new(Vec::new()),
-            error: RefCell::new(String::new()),
-            loading: RefCell::new(false),
+            rows: Vec::new(),
+            error: String::new(),
+            loading: false,
+            export_categories: vec![vec!["Work".into()]],
+            export_break_minutes: 5,
+            export_date_range: 0,
+            loader: Latest::default(),
         }
     }
 }
@@ -165,7 +182,185 @@ fn summarize_sessions(events: &[Event], break_seconds: f64) -> (f64, usize) {
     (bridged, sessions)
 }
 
+#[derive(Debug)]
+struct PreparedReport {
+    key: String,
+    server_url: String,
+    query: String,
+    timeperiods: Vec<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>,
+    break_minutes: i64,
+    selected_categories: Vec<Vec<String>>,
+    date_range: usize,
+}
+
+fn report_input_key(
+    server_url: &str,
+    selected_hosts: &[String],
+    selected_categories: &[Vec<String>],
+    break_minutes: i64,
+    date_range: usize,
+    query: &str,
+    timeperiods: &[(chrono::DateTime<Utc>, chrono::DateTime<Utc>)],
+) -> String {
+    json!({
+        "serverUrl": server_url,
+        "hosts": selected_hosts,
+        "categories": selected_categories,
+        "breakTime": break_minutes,
+        "dateRange": date_range,
+        "query": query,
+        "timeperiods": timeperiods
+            .iter()
+            .map(|(start, end)| [start.timestamp_millis(), end.timestamp_millis()])
+            .collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+/// Validate the controls and prepare the comparatively cheap query inputs on the
+/// UI thread. Validation failure is synchronous exactly as upstream's preflight
+/// checks are; only the server round-trip and row aggregation move to `Latest`.
+fn prepare_calculation(s: &AppState) -> Result<PreparedReport, String> {
+    let state = &s.pages.work_report;
+    let core = s
+        .core_ready()
+        .ok_or_else(|| "The request failed.".to_string())?;
+    if state.selected_hosts.is_empty() {
+        return Err("Please select at least one host.".to_string());
+    }
+    if state.selected_categories.is_empty() {
+        return Err("Select at least one category.".into());
+    }
+    let mut host_buckets_selected = Vec::new();
+    let mut unsupported = Vec::new();
+    for host in &state.selected_hosts {
+        if let Some(pair) = host_buckets(core, host) {
+            host_buckets_selected.push((host.clone(), pair));
+        } else {
+            unsupported.push(host.clone());
+        }
+    }
+    if host_buckets_selected.is_empty() {
+        return Err(format!(
+            "The selected hosts are missing aw-watcher-afk buckets and can't be included in Work Report: {}",
+            unsupported.join(", ")
+        ));
+    }
+    let categories = classes_for_query(&core.settings)
+        .to_string()
+        .replace("\\\\", "\\");
+    // Auto-expand selected parents to all descendants with rules. The
+    // selected root itself is included even when it has no direct rule.
+    let mut expanded = state.selected_categories.clone();
+    if let Some(classes) = core.settings.get("classes").and_then(|v| v.as_array()) {
+        for class in classes {
+            let Some(path_value) = class.get("name").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let path: Vec<String> = path_value
+                .iter()
+                .filter_map(|part| part.as_str().map(str::to_string))
+                .collect();
+            if path.is_empty() || expanded.contains(&path) {
+                continue;
+            }
+            if state.selected_categories.iter().any(|selected| {
+                selected.len() < path.len()
+                    && selected
+                        .iter()
+                        .enumerate()
+                        .all(|(index, part)| path.get(index) == Some(part))
+            }) {
+                expanded.push(path);
+            }
+        }
+    }
+    let filter =
+        serde_json::Value::Array(expanded.iter().map(|path| json!(path)).collect()).to_string();
+    let mut query = String::new();
+    for (index, (_host, (window, afk))) in host_buckets_selected.iter().enumerate() {
+        query.push_str(&format!(
+            "events_{index} = flood(query_bucket({window:?}));\nnot_afk_{index} = flood(query_bucket({afk:?}));\nnot_afk_{index} = filter_keyvals(not_afk_{index}, \"status\", [\"not-afk\"]);\nevents_{index} = filter_period_intersect(events_{index}, not_afk_{index});\nevents_{index} = categorize(events_{index}, {categories});\nevents_{index} = filter_keyvals(events_{index}, \"$category\", {filter});\n"
+        ));
+    }
+    query.push_str("events = [];\n");
+    for index in 0..host_buckets_selected.len() {
+        query.push_str(&format!(
+            "events = union_no_overlap(events, events_{index});\n"
+        ));
+    }
+    query.push_str(
+        "duration = sum_durations(events);\nRETURN = {\"events\": events, \"duration\": duration};",
+    );
+    let timeperiods = periods(state.date_range, start_of_day_offset(&core.settings));
+    let key = report_input_key(
+        &s.server_url,
+        &state.selected_hosts,
+        &state.selected_categories,
+        state.break_minutes,
+        state.date_range,
+        &query,
+        &timeperiods,
+    );
+    Ok(PreparedReport {
+        key,
+        server_url: s.server_url.clone(),
+        query,
+        timeperiods,
+        break_minutes: state.break_minutes,
+        selected_categories: state.selected_categories.clone(),
+        date_range: state.date_range,
+    })
+}
+
+/// Fingerprint of the work-report inputs as they currently stand. Central
+/// polling compares this with the key carried by a worker answer before applying it.
+pub(crate) fn current_input_key(s: &AppState) -> Option<String> {
+    prepare_calculation(s).ok().map(|prepared| prepared.key)
+}
+
+fn execute_report(input: PreparedReport) -> Result<WorkReportOutput, String> {
+    let results = client_for(&input.server_url)?
+        .query(&input.query, input.timeperiods.clone())
+        .map_err(|err| err.to_string())?;
+    let mut rows = Vec::new();
+    for ((start, _), result) in input.timeperiods.iter().zip(results.into_iter()) {
+        let events = result
+            .get("events")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
+            .unwrap_or_default();
+        let base = result
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let (bridged, sessions) = summarize_sessions(&events, (input.break_minutes * 60) as f64);
+        let duration = base + bridged;
+        rows.push(DayRow {
+            date: start.with_timezone(&Local).format("%Y-%m-%d").to_string(),
+            duration,
+            sessions,
+            avg_session: if sessions > 0 {
+                duration / sessions as f64
+            } else {
+                0.0
+            },
+        });
+    }
+    Ok(WorkReportOutput {
+        rows,
+        categories: input.selected_categories,
+        break_minutes: input.break_minutes,
+        date_range: input.date_range,
+    })
+}
+
 fn calculate(s: &mut AppState) {
+    // Upstream `loadData` returns immediately when a calculation is already in
+    // flight. The button is disabled as well; this guard covers every other path.
+    if s.pages.work_report.loading {
+        return;
+    }
     if !s.pages.work_report.hosts_initialized {
         let supported = s.core_ready().map(|core| {
             core.hostnames()
@@ -174,118 +369,56 @@ fn calculate(s: &mut AppState) {
                 .collect::<Vec<_>>()
         });
         if let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) {
-            s.pages.work_report.selected_hosts = supported;
-            s.pages.work_report.hosts_initialized = true;
+            let state = &mut s.pages.work_report;
+            state.selected_hosts = supported;
+            state.hosts_initialized = true;
         }
     }
-    let state = &s.pages.work_report;
-    state.loading.replace(true);
-    state.error.borrow_mut().clear();
-    let result = (|| -> Result<Vec<DayRow>, String> {
-        let core = s
-            .core_ready()
-            .ok_or_else(|| "The request failed.".to_string())?;
-        if state.selected_hosts.is_empty() {
-            return Err("Please select at least one host.".to_string());
+    match prepare_calculation(s) {
+        Ok(input) => {
+            let key = input.key.clone();
+            let state = &mut s.pages.work_report;
+            state.error.clear();
+            state.loading = true;
+            state
+                .loader
+                .request((key, input), |(key, input)| (key, execute_report(input)));
         }
-        if state.selected_categories.is_empty() {
-            return Err("Select at least one category.".into());
+        Err(error) => {
+            let state = &mut s.pages.work_report;
+            // A failed validation supersedes any older in-flight calculation. Work
+            // Report queries are read-only, so cancellation cannot roll back a mutation.
+            state.loader.cancel();
+            state.loading = false;
+            state.error = error;
         }
-        let mut host_buckets_selected = Vec::new();
-        let mut unsupported = Vec::new();
-        for host in &state.selected_hosts {
-            if let Some(pair) = host_buckets(core, host) {
-                host_buckets_selected.push((host.clone(), pair));
-            } else {
-                unsupported.push(host.clone());
-            }
-        }
-        if host_buckets_selected.is_empty() {
-            return Err(format!(
-                "The selected hosts are missing aw-watcher-afk buckets and can't be included in Work Report: {}",
-                unsupported.join(", ")
-            ));
-        }
-        let categories = classes_for_query(&core.settings)
-            .to_string()
-            .replace("\\\\", "\\");
-        // Auto-expand selected parents to all descendants with rules. The
-        // selected root itself is included even when it has no direct rule.
-        let mut expanded = state.selected_categories.clone();
-        if let Some(classes) = core.settings.get("classes").and_then(|v| v.as_array()) {
-            for class in classes {
-                let Some(path_value) = class.get("name").and_then(|v| v.as_array()) else {
-                    continue;
-                };
-                let path: Vec<String> = path_value
-                    .iter()
-                    .filter_map(|part| part.as_str().map(str::to_string))
-                    .collect();
-                if path.is_empty() || expanded.contains(&path) {
-                    continue;
-                }
-                if state.selected_categories.iter().any(|selected| {
-                    selected.len() < path.len()
-                        && selected
-                            .iter()
-                            .enumerate()
-                            .all(|(index, part)| path.get(index) == Some(part))
-                }) {
-                    expanded.push(path);
-                }
-            }
-        }
-        let filter =
-            serde_json::Value::Array(expanded.iter().map(|path| json!(path)).collect()).to_string();
-        let mut query = String::new();
-        for (index, (_host, (window, afk))) in host_buckets_selected.iter().enumerate() {
-            query.push_str(&format!(
-                "events_{index} = flood(query_bucket({window:?}));\nnot_afk_{index} = flood(query_bucket({afk:?}));\nnot_afk_{index} = filter_keyvals(not_afk_{index}, \"status\", [\"not-afk\"]);\nevents_{index} = filter_period_intersect(events_{index}, not_afk_{index});\nevents_{index} = categorize(events_{index}, {categories});\nevents_{index} = filter_keyvals(events_{index}, \"$category\", {filter});\n"
-            ));
-        }
-        query.push_str("events = [];\n");
-        for index in 0..host_buckets_selected.len() {
-            query.push_str(&format!(
-                "events = union_no_overlap(events, events_{index});\n"
-            ));
-        }
-        query.push_str("duration = sum_durations(events);\nRETURN = {\"events\": events, \"duration\": duration};");
-        let timeperiods = periods(state.date_range, start_of_day_offset(&core.settings));
-        let results = client_for(&s.server_url)?
-            .query(&query, timeperiods.clone())
-            .map_err(|err| err.to_string())?;
-        let mut rows = Vec::new();
-        for ((start, _), result) in timeperiods.iter().zip(results.into_iter()) {
-            let events = result
-                .get("events")
-                .cloned()
-                .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
-                .unwrap_or_default();
-            let base = result
-                .get("duration")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let (bridged, sessions) =
-                summarize_sessions(&events, (state.break_minutes * 60) as f64);
-            let duration = base + bridged;
-            rows.push(DayRow {
-                date: start.with_timezone(&Local).format("%Y-%m-%d").to_string(),
-                duration,
-                sessions,
-                avg_session: if sessions > 0 {
-                    duration / sessions as f64
-                } else {
-                    0.0
-                },
-            });
-        }
-        Ok(rows)
-    })();
+    }
+}
+
+/// Apply one loader answer from central polling. Answers whose full input key
+/// no longer matches the live inputs are discarded without touching the last
+/// successfully published rows.
+pub(crate) fn apply_result(
+    s: &mut AppState,
+    key: String,
+    result: Result<WorkReportOutput, String>,
+) {
+    let current_key = current_input_key(s);
+    let state = &mut s.pages.work_report;
+    state.loading = false;
+    if current_key.as_deref() != Some(key.as_str()) {
+        return;
+    }
     match result {
-        Ok(rows) => *state.rows.borrow_mut() = rows,
-        Err(err) => *state.error.borrow_mut() = err,
+        Ok(output) => {
+            state.export_categories = output.categories;
+            state.export_break_minutes = output.break_minutes;
+            state.export_date_range = output.date_range;
+            state.rows = output.rows;
+            state.error.clear();
+        }
+        Err(error) => state.error = error,
     }
-    state.loading.replace(false);
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -351,9 +484,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .map(|(index, category)| (index.to_string(), category.join(" > ")))
         .collect();
     let category_values = addable_categories.clone();
-    let rows = state.rows.borrow().clone();
-    let error = state.error.borrow().clone();
-    let loading = *state.loading.borrow();
+    let rows = state.rows.clone();
+    let error = state.error.clone();
+    let loading = state.loading;
     let total_duration_for_export = rows.iter().map(|day| day.duration).sum::<f64>();
     let total_sessions_for_export: usize = rows.iter().map(|day| day.sessions).sum();
     let avg_for_export = if total_sessions_for_export > 0 {
@@ -378,7 +511,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         avg_for_export / 60.0
     ));
     let export_json = serde_json::to_string_pretty(&json!({
-        "parameters": {"categories": state.selected_categories, "breakTime": state.break_minutes, "dateRange": state.date_range},
+        "parameters": {"categories": state.export_categories, "breakTime": state.export_break_minutes, "dateRange": state.export_date_range},
         "summary": {"totalDuration": total_duration_for_export, "totalSessions": total_sessions_for_export, "avgSessionLength": avg_for_export},
         "daily": rows,
     })).unwrap_or_else(|_| "{}".into());
@@ -525,7 +658,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     },
                 ))))
         .child(row().gap(8.0).mt(12.0)
-            .child(button("work-calculate", "⟳ Calculate Work Time", t.primary, true, t, |s: &mut AppState, _tx| calculate(s)))
+            .child(button("work-calculate", "⟳ Calculate Work Time", t.primary, !loading, t, |s: &mut AppState, _tx| calculate(s)))
             .child(outline_button("work-export-csv", "⇩ Export CSV", !rows.is_empty(), t, move |_s, tx| save_text_file(tx, "work_time_report.csv", "csv", export_csv.clone())))
             .child(outline_button("work-export-json", "⇩ Export JSON", !rows.is_empty(), t, move |_s, tx| save_text_file(tx, "work_time_report.json", "json", export_json.clone()))));
 
@@ -596,7 +729,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{day_start_end, start_of_day_offset, summarize_sessions};
+    use super::{
+        DayRow, WorkReportOutput, apply_result, day_start_end, prepare_calculation,
+        start_of_day_offset, summarize_sessions,
+    };
     use aw_models::Event;
     use serde_json::json;
 
@@ -626,5 +762,92 @@ mod tests {
         let date = chrono::Local::now().date_naive();
         let (start, end) = day_start_end(date, offset).unwrap();
         assert_eq!(end - start, chrono::Duration::days(1));
+    }
+
+    fn output(rows: Vec<DayRow>) -> WorkReportOutput {
+        WorkReportOutput {
+            rows,
+            categories: vec![vec!["Comms".into()]],
+            break_minutes: 9,
+            date_range: 2,
+        }
+    }
+
+    fn app_with_pending_request() -> (crate::AppState, String) {
+        let mut app = crate::AppState::default();
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.work_report.hosts_initialized = true;
+        app.pages.work_report.selected_hosts = vec!["oracle-host".into()];
+        let prepared = prepare_calculation(&app).unwrap();
+        app.pages.work_report.loading = true;
+        (app, prepared.key)
+    }
+
+    #[test]
+    fn apply_result_publishes_fresh_rows_and_export_input_snapshot() {
+        let (mut app, key) = app_with_pending_request();
+        apply_result(
+            &mut app,
+            key,
+            Ok(output(vec![DayRow {
+                date: "2026-12-10".into(),
+                duration: 3600.0,
+                sessions: 2,
+                avg_session: 1800.0,
+            }])),
+        );
+        let state = &app.pages.work_report;
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.export_categories, vec![vec!["Comms".to_string()]]);
+        assert_eq!(state.export_break_minutes, 9);
+        assert!(!state.loading);
+    }
+
+    #[test]
+    fn apply_result_discards_answer_when_inputs_changed_while_pending() {
+        let (mut app, key) = app_with_pending_request();
+        app.pages.work_report.break_minutes = 6;
+        apply_result(
+            &mut app,
+            key,
+            Ok(output(vec![DayRow {
+                date: "2026-12-10".into(),
+                duration: 3600.0,
+                sessions: 1,
+                avg_session: 3600.0,
+            }])),
+        );
+        let state = &app.pages.work_report;
+        assert!(state.rows.is_empty());
+        assert_eq!(state.export_break_minutes, 5);
+        assert!(!state.loading);
+    }
+
+    #[test]
+    fn apply_result_discards_answer_when_refreshed_core_inputs_changed() {
+        let (mut app, key) = app_with_pending_request();
+        if let crate::model::Load::Ready(core) = &mut app.core {
+            core.settings["startOfDay"] = json!("05:00");
+        }
+        apply_result(&mut app, key, Ok(output(Vec::new())));
+        assert!(app.pages.work_report.rows.is_empty());
+    }
+
+    #[test]
+    fn preparation_validates_hosts_synchronously_and_keys_all_inputs() {
+        let mut app = crate::AppState::default();
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.work_report.hosts_initialized = true;
+        assert_eq!(
+            prepare_calculation(&app).unwrap_err(),
+            "Please select at least one host."
+        );
+
+        app.pages.work_report.selected_hosts = vec!["oracle-host".into()];
+        let first = prepare_calculation(&app).unwrap();
+        assert!(first.query.contains("union_no_overlap"));
+        app.pages.work_report.break_minutes = 6;
+        let second = prepare_calculation(&app).unwrap();
+        assert_ne!(first.key, second.key);
     }
 }

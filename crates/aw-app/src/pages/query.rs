@@ -52,7 +52,7 @@ pub fn parse_date_field(value: Option<DateValue>) -> Result<chrono::DateTime<Utc
         .ok_or_else(|| "The selected date cannot be resolved in local time.".to_string())
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SavedQuery {
     pub id: String,
     pub name: String,
@@ -69,6 +69,32 @@ pub struct SavedQuery {
     pub event_type: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SavedQueryMutationAction {
+    Create { created_id: String },
+    Update,
+    Rename,
+    Delete { target_id: String },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SavedQueryMutationAnswer {
+    pub mutation_id: u64,
+    pub action: SavedQueryMutationAction,
+    pub previous_queries: Vec<SavedQuery>,
+    pub attempted_queries: Vec<SavedQuery>,
+    pub confirmed_queries: Vec<SavedQuery>,
+    pub result: Result<(), String>,
+}
+
+struct SavedQueryMutationRequest {
+    mutation_id: u64,
+    action: SavedQueryMutationAction,
+    server_url: String,
+    previous_queries: Vec<SavedQuery>,
+    attempted_queries: Vec<SavedQuery>,
+}
+
 pub struct State {
     pub query_code: TextEdit,
     pub startdate: DateFieldState,
@@ -80,6 +106,9 @@ pub struct State {
     pub saved_query_error: String,
     pub selected_saved_query_id: String,
     pub saved_queries: RefCell<Vec<SavedQuery>>,
+    pub(crate) saved_query_mutation_loader: Latest<SavedQueryMutationAnswer>,
+    pub(crate) saved_query_pending: bool,
+    saved_query_mutation_serial: u64,
     pub saved_loaded: Cell<bool>,
     pub saved_select_state: SelectState,
     pub vis_method: String,
@@ -113,6 +142,9 @@ impl Default for State {
             saved_query_error: String::new(),
             selected_saved_query_id: String::new(),
             saved_queries: RefCell::new(Vec::new()),
+            saved_query_mutation_loader: Latest::default(),
+            saved_query_pending: false,
+            saved_query_mutation_serial: 0,
             saved_loaded: Cell::new(false),
             saved_select_state: SelectState::default(),
             vis_method: "eventlist".into(),
@@ -164,6 +196,12 @@ fn load_saved_queries_if_needed(s: &AppState) {
         return;
     };
     state.saved_loaded.set(true);
+    // A pending preset write is the newest local intent. Like upstream's
+    // pendingValues overlay, do not let an older settings snapshot replace it
+    // before the mutation's authoritative answer arrives.
+    if state.saved_query_pending {
+        return;
+    }
     if let Some(value) = core.settings.get("saved_queries") {
         if let Ok(mut queries) = serde_json::from_value::<Vec<SavedQuery>>(value.clone()) {
             queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
@@ -172,29 +210,179 @@ fn load_saved_queries_if_needed(s: &AppState) {
     }
 }
 
-fn persist_saved_queries(s: &mut AppState, queries: Vec<SavedQuery>) -> bool {
-    let mut queries = queries;
+fn sort_saved_query_list(mut queries: Vec<SavedQuery>) -> Vec<SavedQuery> {
     queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-    let result = crate::api::client_for(&s.server_url).and_then(|client| {
-        client
-            .set_setting("saved_queries", &json!(queries))
-            .map_err(|err| err.to_string())
-    });
-    match result {
-        Ok(()) => {
-            *s.pages.query.saved_queries.borrow_mut() = queries.clone();
-            if let crate::Load::Ready(core) = &mut s.core {
-                core.settings["saved_queries"] = json!(queries);
-            }
-            s.pages.query.saved_query_error.clear();
-            true
-        }
+    queries
+}
+
+fn saved_queries_json_eq(a: &[SavedQuery], b: &[SavedQuery]) -> bool {
+    serde_json::to_value(a).unwrap_or(Value::Null) == serde_json::to_value(b).unwrap_or(Value::Null)
+}
+
+fn set_local_saved_queries(s: &mut AppState, queries: Vec<SavedQuery>) {
+    let queries = sort_saved_query_list(queries);
+    *s.pages.query.saved_queries.borrow_mut() = queries.clone();
+    if let crate::Load::Ready(core) = &mut s.core {
+        core.settings["saved_queries"] = json!(queries);
+    }
+}
+
+fn read_saved_queries(
+    client: &aw_client_rust::blocking::AwClient,
+) -> Result<Vec<SavedQuery>, String> {
+    let value = client
+        .get_setting("saved_queries")
+        .map_err(|err| err.to_string())?;
+    if value.is_null() {
+        return Err("saved_queries is not set".into());
+    }
+    serde_json::from_value(value).map_err(|err| err.to_string())
+}
+
+const SAVED_QUERY_WRITE_ERROR: &str = "Failed to save query presets.";
+
+/// Write the preset list and resolve the ambiguity of a failed write the way
+/// upstream does: read the server back before deciding whether the attempted
+/// list actually landed. The pre-write list is only the offline fallback; it
+/// is never treated as proof that the server rolled back.
+fn persist_saved_queries_remote(
+    server_url: &str,
+    previous_queries: &[SavedQuery],
+    attempted_queries: &[SavedQuery],
+) -> (Vec<SavedQuery>, Result<(), String>) {
+    let client = match crate::api::client_for(server_url) {
+        Ok(client) => client,
         Err(err) => {
             log::warn!("failed to save query presets: {err}");
-            s.pages.query.saved_query_error = "Failed to save query presets.".into();
-            false
+            return (
+                previous_queries.to_vec(),
+                Err(SAVED_QUERY_WRITE_ERROR.into()),
+            );
+        }
+    };
+    let write_result = client
+        .set_setting("saved_queries", &json!(attempted_queries))
+        .map_err(|err| err.to_string());
+    match &write_result {
+        Ok(()) => {
+            // Upstream's settings save reloads after the POST. A successful
+            // reload is authoritative even if a concurrent external writer
+            // changed the preset list after our write.
+            if let Ok(confirmed) = read_saved_queries(&client) {
+                return (sort_saved_query_list(confirmed), Ok(()));
+            }
+        }
+        Err(err) => log::warn!("failed to save query presets: {err}"),
+    }
+
+    // Either the write or its follow-up reload failed. The write may still
+    // have reached the server, so confirm by reading the key back before
+    // reporting failure. This deliberately is not a rollback of cancellation.
+    match read_saved_queries(&client) {
+        Ok(confirmed) if saved_queries_json_eq(&confirmed, attempted_queries) => {
+            (sort_saved_query_list(confirmed), Ok(()))
+        }
+        Ok(confirmed) => (
+            sort_saved_query_list(confirmed),
+            Err(SAVED_QUERY_WRITE_ERROR.into()),
+        ),
+        Err(err) => {
+            log::warn!("failed to read back query presets: {err}");
+            (
+                previous_queries.to_vec(),
+                Err(SAVED_QUERY_WRITE_ERROR.into()),
+            )
         }
     }
+}
+
+fn perform_saved_query_mutation(request: SavedQueryMutationRequest) -> SavedQueryMutationAnswer {
+    let (confirmed_queries, result) = persist_saved_queries_remote(
+        &request.server_url,
+        &request.previous_queries,
+        &request.attempted_queries,
+    );
+    SavedQueryMutationAnswer {
+        mutation_id: request.mutation_id,
+        action: request.action,
+        previous_queries: request.previous_queries,
+        attempted_queries: request.attempted_queries,
+        confirmed_queries,
+        result,
+    }
+}
+
+fn start_saved_query_mutation(
+    s: &mut AppState,
+    action: SavedQueryMutationAction,
+    attempted_queries: Vec<SavedQuery>,
+) {
+    if s.pages.query.saved_query_pending {
+        return;
+    }
+    let previous_queries = sort_saved_query_list(s.pages.query.saved_queries.borrow().clone());
+    let attempted_queries = sort_saved_query_list(attempted_queries);
+    s.pages.query.saved_query_error.clear();
+    // Settings updates are optimistic upstream. Publish the intent now, then
+    // let the worker's confirmed read-back reconcile failures or races.
+    set_local_saved_queries(s, attempted_queries.clone());
+    let mutation_id = s.pages.query.saved_query_mutation_serial.wrapping_add(1);
+    s.pages.query.saved_query_mutation_serial = mutation_id;
+    s.pages.query.saved_query_pending = true;
+    s.pages.query.saved_query_mutation_loader.request(
+        SavedQueryMutationRequest {
+            mutation_id,
+            action,
+            server_url: s.server_url.clone(),
+            previous_queries,
+            attempted_queries,
+        },
+        perform_saved_query_mutation,
+    );
+}
+
+/// Central polling entry point for completed saved-query preset writes. The
+/// answer carries the exact input and output lists; if a newer settings input
+/// replaced the optimistic list, the server answer is intentionally not
+/// patched over it. UI completion still follows only a successful mutation.
+pub(crate) fn apply_saved_query_mutation(s: &mut AppState, answer: SavedQueryMutationAnswer) {
+    if answer.mutation_id != s.pages.query.saved_query_mutation_serial {
+        return;
+    }
+    if *s.pages.query.saved_queries.borrow() == answer.attempted_queries {
+        set_local_saved_queries(s, answer.confirmed_queries.clone());
+    }
+    let succeeded = answer.result.is_ok();
+    {
+        let state = &mut s.pages.query;
+        state.saved_query_pending = false;
+        match answer.result {
+            Ok(()) => {
+                state.saved_query_error.clear();
+                match answer.action {
+                    SavedQueryMutationAction::Create { created_id } => {
+                        if state.selected_saved_query_id.is_empty() {
+                            state.selected_saved_query_id = created_id;
+                        }
+                    }
+                    SavedQueryMutationAction::Delete { target_id } => {
+                        if state.selected_saved_query_id == target_id {
+                            state.selected_saved_query_id.clear();
+                        }
+                    }
+                    SavedQueryMutationAction::Update | SavedQueryMutationAction::Rename => {}
+                }
+            }
+            Err(error) => state.saved_query_error = error,
+        }
+    }
+    if succeeded {
+        close_panels(s);
+    }
+    // Upstream's settings save finishes with a reload. The mutation worker has
+    // already read back this key, but a core refresh that overlapped the write
+    // can otherwise land afterwards and briefly restore the pre-write list.
+    s.force_refresh = true;
 }
 
 fn day_offset(_saved: &SavedQuery, day: Option<i64>, legacy: Option<i64>, default: i64) -> i64 {
@@ -1155,6 +1343,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .map(|q| q.name.clone())
         .unwrap_or_default();
     let selected_id = selected.as_ref().map(|q| q.id.clone()).unwrap_or_default();
+    let saved_query_pending = state.saved_query_pending;
 
     let kit = Kit::neutral(false);
     let mut overlays = Vec::new();
@@ -1219,9 +1408,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         "query-save-current",
                         "Save Current",
                         ButtonKind::Success,
-                        false,
+                        saved_query_pending,
                         t,
                         move |s, tx| {
+                            if s.pages.query.saved_query_pending {
+                                return;
+                            }
                             close_panels(s);
                             let selected_id = s.pages.query.selected_saved_query_id.clone();
                             let (selected_id, selected_name) = s
@@ -1238,6 +1430,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             let draft = build_saved_query(s, selected_id, selected_name);
                             if draft.id.is_empty() {
                                 let draft_name = default_saved_query_name(&draft.query_code);
+                                s.pages.query.saved_query_error.clear();
                                 s.pages.query.save_query_draft = Some(draft);
                                 s.pages.query.save_query_name.replace_text(draft_name);
                                 s.pages.query.show_save_panel = true;
@@ -1253,10 +1446,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         "query-rename",
                         "Rename",
                         ButtonKind::Secondary,
-                        !selected_exists,
+                        !selected_exists || saved_query_pending,
                         t,
                         move |s, tx| {
+                            if s.pages.query.saved_query_pending {
+                                return;
+                            }
                             close_panels(s);
+                            s.pages.query.saved_query_error.clear();
                             let id = s.pages.query.selected_saved_query_id.clone();
                             if let Some(saved) = s
                                 .pages
@@ -1282,9 +1479,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         "Delete",
                         &AW_TRASH,
                         ButtonKind::Danger,
-                        !selected_exists,
+                        !selected_exists || saved_query_pending,
                         t,
                         move |s, tx| {
+                            if s.pages.query.saved_query_pending {
+                                return;
+                            }
                             close_panels(s);
                             let id = s.pages.query.selected_saved_query_id.clone();
                             if let Some(saved) = s
@@ -1316,17 +1516,24 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "query-cancel-update",
                 "Cancel",
                 ButtonKind::Secondary,
-                false,
+                saved_query_pending,
                 t,
-                |s, _| close_panels(s),
+                |s, _| {
+                    if !s.pages.query.saved_query_pending {
+                        close_panels(s);
+                    }
+                },
             ))
             .child(button(
                 "query-confirm-update",
                 "Update",
                 ButtonKind::Primary,
-                false,
+                saved_query_pending,
                 t,
                 move |s, _| {
+                    if s.pages.query.saved_query_pending {
+                        return;
+                    }
                     let Some(draft) = s.pages.query.save_query_draft.clone() else {
                         close_panels(s);
                         return;
@@ -1347,9 +1554,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             }
                         })
                         .collect::<Vec<_>>();
-                    if persist_saved_queries(s, queries) {
-                        close_panels(s);
-                    }
+                    start_saved_query_mutation(s, SavedQueryMutationAction::Update, queries);
                 },
             ));
         root = root.child(panel(
@@ -1373,17 +1578,24 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "query-cancel-save",
                 "Cancel",
                 ButtonKind::Secondary,
-                false,
+                saved_query_pending,
                 t,
-                |s, _| close_panels(s),
+                |s, _| {
+                    if !s.pages.query.saved_query_pending {
+                        close_panels(s);
+                    }
+                },
             ))
             .child(button(
                 "query-confirm-save",
                 "Save",
                 ButtonKind::Primary,
-                false,
+                saved_query_pending,
                 t,
                 |s, _| {
+                    if s.pages.query.saved_query_pending {
+                        return;
+                    }
                     let trimmed = s.pages.query.save_query_name.text.trim().to_string();
                     if trimmed.is_empty() {
                         s.pages.query.saved_query_error =
@@ -1410,12 +1622,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     };
                     let mut queries = s.pages.query.saved_queries.borrow().clone();
                     queries.push(draft);
-                    if persist_saved_queries(s, queries) {
-                        if s.pages.query.selected_saved_query_id.is_empty() {
-                            s.pages.query.selected_saved_query_id = id;
-                        }
-                        close_panels(s);
-                    }
+                    start_saved_query_mutation(
+                        s,
+                        SavedQueryMutationAction::Create { created_id: id },
+                        queries,
+                    );
                 },
             ));
         let content = col()
@@ -1449,17 +1660,24 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "query-cancel-rename",
                 "Cancel",
                 ButtonKind::Secondary,
-                false,
+                saved_query_pending,
                 t,
-                |s, _| close_panels(s),
+                |s, _| {
+                    if !s.pages.query.saved_query_pending {
+                        close_panels(s);
+                    }
+                },
             ))
             .child(button(
                 "query-confirm-rename",
                 "Rename",
                 ButtonKind::Primary,
-                false,
+                saved_query_pending,
                 t,
                 move |s, _| {
+                    if s.pages.query.saved_query_pending {
+                        return;
+                    }
                     let trimmed = s.pages.query.rename_query_name.text.trim().to_string();
                     if trimmed.is_empty() {
                         s.pages.query.saved_query_error =
@@ -1483,9 +1701,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             }
                         })
                         .collect::<Vec<_>>();
-                    if persist_saved_queries(s, queries) {
-                        close_panels(s);
-                    }
+                    start_saved_query_mutation(s, SavedQueryMutationAction::Rename, queries);
                 },
             ));
         let content = col()
@@ -1523,17 +1739,24 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "query-cancel-delete",
                 "Cancel",
                 ButtonKind::Secondary,
-                false,
+                saved_query_pending,
                 t,
-                |s, _| close_panels(s),
+                |s, _| {
+                    if !s.pages.query.saved_query_pending {
+                        close_panels(s);
+                    }
+                },
             ))
             .child(button(
                 "query-confirm-delete",
                 "Delete",
                 ButtonKind::Danger,
-                false,
+                saved_query_pending,
                 t,
                 move |s, _| {
+                    if s.pages.query.saved_query_pending {
+                        return;
+                    }
                     let target = delete_id.clone();
                     let queries = s
                         .pages
@@ -1544,12 +1767,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .filter(|q| q.id != target)
                         .cloned()
                         .collect::<Vec<_>>();
-                    if persist_saved_queries(s, queries) {
-                        if s.pages.query.selected_saved_query_id == target {
-                            s.pages.query.selected_saved_query_id.clear();
-                        }
-                        close_panels(s);
-                    }
+                    start_saved_query_mutation(
+                        s,
+                        SavedQueryMutationAction::Delete { target_id: target },
+                        queries,
+                    );
                 },
             ));
         root = root.child(panel(
@@ -1942,5 +2164,158 @@ mod tests {
             summary_event_color(&unmatched, "title", Some(&settings)),
             crate::pages::timeline::viz::hex_color("#CCCCCC").unwrap()
         );
+    }
+
+    fn saved_query(id: &str, name: &str) -> SavedQuery {
+        SavedQuery {
+            id: id.into(),
+            name: name.into(),
+            query_code: "RETURN = [];".into(),
+            start_day_offset: Some(0),
+            end_day_offset: Some(-1),
+            start_offset: None,
+            end_offset: None,
+            event_type: Some("currentwindow".into()),
+        }
+    }
+
+    fn mutation_answer(
+        mutation_id: u64,
+        action: SavedQueryMutationAction,
+        previous_queries: Vec<SavedQuery>,
+        attempted_queries: Vec<SavedQuery>,
+        confirmed_queries: Vec<SavedQuery>,
+        result: Result<(), String>,
+    ) -> SavedQueryMutationAnswer {
+        SavedQueryMutationAnswer {
+            mutation_id,
+            action,
+            previous_queries,
+            attempted_queries,
+            confirmed_queries,
+            result,
+        }
+    }
+
+    #[test]
+    fn saved_query_settings_shape_omits_absent_optional_offsets() {
+        let value = json!([saved_query("q", "Query")]);
+        assert_eq!(
+            value,
+            json!([{
+                "id": "q",
+                "name": "Query",
+                "query_code": "RETURN = [];",
+                "start_day_offset": 0,
+                "end_day_offset": -1,
+                "event_type": "currentwindow"
+            }])
+        );
+    }
+
+    #[test]
+    fn successful_create_answer_selects_created_query_and_closes_panel() {
+        let mut s = AppState::default();
+        let created = saved_query("created", "Created");
+        let attempted = vec![created.clone()];
+        *s.pages.query.saved_queries.borrow_mut() = attempted.clone();
+        s.pages.query.saved_query_pending = true;
+        s.pages.query.saved_query_mutation_serial = 7;
+        s.pages.query.show_save_panel = true;
+        s.pages.query.save_query_draft = Some(created.clone());
+
+        apply_saved_query_mutation(
+            &mut s,
+            mutation_answer(
+                7,
+                SavedQueryMutationAction::Create {
+                    created_id: "created".into(),
+                },
+                Vec::new(),
+                attempted,
+                vec![created],
+                Ok(()),
+            ),
+        );
+
+        assert!(!s.pages.query.saved_query_pending);
+        assert!(!s.pages.query.show_save_panel);
+        assert!(s.pages.query.save_query_draft.is_none());
+        assert_eq!(s.pages.query.selected_saved_query_id, "created");
+        assert!(s.pages.query.saved_query_error.is_empty());
+    }
+
+    #[test]
+    fn failed_answer_restores_confirmed_list_and_keeps_panel_open() {
+        let mut s = AppState::default();
+        let previous = vec![saved_query("old", "Old")];
+        let attempted = vec![saved_query("old", "Renamed")];
+        *s.pages.query.saved_queries.borrow_mut() = attempted.clone();
+        s.pages.query.saved_query_pending = true;
+        s.pages.query.saved_query_mutation_serial = 3;
+        s.pages.query.show_rename_panel = true;
+
+        apply_saved_query_mutation(
+            &mut s,
+            mutation_answer(
+                3,
+                SavedQueryMutationAction::Rename,
+                previous.clone(),
+                attempted,
+                previous.clone(),
+                Err(SAVED_QUERY_WRITE_ERROR.into()),
+            ),
+        );
+
+        assert!(!s.pages.query.saved_query_pending);
+        assert!(s.pages.query.show_rename_panel);
+        assert_eq!(s.pages.query.saved_queries.borrow().clone(), previous);
+        assert_eq!(s.pages.query.saved_query_error, SAVED_QUERY_WRITE_ERROR);
+    }
+
+    #[test]
+    fn answer_does_not_patch_over_replaced_saved_query_inputs() {
+        let mut s = AppState::default();
+        let previous = vec![saved_query("old", "Old")];
+        let attempted = vec![saved_query("old", "Renamed")];
+        let replacement = vec![saved_query("other", "Other")];
+        *s.pages.query.saved_queries.borrow_mut() = replacement.clone();
+        s.pages.query.saved_query_pending = true;
+        s.pages.query.saved_query_mutation_serial = 4;
+
+        apply_saved_query_mutation(
+            &mut s,
+            mutation_answer(
+                4,
+                SavedQueryMutationAction::Rename,
+                previous.clone(),
+                attempted,
+                previous,
+                Err(SAVED_QUERY_WRITE_ERROR.into()),
+            ),
+        );
+
+        assert_eq!(s.pages.query.saved_queries.borrow().clone(), replacement);
+    }
+
+    #[test]
+    fn stale_mutation_answer_is_discarded_without_clearing_new_pending_work() {
+        let mut s = AppState::default();
+        s.pages.query.saved_query_pending = true;
+        s.pages.query.saved_query_mutation_serial = 8;
+
+        apply_saved_query_mutation(
+            &mut s,
+            mutation_answer(
+                7,
+                SavedQueryMutationAction::Update,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Ok(()),
+            ),
+        );
+
+        assert!(s.pages.query.saved_query_pending);
     }
 }

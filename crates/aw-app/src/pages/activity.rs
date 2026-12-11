@@ -13,8 +13,8 @@ use aw_models::Event;
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike, Utc};
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, Cx, El, Icon, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row,
-    spacer, text,
+    Align, Color, Cursor, Cx, El, Icon, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el,
+    icon, row, spacer, text,
 };
 use rune_kit::{Kit, SelectState};
 
@@ -30,6 +30,9 @@ use bars::{Bars, summary_bars};
 use categorize::{ClassRule, categorize, color_for_category, load_classes};
 use transform::{categorize_events, filter_window_by_afk};
 use tree::{build_tree, category_tree, sunburst};
+pub(crate) use vis::{
+    ViewsReloadAnswer, ViewsSaveAnswer, apply_views_reload_answer, apply_views_save_answer,
+};
 
 // Font Awesome paths used by upstream aw-webui's toolbar and summary controls.
 static FILTER_ICON: Icon = Icon::svg(
@@ -112,6 +115,12 @@ pub struct State {
     /// server has no settings revision, so this must expire rather than hide
     /// later external writes forever.
     pub prefer_local_views_since: Cell<Option<std::time::Instant>>,
+    /// Background write of the complete draft `views` array. The answer
+    /// carries its draft snapshot and flow so stale mutations cannot close or
+    /// roll back newer edits.
+    pub views_save_loader: Latest<ViewsSaveAnswer>,
+    /// Background settings reload used by edit-mode Cancel.
+    pub views_reload_loader: Latest<ViewsReloadAnswer>,
     pub editing: bool,
     pub saving: bool,
     pub save_error: String,
@@ -160,6 +169,8 @@ impl Default for State {
             views_dirty: false,
             prefer_local_views: Cell::new(false),
             prefer_local_views_since: Cell::new(None),
+            views_save_loader: Latest::default(),
+            views_reload_loader: Latest::default(),
             editing: false,
             saving: false,
             save_error: String::new(),

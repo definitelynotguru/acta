@@ -5,34 +5,73 @@
 //! setting `classes` as a flat list of `{name: [path], rule, data: {color}}`.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use crate::theme::awtype as type_;
-use rune::{Color, Cursor, El, TextEdit, Tx, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, Latest, TextEdit, Tx, col, el, row, spacer, text};
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::theme::{AwTheme, rgb};
 
-// Settings writes are synchronous in this shell; see `write_setting` below.
-/// Record a local override only after the server write succeeds. Settings in
-/// upstream are optimistic, but the Rune shell has no shared async mutation
-/// completion seam; using the existing synchronous client gives the essential
-/// rollback guarantee instead of presenting failed writes as durable.
-pub fn write_setting(s: &mut AppState, key: &str, value: Value) {
-    let saved = crate::api::client_for(&s.server_url).and_then(|client| {
-        client
-            .set_setting(key, &value)
-            .map_err(|err| err.to_string())
+/// The synchronous inputs of one settings write, echoed back by its worker so
+/// central polling can discard an answer that no longer belongs to the newest
+/// user input even if it somehow survived `Latest` replacement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingWriteInput {
+    pub server_url: String,
+    pub key: String,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct SettingWriteAnswer {
+    pub input: SettingWriteInput,
+    pub result: Result<(), String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CategoryImportAnswer {
+    pub path: PathBuf,
+    pub result: Result<Vec<CatEdit>, String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CategoryExportAnswer {
+    pub path: PathBuf,
+    pub fingerprint: u64,
+    pub result: Result<(), String>,
+}
+
+fn request_setting_write(loader: &Latest<SettingWriteAnswer>, input: SettingWriteInput) {
+    loader.request(input, |input| {
+        let result = crate::api::client_for(&input.server_url).and_then(|client| {
+            client
+                .set_setting(&input.key, &input.value)
+                .map_err(|err| err.to_string())
+        });
+        SettingWriteAnswer { input, result }
     });
-    match saved {
-        Ok(()) => {
-            s.pages.settings.overrides.insert(key.to_string(), value);
-        }
-        Err(err) => {
-            s.pages.settings.overrides.remove(key);
-            log::warn!("failed to save setting {key}: {err}");
-        }
-    }
+}
+
+/// Write a settings key off the UI thread. Upstream settings writes are
+/// optimistic, so the override is visible immediately; if the server write
+/// fails, `apply_settings_write_answer` removes exactly this optimistic value
+/// again. The override is not a rollback of a write that may already have
+/// reached the server: it is only local presentation state.
+pub fn write_setting(s: &mut AppState, key: &str, value: Value) {
+    let input = SettingWriteInput {
+        server_url: s.server_url.clone(),
+        key: key.to_string(),
+        value,
+    };
+    s.pages
+        .settings
+        .overrides
+        .insert(input.key.clone(), input.value.clone());
+    let editor = &mut s.pages.category_builder.editor;
+    editor.pending_setting_write = Some(input.clone());
+    request_setting_write(&editor.settings_write_loader, input);
 }
 
 /// The effective value of a settings key: optimistic override first, then
@@ -260,6 +299,155 @@ pub fn default_classes() -> Vec<CatEdit> {
         .collect()
 }
 
+fn classes_json(classes: &[CatEdit]) -> Value {
+    json!(classes.iter().map(CatEdit::to_json).collect::<Vec<_>>())
+}
+
+fn export_fingerprint(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Apply the newest ordinary settings write on the UI thread. `input` is part
+/// of the answer deliberately: if it is not the input most recently prepared
+/// synchronously by the event handler, the answer is stale and must not roll
+/// back or reaffirm local state.
+pub(crate) fn apply_settings_write_answer(s: &mut AppState, answer: SettingWriteAnswer) {
+    let input = answer.input;
+    if s.pages
+        .category_builder
+        .editor
+        .pending_setting_write
+        .as_ref()
+        != Some(&input)
+    {
+        return;
+    }
+    s.pages.category_builder.editor.pending_setting_write = None;
+    match answer.result {
+        Ok(()) => {
+            s.pages
+                .settings
+                .overrides
+                .insert(input.key.clone(), input.value.clone());
+        }
+        Err(err) => {
+            if s.pages.settings.overrides.get(&input.key) == Some(&input.value) {
+                s.pages.settings.overrides.remove(&input.key);
+            }
+            log::warn!("failed to save setting {}: {err}", input.key);
+        }
+    }
+}
+
+/// Apply the newest category-tree save. The save itself remains pessimistic:
+/// the rest of the app only sees the saved `classes` override after success.
+/// If the user edited or discarded the tree while the write was in flight, the
+/// successful answer is still recorded as the server value but does not mark
+/// the newer local tree clean.
+pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteAnswer) {
+    let input = answer.input;
+    if s.pages
+        .category_builder
+        .editor
+        .pending_classes_write
+        .as_ref()
+        != Some(&input)
+    {
+        return;
+    }
+    s.pages.category_builder.editor.pending_classes_write = None;
+    let current_matches = s
+        .pages
+        .category_builder
+        .editor
+        .classes
+        .as_ref()
+        .is_some_and(|classes| classes_json(classes) == input.value);
+    match answer.result {
+        Ok(()) => {
+            s.pages
+                .settings
+                .overrides
+                .insert(input.key.clone(), input.value.clone());
+            if current_matches {
+                s.pages.category_builder.editor.mark_saved();
+            }
+        }
+        Err(err) if current_matches => {
+            // Keep the dirty local editor intact so the user can retry or
+            // explicitly discard. This is the meaningful rollback state: the
+            // failed write must never be presented as durable.
+            let editor = &mut s.pages.category_builder.editor;
+            editor.dirty = true;
+            editor.status = format!("Failed to save categories: {err}");
+        }
+        Err(_) => {
+            // The user moved on while this write was in flight. The network
+            // failure is stale for the editor now; never resurrect a discarded
+            // tree or overwrite newer editing status with an older attempt.
+        }
+    }
+}
+
+fn parse_import_file(path: &std::path::Path) -> Result<Vec<CatEdit>, String> {
+    let invalid =
+        || "Could not import categories: file is not a valid JSON category export.".to_string();
+    let parsed = std::fs::read_to_string(path)
+        .map_err(|_| invalid())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|_| invalid()))?;
+    let Some(items) = parsed.get("categories").and_then(Value::as_array) else {
+        return Err(invalid());
+    };
+    let categories = items.iter().map(CatEdit::from_json).collect::<Vec<_>>();
+    if categories.iter().any(Option::is_none) {
+        return Err("Could not import categories: file contains an invalid category.".into());
+    }
+    Ok(categories.into_iter().flatten().collect())
+}
+
+pub(crate) fn apply_import_answer(s: &mut AppState, answer: CategoryImportAnswer) {
+    if s.pages.category_builder.editor.pending_import_path.as_ref() != Some(&answer.path) {
+        return;
+    }
+    s.pages.category_builder.editor.pending_import_path = None;
+    let editor = &mut s.pages.category_builder.editor;
+    match answer.result {
+        Ok(categories) => {
+            editor.classes = Some(categories);
+            editor.dirty = true;
+            editor.editing = None;
+            editor.status = "Imported categories. Save to make them durable.".into();
+        }
+        Err(error) => {
+            editor.status = error;
+        }
+    }
+}
+
+pub(crate) fn apply_export_answer(s: &mut AppState, answer: CategoryExportAnswer) {
+    let current = s
+        .pages
+        .category_builder
+        .editor
+        .pending_export
+        .as_ref()
+        .is_some_and(|(path, fingerprint)| {
+            *path == answer.path && *fingerprint == answer.fingerprint
+        });
+    if !current {
+        return;
+    }
+    s.pages.category_builder.editor.pending_export = None;
+    s.pages.category_builder.editor.status = match answer.result {
+        Ok(()) => "Exported categories.".into(),
+        Err(err) => format!("Export failed: {err}"),
+    };
+}
+
 pub struct EditorState {
     /// `None` until the first editing interaction; before that the tree is a
     /// read-only mirror of the server's `classes` setting.
@@ -272,6 +460,20 @@ pub struct EditorState {
     pub edit_ignore_case: bool,
     pub edit_color: Option<String>,
     pub status: String,
+    /// Latest-wins worker for ordinary settings values written through
+    /// `write_setting`/`write_nested`.
+    pub settings_write_loader: Latest<SettingWriteAnswer>,
+    /// Separate worker for saving the category tree, so an unrelated settings
+    /// write cannot cancel or be cancelled by a category mutation.
+    pub classes_write_loader: Latest<SettingWriteAnswer>,
+    /// Workers for the file portions of category import/export. The file
+    /// dialog itself already runs asynchronously; only the disk work is here.
+    pub import_loader: Latest<CategoryImportAnswer>,
+    pub export_loader: Latest<CategoryExportAnswer>,
+    pending_setting_write: Option<SettingWriteInput>,
+    pending_classes_write: Option<SettingWriteInput>,
+    pending_import_path: Option<PathBuf>,
+    pending_export: Option<(PathBuf, u64)>,
 }
 
 impl Default for EditorState {
@@ -286,6 +488,14 @@ impl Default for EditorState {
             edit_ignore_case: false,
             edit_color: None,
             status: String::new(),
+            settings_write_loader: Latest::default(),
+            classes_write_loader: Latest::default(),
+            import_loader: Latest::default(),
+            export_loader: Latest::default(),
+            pending_setting_write: None,
+            pending_classes_write: None,
+            pending_import_path: None,
+            pending_export: None,
         }
     }
 }
@@ -315,35 +525,38 @@ impl EditorState {
 }
 
 pub fn save_classes(s: &mut AppState) {
+    if s.pages
+        .category_builder
+        .editor
+        .pending_classes_write
+        .is_some()
+        || s.pages
+            .category_builder
+            .editor
+            .classes_write_loader
+            .is_pending()
+    {
+        return;
+    }
     let value = s
         .pages
         .category_builder
         .editor
         .classes
         .as_ref()
-        .map(|classes| json!(classes.iter().map(CatEdit::to_json).collect::<Vec<_>>()));
+        .map(|classes| classes_json(classes));
     let Some(value) = value else {
         s.pages.category_builder.editor.mark_saved();
         return;
     };
-    let saved = crate::api::client_for(&s.server_url).and_then(|client| {
-        client
-            .set_setting("classes", &value)
-            .map_err(|err| err.to_string())
-    });
-    match saved {
-        Ok(()) => {
-            s.pages.settings.overrides.insert("classes".into(), value);
-            s.pages.category_builder.editor.mark_saved();
-        }
-        Err(err) => {
-            // Keep the dirty local editor intact so the user can retry or
-            // explicitly discard. This is the meaningful rollback state: the
-            // failed write must never be presented as durable.
-            s.pages.category_builder.editor.dirty = true;
-            s.pages.category_builder.editor.status = format!("Failed to save categories: {err}");
-        }
-    }
+    let input = SettingWriteInput {
+        server_url: s.server_url.clone(),
+        key: "classes".into(),
+        value,
+    };
+    let editor = &mut s.pages.category_builder.editor;
+    editor.pending_classes_write = Some(input.clone());
+    request_setting_write(&editor.classes_write_loader, input);
 }
 
 fn color_from_hex(hex: &str) -> Option<Color> {
@@ -434,6 +647,9 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
     let editor = &s.pages.category_builder.editor;
     let classes = editor.visible_classes(s);
     let dirty = editor.dirty;
+    let saving = editor.pending_classes_write.is_some();
+    let importing = editor.pending_import_path.is_some();
+    let exporting = editor.pending_export.is_some();
 
     // Order as a tree: depth-first by name path, parents before children,
     // creating implicit rows for missing parents the way upstream's
@@ -861,10 +1077,18 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-import",
-            "Import",
+            if importing { "Importing…" } else { "Import" },
             t,
             false,
-            |_s: &mut AppState, tx: &mut Tx| {
+            |s: &mut AppState, tx: &mut Tx| {
+                if s.pages
+                    .category_builder
+                    .editor
+                    .pending_import_path
+                    .is_some()
+                {
+                    return;
+                }
                 let options = rune::FileDialogOptions {
                     title: "Import categories".into(),
                     ..Default::default()
@@ -875,46 +1099,31 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     let Ok(Some(path)) = answer else {
                         return;
                     };
-                    let parsed = std::fs::read_to_string(&path)
-                        .map_err(|err| err.to_string())
-                        .and_then(|text| {
-                            serde_json::from_str::<Value>(&text).map_err(|err| err.to_string())
-                        });
-                    match parsed {
-                        Ok(value) => {
-                            let Some(items) = value.get("categories").and_then(Value::as_array) else {
-                                editor.status = "Could not import categories: file is not a valid JSON category export.".into();
-                                return;
-                            };
-                            let categories = items.iter().map(CatEdit::from_json).collect::<Vec<_>>();
-                            if categories.iter().any(Option::is_none) {
-                                editor.status = "Could not import categories: file contains an invalid category.".into();
-                                return;
-                            }
-                            editor.classes = Some(categories.into_iter().flatten().collect());
-                            editor.dirty = true;
-                            editor.editing = None;
-                            editor.status = "Imported categories. Save to make them durable.".into();
-                        }
-                        Err(_) => {
-                            editor.status = "Could not import categories: file is not a valid JSON category export.".into();
-                        }
-                    }
+                    editor.pending_import_path = Some(path.clone());
+                    editor.status = "Importing categories…".into();
+                    editor.import_loader.request(path, |path| {
+                        let result = parse_import_file(&path);
+                        CategoryImportAnswer { path, result }
+                    });
                 });
             },
         ))
         .child(small_button(
             "cat-export",
-            "Export",
+            if exporting { "Exporting…" } else { "Export" },
             t,
             false,
             |s: &mut AppState, tx: &mut Tx| {
+                if s.pages.category_builder.editor.pending_export.is_some() {
+                    return;
+                }
                 let classes = s.pages.category_builder.editor.visible_classes(s);
                 let export = json!({
                     "id": "default",
                     "categories": classes.iter().map(CatEdit::to_json).collect::<Vec<_>>(),
                 });
                 let text = serde_json::to_string_pretty(&export).unwrap_or_else(|_| "{}".into());
+                let fingerprint = export_fingerprint(&text);
                 let options = rune::FileDialogOptions {
                     title: "Export categories".into(),
                     file_name: Some("aw-category-export-default.json".into()),
@@ -923,10 +1132,21 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 .filter("JSON", &["json"]);
                 tx.save_file(options, move |s: &mut AppState, answer, _tx| {
                     if let Ok(Some(path)) = answer {
-                        s.pages.category_builder.editor.status = match std::fs::write(path, &text) {
-                            Ok(()) => "Exported categories.".into(),
-                            Err(err) => format!("Export failed: {err}"),
-                        };
+                        let editor = &mut s.pages.category_builder.editor;
+                        editor.pending_export = Some((path.clone(), fingerprint));
+                        editor.status = "Exporting categories…".into();
+                        let input = (path, fingerprint, text.clone());
+                        editor
+                            .export_loader
+                            .request(input, |(path, fingerprint, text)| {
+                                let result =
+                                    std::fs::write(&path, text).map_err(|err| err.to_string());
+                                CategoryExportAnswer {
+                                    path,
+                                    fingerprint,
+                                    result,
+                                }
+                            });
                     }
                 });
             },
@@ -945,7 +1165,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-save",
-            "Save",
+            if saving { "Saving…" } else { "Save" },
             t,
             true,
             |s: &mut AppState, _tx: &mut Tx| {
@@ -954,6 +1174,19 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ));
 
     let mut root = col().w_full().gap(8.0).child(header).child(list);
+    if saving {
+        root = root.child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(text("◌").font(type_::LABEL).color(t.text_muted))
+                .child(
+                    text("Saving categories…")
+                        .font(type_::LABEL)
+                        .color(t.text_muted),
+                ),
+        );
+    }
     if !editor.status.is_empty() {
         root = root.child(
             text(editor.status.clone())
@@ -1001,8 +1234,31 @@ pub fn toggle_switch(
 
 #[cfg(test)]
 mod tests {
-    use super::{CatEdit, regex_is_broad, valid_rule_regex};
+    use super::{
+        CatEdit, SettingWriteAnswer, SettingWriteInput, apply_classes_write_answer,
+        apply_settings_write_answer, classes_json, regex_is_broad, valid_rule_regex,
+    };
     use serde_json::json;
+
+    fn write_input(key: &str, value: serde_json::Value) -> SettingWriteInput {
+        SettingWriteInput {
+            server_url: "http://127.0.0.1:5600".into(),
+            key: key.into(),
+            value,
+        }
+    }
+
+    fn cat(regex: &str) -> CatEdit {
+        CatEdit {
+            name: vec!["Work".into()],
+            rule_none: regex.trim().is_empty(),
+            regex: regex.into(),
+            ignore_case: false,
+            color: None,
+            extra_rule: serde_json::Map::new(),
+            extra_data: serde_json::Map::new(),
+        }
+    }
 
     #[test]
     fn empty_rule_is_valid_none_and_nonempty_rule_must_compile() {
@@ -1033,5 +1289,131 @@ mod tests {
         assert_eq!(out["rule"]["select_keys"], json!(["app", "title"]));
         assert_eq!(out["data"]["score"], 1.5);
         assert_eq!(out["data"]["private"], true);
+    }
+
+    #[test]
+    fn failed_settings_write_rolls_back_matching_optimistic_value() {
+        let mut s = crate::AppState::default();
+        let input = write_input("theme", json!("dark"));
+        s.pages
+            .settings
+            .overrides
+            .insert("theme".into(), json!("dark"));
+        s.pages.category_builder.editor.pending_setting_write = Some(input.clone());
+
+        apply_settings_write_answer(
+            &mut s,
+            SettingWriteAnswer {
+                input,
+                result: Err("offline".into()),
+            },
+        );
+
+        assert!(!s.pages.settings.overrides.contains_key("theme"));
+        assert!(
+            s.pages
+                .category_builder
+                .editor
+                .pending_setting_write
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn stale_settings_answer_does_not_roll_back_newer_value() {
+        let mut s = crate::AppState::default();
+        let old = write_input("theme", json!("dark"));
+        let new = write_input("theme", json!("light"));
+        s.pages
+            .settings
+            .overrides
+            .insert("theme".into(), json!("light"));
+        s.pages.category_builder.editor.pending_setting_write = Some(new);
+
+        apply_settings_write_answer(
+            &mut s,
+            SettingWriteAnswer {
+                input: old,
+                result: Err("offline".into()),
+            },
+        );
+
+        assert_eq!(s.pages.settings.overrides["theme"], json!("light"));
+    }
+
+    #[test]
+    fn successful_classes_save_marks_only_the_same_tree_clean() {
+        let mut s = crate::AppState::default();
+        let classes = vec![cat("code")];
+        let value = classes_json(&classes);
+        s.pages.category_builder.editor.classes = Some(classes);
+        s.pages.category_builder.editor.dirty = true;
+        let input = write_input("classes", value.clone());
+        s.pages.category_builder.editor.pending_classes_write = Some(input.clone());
+
+        apply_classes_write_answer(
+            &mut s,
+            SettingWriteAnswer {
+                input,
+                result: Ok(()),
+            },
+        );
+
+        let editor = &s.pages.category_builder.editor;
+        assert!(!editor.dirty);
+        assert!(editor.classes.is_none());
+        assert_eq!(editor.status, "Saved.");
+        assert_eq!(s.pages.settings.overrides["classes"], value);
+    }
+
+    #[test]
+    fn classes_answer_after_newer_local_edit_does_not_mark_clean() {
+        let mut s = crate::AppState::default();
+        let original = vec![cat("code")];
+        let value = classes_json(&original);
+        let mut edited = original.clone();
+        edited[0].regex = "vim".into();
+        s.pages.category_builder.editor.classes = Some(edited);
+        s.pages.category_builder.editor.dirty = true;
+        let input = write_input("classes", value.clone());
+        s.pages.category_builder.editor.pending_classes_write = Some(input.clone());
+
+        apply_classes_write_answer(
+            &mut s,
+            SettingWriteAnswer {
+                input,
+                result: Ok(()),
+            },
+        );
+
+        let editor = &s.pages.category_builder.editor;
+        assert!(editor.dirty);
+        assert!(editor.classes.is_some());
+        assert_ne!(editor.status, "Saved.");
+        assert_eq!(s.pages.settings.overrides["classes"], value);
+    }
+
+    #[test]
+    fn failed_classes_save_preserves_exact_error_and_dirty_tree() {
+        let mut s = crate::AppState::default();
+        let classes = vec![cat("code")];
+        let value = classes_json(&classes);
+        s.pages.category_builder.editor.classes = Some(classes);
+        s.pages.category_builder.editor.dirty = true;
+        let input = write_input("classes", value);
+        s.pages.category_builder.editor.pending_classes_write = Some(input.clone());
+
+        apply_classes_write_answer(
+            &mut s,
+            SettingWriteAnswer {
+                input,
+                result: Err("offline".into()),
+            },
+        );
+
+        let editor = &s.pages.category_builder.editor;
+        assert!(editor.dirty);
+        assert!(editor.classes.is_some());
+        assert_eq!(editor.status, "Failed to save categories: offline");
     }
 }

@@ -321,12 +321,7 @@ fn brand(t: AwTheme) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .child(el().size(30.0, 30.0).pixels(logo_pixels()))
-        .child(
-            text("Acta")
-                .font(type_::BRAND)
-                .color(t.brand_text)
-                .ml(8.0),
-        )
+        .child(text("Acta").font(type_::BRAND).color(t.brand_text).ml(8.0))
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             s.route = Route::Home;
         })

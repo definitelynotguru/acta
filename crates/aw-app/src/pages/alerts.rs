@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use crate::theme::awtype as type_;
 use chrono::{Local, TimeZone};
-use rune::{Cx, El, TextEdit, col, el, icon, row, text};
+use rune::{Cx, El, Latest, TextEdit, col, el, icon, row, text};
 use serde_json::json;
 
 use crate::AppState;
@@ -18,17 +18,26 @@ use crate::pages::settings::categories::toggle_switch;
 use productivity_ui::{alert, button, hairline_el, input, select_menu};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct AlertGoal {
+pub struct AlertGoal {
     name: String,
     category: Vec<String>,
     goal: f64,
 }
+
+pub(crate) type AlertCheckAnswer = (String, Result<Vec<(Vec<String>, f64)>, String>);
+pub(crate) type AlertSaveAnswer = (u64, Vec<AlertGoal>, bool, Result<(), String>);
 
 pub struct State {
     alerts: RefCell<Vec<AlertGoal>>,
     alert_times: RefCell<Vec<(Vec<String>, f64)>>,
     error: RefCell<String>,
     initialized: Cell<bool>,
+    pub check_loader: Latest<AlertCheckAnswer>,
+    pub save_loader: Latest<AlertSaveAnswer>,
+    pub check_key: RefCell<Option<String>>,
+    pub save_generation: u64,
+    pub save_backup: Option<Vec<AlertGoal>>,
+    pub saving: bool,
     pub autorefresh: bool,
     last_updated: RefCell<String>,
     last_check_unix: Cell<f64>,
@@ -44,6 +53,12 @@ impl Default for State {
             alert_times: RefCell::new(Vec::new()),
             error: RefCell::new(String::new()),
             initialized: Cell::new(false),
+            check_loader: Latest::default(),
+            save_loader: Latest::default(),
+            check_key: RefCell::new(None),
+            save_generation: 0,
+            save_backup: None,
+            saving: false,
             autorefresh: false,
             last_updated: RefCell::new(String::new()),
             last_check_unix: Cell::new(0.0),
@@ -222,10 +237,56 @@ fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
     )
 }
 
+fn query_totals(results: Vec<serde_json::Value>) -> Vec<(Vec<String>, f64)> {
+    let events = results
+        .into_iter()
+        .next()
+        .and_then(|v| serde_json::from_value::<Vec<aw_models::Event>>(v).ok())
+        .unwrap_or_default();
+    let mut totals: Vec<(Vec<String>, f64)> = Vec::new();
+    for event in &events {
+        let Some(parts) = event.data.get("$category").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let category: Vec<String> = parts
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        if category.is_empty() {
+            continue;
+        }
+        if let Some((_, duration)) = totals
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == category)
+        {
+            *duration += event_seconds(event);
+        } else {
+            totals.push((category, event_seconds(event)));
+        }
+    }
+    totals
+}
+
+struct CheckInput {
+    key: String,
+    server_url: String,
+    query: String,
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+}
+
+fn fail_check_before_request(state: &State, message: &str) {
+    // A change in buckets/settings can invalidate inputs while an older request
+    // is still running. Cancel it so that answer cannot overwrite the newer
+    // validation state.
+    state.check_loader.cancel();
+    state.check_key.borrow_mut().take();
+    *state.error.borrow_mut() = message.into();
+}
+
 fn check(s: &AppState) {
     let state = &s.pages.alerts;
-    state.error.borrow_mut().clear();
-    let result = (|| -> Result<Vec<(Vec<String>, f64)>, String> {
+    let input = (|| -> Result<CheckInput, String> {
         let core = s
             .core_ready()
             .ok_or_else(|| "The request failed.".to_string())?;
@@ -243,40 +304,51 @@ fn check(s: &AppState) {
         );
         let start = start_of_day_boundary(&core.settings);
         let end = chrono::Utc::now();
-        let results = client_for(&s.server_url)?
-            .query(&query, vec![(start, end)])
-            .map_err(|err| err.to_string())?;
-        let events = results
-            .into_iter()
-            .next()
-            .and_then(|v| serde_json::from_value::<Vec<aw_models::Event>>(v).ok())
-            .unwrap_or_default();
-        let mut totals: Vec<(Vec<String>, f64)> = Vec::new();
-        for event in &events {
-            let Some(parts) = event.data.get("$category").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            let category: Vec<String> = parts
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect();
-            if category.is_empty() {
-                continue;
-            }
-            if let Some((_, duration)) = totals
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == category)
-            {
-                *duration += event_seconds(event);
-            } else {
-                totals.push((category, event_seconds(event)));
-            }
-        }
-        Ok(totals)
+        let key = format!(
+            "{host}\u{0}{window}\u{0}{afk}\u{0}{}\u{0}{}\u{0}{categories}",
+            start.timestamp_millis(),
+            end.timestamp_millis()
+        );
+        Ok(CheckInput {
+            key,
+            server_url: s.server_url.clone(),
+            query,
+            start,
+            end,
+        })
     })();
+    let input = match input {
+        Ok(input) => input,
+        Err(error) => {
+            fail_check_before_request(state, &error);
+            return;
+        }
+    };
+    // Refresh attempts are spaced from their start, including failed attempts;
+    // `last_updated` below remains success-only, as upstream's display is.
+    state
+        .last_check_unix
+        .set(chrono::Utc::now().timestamp() as f64);
+    *state.check_key.borrow_mut() = Some(input.key.clone());
+    state.check_loader.request(input, |input| {
+        let result = client_for(&input.server_url).and_then(|client| {
+            client
+                .query(&input.query, vec![(input.start, input.end)])
+                .map_err(|err| err.to_string())
+        });
+        (input.key, result.map(query_totals))
+    });
+}
+
+pub(crate) fn apply_check_answer(state: &mut State, answer: AlertCheckAnswer) -> bool {
+    let (key, result) = answer;
+    if state.check_key.borrow().as_deref() != Some(key.as_str()) {
+        return false;
+    }
     match result {
         Ok(totals) => {
             *state.alert_times.borrow_mut() = totals;
+            state.error.borrow_mut().clear();
             *state.last_updated.borrow_mut() = Local::now().format("%H:%M:%S").to_string();
             state
                 .last_check_unix
@@ -284,25 +356,71 @@ fn check(s: &AppState) {
         }
         Err(err) => *state.error.borrow_mut() = err,
     }
+    true
 }
 
-fn persist_alerts(s: &mut AppState, alerts: Vec<AlertGoal>) -> bool {
-    let previous = s.pages.alerts.alerts.borrow().clone();
-    *s.pages.alerts.alerts.borrow_mut() = alerts.clone();
-    let value = serde_json::to_value(alerts).unwrap_or_else(|_| json!([]));
-    let saved = client_for(&s.server_url).and_then(|client| {
-        client
-            .set_setting("alerts", &value)
-            .map_err(|err| err.to_string())
-    });
-    if saved.is_err() {
-        *s.pages.alerts.alerts.borrow_mut() = previous;
-        *s.pages.alerts.error.borrow_mut() = "Failed to save alert goals. Please try again.".into();
-        false
-    } else {
-        s.pages.alerts.error.borrow_mut().clear();
-        true
+struct SaveInput {
+    generation: u64,
+    server_url: String,
+    alerts: Vec<AlertGoal>,
+    value: serde_json::Value,
+    clear_inputs: bool,
+}
+
+fn persist_alerts(s: &mut AppState, alerts: Vec<AlertGoal>, clear_inputs: bool) {
+    let state = &mut s.pages.alerts;
+    if state.saving {
+        return;
     }
+    let previous = state.alerts.borrow().clone();
+    *state.alerts.borrow_mut() = alerts.clone();
+    state.save_backup = Some(previous);
+    state.saving = true;
+    state.save_generation = state.save_generation.wrapping_add(1);
+    let value = serde_json::to_value(&alerts).unwrap_or_else(|_| json!([]));
+    let input = SaveInput {
+        generation: state.save_generation,
+        server_url: s.server_url.clone(),
+        alerts,
+        value,
+        clear_inputs,
+    };
+    state.save_loader.request(input, |input| {
+        let result = client_for(&input.server_url).and_then(|client| {
+            client
+                .set_setting("alerts", &input.value)
+                .map_err(|err| err.to_string())
+        });
+        (input.generation, input.alerts, input.clear_inputs, result)
+    });
+}
+
+pub(crate) fn apply_save_answer(state: &mut State, answer: AlertSaveAnswer) -> bool {
+    let (generation, _alerts, clear_inputs, result) = answer;
+    if generation != state.save_generation {
+        return false;
+    }
+    state.saving = false;
+    match result {
+        Ok(()) => {
+            state.save_backup = None;
+            state.error.borrow_mut().clear();
+            if clear_inputs {
+                state.name.replace_text("");
+                state.goal.replace_text("");
+            }
+        }
+        Err(_err) => {
+            // Only an explicit server answer rolls back the optimistic local
+            // edit. Latest cancellation is not an answer: the mutation may
+            // already have reached the server, so silence must not revert it.
+            if let Some(previous) = state.save_backup.take() {
+                *state.alerts.borrow_mut() = previous;
+            }
+            *state.error.borrow_mut() = "Failed to save alert goals. Please try again.".into();
+        }
+    }
+    true
 }
 
 fn alert_time(times: &[(Vec<String>, f64)], category: &[String]) -> f64 {
@@ -321,7 +439,10 @@ fn alert_time(times: &[(Vec<String>, f64)], category: &[String]) -> f64 {
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     initialize(s);
     let state = &s.pages.alerts;
+    let check_busy = state.check_loader.is_pending();
+    let saving = state.saving;
     if state.autorefresh
+        && !check_busy
         && chrono::Utc::now().timestamp() as f64 - state.last_check_unix.get() >= 9.5
     {
         check(s);
@@ -403,34 +524,43 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     }),
                                 ),
                         )
-                        .child(
-                            el().key(format!("delete-alert-{name}"))
+                        .child({
+                            let mut delete_button = el()
+                                .key(format!("delete-alert-{name}"))
                                 .role("button")
                                 .label(format!("Delete {name}"))
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .cursor(rune::Cursor::Pointer)
+                                .focusable(!saving)
+                                .cursor(if saving {
+                                    rune::Cursor::Default
+                                } else {
+                                    rune::Cursor::Pointer
+                                })
                                 .w(34.0)
                                 .h(31.0)
                                 .center()
                                 .radius(4.0)
                                 .border(1.0, t.danger)
                                 .fill(t.surface)
-                                .child(icon(&AW_TRASH, 12.0).color(t.danger))
-                                .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                                    let next = s
-                                        .pages
-                                        .alerts
-                                        .alerts
-                                        .borrow()
-                                        .iter()
-                                        .filter(|goal| goal.name != name)
-                                        .cloned()
-                                        .collect();
-                                    persist_alerts(s, next);
-                                }),
-                        ),
+                                .child(icon(&AW_TRASH, 12.0).color(t.danger));
+                            if !saving {
+                                delete_button = delete_button
+                                    .focus_on_press()
+                                    .press_on_return()
+                                    .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                                        let next = s
+                                            .pages
+                                            .alerts
+                                            .alerts
+                                            .borrow()
+                                            .iter()
+                                            .filter(|goal| goal.name != name)
+                                            .cloned()
+                                            .collect();
+                                        persist_alerts(s, next, false);
+                                    });
+                            }
+                            delete_button
+                        }),
                 ),
         );
     }
@@ -442,9 +572,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .mt(12.0)
             .child(button(
                 "alerts-check",
-                "Check",
+                if check_busy { "Checking…" } else { "Check" },
                 t.success,
-                !hostnames.is_empty(),
+                !hostnames.is_empty() && !check_busy,
                 t,
                 |s: &mut AppState, _tx| {
                     check(s);
@@ -507,7 +637,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(text("Goal").font(type_::BODY).color(t.text).w(145.0))
                 .child(input("alert-goal", &state.goal, "", 655.0, t, |s: &mut AppState| &mut s.pages.alerts.goal))
                 .child(el().w(65.0).h(38.0).center().border(1.0, t.border).fill(t.surface_muted).child(text("minutes").font(type_::LABEL).color(t.text_muted))))
-            .child(row().child(button("alert-add", "+ Add alert", t.success, true, t, |s: &mut AppState, _tx| {
+            .child(row().child(button("alert-add", if saving { "Saving…" } else { "+ Add alert" }, t.success, !saving, t, |s: &mut AppState, _tx| {
                 let name = s.pages.alerts.name.text.trim().to_string();
                 let goal = s.pages.alerts.goal.text.trim().parse::<f64>().unwrap_or(-1.0);
                 let cats_now = categories(s.core_ready());
@@ -518,18 +648,26 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 }
                 let mut next = s.pages.alerts.alerts.borrow().clone();
                 next.push(AlertGoal { name, category, goal });
-                if persist_alerts(s, next) {
-                    s.pages.alerts.name.replace_text("");
-                    s.pages.alerts.goal.replace_text("");
-                }
+                persist_alerts(s, next, true);
             }))));
     page
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{alert_time, clean_alert_goal, clean_alert_goals};
+    use super::{
+        AlertGoal, State, alert_time, apply_check_answer, apply_save_answer, clean_alert_goal,
+        clean_alert_goals, query_totals,
+    };
     use serde_json::json;
+
+    fn goal(name: &str) -> AlertGoal {
+        AlertGoal {
+            name: name.into(),
+            category: vec!["Work".into()],
+            goal: 10.0,
+        }
+    }
 
     #[test]
     fn malformed_stored_goals_are_dropped_not_fatal() {
@@ -544,11 +682,109 @@ mod tests {
     }
 
     #[test]
+    fn alert_goal_settings_shape_is_upstream_json() {
+        assert_eq!(
+            serde_json::to_value(vec![goal("Work")]).unwrap(),
+            json!([{"name":"Work","category":["Work"],"goal":10.0}])
+        );
+    }
+
+    #[test]
     fn zero_goal_is_valid_and_negative_is_not() {
         assert!(clean_alert_goal(&json!({"name":"Zero","category":["Work"],"goal":0})).is_some());
         assert!(
             clean_alert_goal(&json!({"name":"Negative","category":["Work"],"goal":-0.1})).is_none()
         );
+    }
+
+    #[test]
+    fn query_totals_accumulates_matching_categories() {
+        let totals = query_totals(vec![json!([
+            {"timestamp":"2026-01-01T00:00:00Z","duration":60.0,"data":{"$category":["Work"]}},
+            {"timestamp":"2026-01-01T00:01:00Z","duration":30.0,"data":{"$category":["Work"]}},
+            {"timestamp":"2026-01-01T00:02:00Z","duration":20.0,"data":{"$category":["Media"]}},
+            {"timestamp":"2026-01-01T00:03:00Z","duration":10.0,"data":{}}
+        ])]);
+        assert_eq!(
+            totals,
+            vec![(vec!["Work".into()], 90.0), (vec!["Media".into()], 20.0)]
+        );
+    }
+
+    #[test]
+    fn stale_check_answer_is_discarded() {
+        let mut state = State::default();
+        *state.check_key.borrow_mut() = Some("new".into());
+        assert!(!apply_check_answer(
+            &mut state,
+            ("old".into(), Ok(vec![(vec!["Work".into()], 60.0)]))
+        ));
+        assert!(state.alert_times.borrow().is_empty());
+    }
+
+    #[test]
+    fn matching_check_answer_applies_totals() {
+        let mut state = State::default();
+        *state.check_key.borrow_mut() = Some("new".into());
+        *state.error.borrow_mut() = "older error".into();
+        assert!(apply_check_answer(
+            &mut state,
+            ("new".into(), Ok(vec![(vec!["Work".into()], 60.0)]))
+        ));
+        assert_eq!(state.alert_times.borrow().len(), 1);
+        assert!(state.error.borrow().is_empty());
+        assert!(!state.last_updated.borrow().is_empty());
+    }
+
+    #[test]
+    fn save_error_restores_optimistic_goals() {
+        let mut state = State::default();
+        let previous = vec![goal("Old")];
+        *state.alerts.borrow_mut() = vec![goal("New")];
+        state.save_backup = Some(previous);
+        state.save_generation = 1;
+        state.saving = true;
+        assert!(apply_save_answer(
+            &mut state,
+            (1, vec![goal("New")], false, Err("network".into()))
+        ));
+        assert!(!state.saving);
+        assert_eq!(state.alerts.borrow()[0].name, "Old");
+        assert_eq!(
+            state.error.borrow().as_str(),
+            "Failed to save alert goals. Please try again."
+        );
+    }
+
+    #[test]
+    fn save_success_clears_inputs_only_after_answer() {
+        let mut state = State::default();
+        state.save_generation = 1;
+        state.saving = true;
+        state.save_backup = Some(vec![goal("Old")]);
+        state.name.replace_text("New");
+        state.goal.replace_text("10");
+        assert!(apply_save_answer(
+            &mut state,
+            (1, vec![goal("New")], true, Ok(()))
+        ));
+        assert!(!state.saving);
+        assert!(state.save_backup.is_none());
+        assert_eq!(state.name.text, "");
+        assert_eq!(state.goal.text, "");
+    }
+
+    #[test]
+    fn stale_save_answer_does_not_finish_newer_mutation() {
+        let mut state = State::default();
+        state.save_generation = 2;
+        state.saving = true;
+        assert!(!apply_save_answer(
+            &mut state,
+            (1, vec![goal("Old")], false, Err("network".into()))
+        ));
+        assert!(state.saving);
+        assert!(state.error.borrow().is_empty());
     }
 
     #[test]

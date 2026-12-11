@@ -81,47 +81,206 @@ fn mark_views_dirty(s: &mut AppState) {
     s.pages.activity.views_dirty = true;
 }
 
-fn fetch_settings_now(s: &AppState) -> Result<Value, String> {
-    crate::api::client_for(&s.server_url).and_then(|client| {
-        client
-            .get_settings()
-            .map_err(|err| err.to_string())
-            .and_then(|settings| serde_json::to_value(settings).map_err(|err| err.to_string()))
-    })
+/// Which editing flow started a views-save mutation. The answer carries it
+/// back so central polling can apply the matching success/rollback semantics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ViewsSaveKind {
+    /// Edit-mode Save: on success edit mode closes; errors land in
+    /// `save_error` with the draft untouched.
+    Edit,
+    /// New-view Create: on success the modal closes and resets; errors roll
+    /// back only the added view (by id) and land in `new_view_error`.
+    CreateView(String),
 }
 
-/// Persist the complete draft array. This deliberately writes only the
-/// `views` key, like upstream `settingsStore.update({ views: draft })`, and
-/// returns transport/server errors to the edit UI instead of hiding them in a
-/// fire-and-forget log.
-pub fn save_views_now(s: &mut AppState) -> Result<(), String> {
+/// Answer of the background views-save mutation: the exact draft snapshot
+/// written to the server (the staleness key), the originating flow, and the
+/// transport outcome. Stored in `State::views_save_loader`.
+pub(crate) type ViewsSaveAnswer = (Vec<View>, ViewsSaveKind, Result<(), String>);
+
+/// Answer of the background settings reload behind edit-mode Cancel: the id
+/// of the view being edited when Cancel was pressed (for the upstream
+/// missing-after-reload redirect, `None` when no redirect applies) and the
+/// fetched settings value. Stored in `State::views_reload_loader`.
+pub(crate) type ViewsReloadAnswer = (Option<String>, Result<Value, String>);
+
+/// Persist the complete draft array in a background worker. The snapshot and
+/// its serialized value are cheap and captured synchronously so the worker
+/// closure only performs network IO. This deliberately writes only the
+/// `views` key, like upstream `settingsStore.update({ views: draft })`; the
+/// answer carries the snapshot and flow back so stale or failed writes apply
+/// the same semantics the synchronous write did.
+fn start_save_views(s: &mut AppState, kind: ViewsSaveKind) {
     ensure_views_loaded(s);
     if s.pages.activity.saving {
-        return Err("A view save is already in progress".into());
+        return;
+    }
+    let snapshot = s.pages.activity.views.clone();
+    let value = views::views_to_value(&snapshot);
+    s.pages.activity.saving = true;
+    s.pages.activity.views_save_loader.request(
+        (s.server_url.clone(), value, snapshot, kind),
+        |(server_url, value, snapshot, kind)| {
+            let result = crate::api::client_for(&server_url).and_then(|client| {
+                client
+                    .set_setting("views", &value)
+                    .map_err(|err| err.to_string())
+            });
+            (snapshot, kind, result)
+        },
+    );
+}
+
+/// Reload the server-side settings behind edit-mode Cancel in a background
+/// worker, matching upstream `discard()`, which honors external changes made
+/// while editing instead of restoring a stale local baseline.
+fn start_reload_views(s: &mut AppState, edited_view_id: Option<String>) {
+    ensure_views_loaded(s);
+    if s.pages.activity.saving {
+        return;
     }
     s.pages.activity.saving = true;
-    let value = views::views_to_value(&s.pages.activity.views);
-    let result = crate::api::client_for(&s.server_url).and_then(|client| {
-        client
-            .set_setting("views", &value)
-            .map_err(|err| err.to_string())
-    });
-    s.pages.activity.saving = false;
-    match result {
-        Ok(()) => {
-            let state = &mut s.pages.activity;
-            state.confirmed_views = state.views.clone();
-            state.views_dirty = false;
-            state.save_error.clear();
-            state.prefer_local_views.set(true);
-            state
-                .prefer_local_views_since
-                .set(Some(std::time::Instant::now()));
-            s.force_refresh = true;
-            Ok(())
+    s.pages.activity.views_reload_loader.request(
+        (s.server_url.clone(), edited_view_id),
+        |(server_url, edited_view_id)| {
+            let result = crate::api::client_for(&server_url).and_then(|client| {
+                client
+                    .get_settings()
+                    .map_err(|err| err.to_string())
+                    .and_then(|settings| {
+                        serde_json::to_value(settings).map_err(|err| err.to_string())
+                    })
+            });
+            (edited_view_id, result)
+        },
+    );
+}
+
+/// Consume a finished views-save answer in central polling. A successful save
+/// may already have reached the server even when the answer is stale (the
+/// draft changed while the write was in flight), so the confirmed baseline
+/// always advances to the written snapshot while edit mode only closes when
+/// the draft is unchanged. A failed save is not a rollback either: the write
+/// may still have reached the server, exactly like upstream's rejected await.
+pub(crate) fn apply_views_save_answer(
+    s: &mut AppState,
+    snapshot: Vec<View>,
+    kind: ViewsSaveKind,
+    result: Result<(), String>,
+) {
+    let mut refresh = false;
+    {
+        let state = &mut s.pages.activity;
+        state.saving = false;
+        state.new_view_saving = false;
+        match result {
+            Ok(()) => {
+                let stale = state.views != snapshot;
+                state.confirmed_views = snapshot;
+                if stale {
+                    // The write reached the server but the draft moved on while
+                    // it was in flight: the server now holds the snapshot, so
+                    // keep the newer draft dirty and edit mode open instead of
+                    // confirming edits the server never saw.
+                    state.views_dirty = true;
+                } else {
+                    state.views_dirty = false;
+                    state.save_error.clear();
+                    state.prefer_local_views.set(true);
+                    state
+                        .prefer_local_views_since
+                        .set(Some(std::time::Instant::now()));
+                    match kind {
+                        ViewsSaveKind::Edit => {
+                            state.editing = false;
+                            state.confirm_remove = false;
+                        }
+                        ViewsSaveKind::CreateView(_) => {
+                            state.new_view_error.clear();
+                            state.new_view_open = false;
+                            state.new_view_id.replace_text("");
+                            state.new_view_name.replace_text("");
+                            // Upstream only closes the modal here; it does not
+                            // navigate away from the currently selected view.
+                        }
+                    }
+                    refresh = true;
+                }
+            }
+            Err(err) => match kind {
+                ViewsSaveKind::Edit => state.save_error = err,
+                ViewsSaveKind::CreateView(id) => {
+                    // Match upstream: remove only the view this form just added,
+                    // preserving any pre-existing layout draft.
+                    views::remove_view(&mut state.views, &id);
+                    state.new_view_error = err;
+                }
+            },
         }
-        Err(err) => Err(err),
     }
+    if refresh {
+        s.force_refresh = true;
+    }
+}
+
+/// Consume a finished settings-reload answer in central polling. Success
+/// replaces the draft and baseline with the reloaded views and closes edit
+/// mode; failure matches upstream `discard()` by leaving edit mode open and
+/// surfacing the error instead of discarding to a stale baseline.
+pub(crate) fn apply_views_reload_answer(
+    s: &mut AppState,
+    edited_view_id: Option<String>,
+    result: Result<Value, String>,
+) {
+    let mut refresh = false;
+    let mut redirect_to_default = false;
+    {
+        let state = &mut s.pages.activity;
+        state.saving = false;
+        match result {
+            Ok(settings) => {
+                // Upstream Cancel reloads the server-side settings, so
+                // external changes made while editing are honored too.
+                let loaded = views::load_views(&settings);
+                redirect_to_default = edited_view_id
+                    .as_ref()
+                    .is_some_and(|id| !loaded.iter().any(|view| &view.id == id));
+                state.confirmed_views = loaded.clone();
+                state.views = loaded;
+                state.views_loaded = true;
+                state.views_dirty = false;
+                state.editing = false;
+                state.confirm_remove = false;
+                state.save_error.clear();
+                state.prefer_local_views.set(false);
+                state.prefer_local_views_since.set(None);
+                refresh = true;
+            }
+            Err(err) => state.save_error = err,
+        }
+    }
+    if redirect_to_default {
+        if let Route::Activity { view_id, .. } = &mut s.route {
+            *view_id = Some("default".into());
+        }
+    }
+    if refresh {
+        s.force_refresh = true;
+    }
+}
+
+/// Small busy label shown while a views save/reload worker is in flight; the
+/// `saving` flag already inertly guards every conflicting control, matching
+/// how upstream's awaited save/discard blocks further editing.
+fn busy_text(state: &super::State, t: AwTheme) -> El {
+    let label = if state.views_save_loader.is_pending() {
+        "Saving…"
+    } else if state.views_reload_loader.is_pending() {
+        "Reloading…"
+    } else {
+        ""
+    };
+    text(label).font(type_::LABEL).color(t.text_muted)
 }
 
 fn danger(message: impl Into<String>, _t: AwTheme) -> El {
@@ -1642,6 +1801,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
         .center_y()
         .gap(8.0)
         .child(spacer())
+        .child(busy_text(state, t))
         .child(action_button(
             "empty-view-save",
             "Save",
@@ -1652,13 +1812,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
                 if s.pages.activity.saving {
                     return;
                 }
-                match save_views_now(s) {
-                    Ok(()) => {
-                        s.pages.activity.editing = false;
-                        s.pages.activity.confirm_remove = false;
-                    }
-                    Err(err) => s.pages.activity.save_error = err,
-                }
+                start_save_views(s, ViewsSaveKind::Edit);
             },
         ))
         .child(action_button(
@@ -1671,23 +1825,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
                 if s.pages.activity.saving {
                     return;
                 }
-                match fetch_settings_now(s) {
-                    Ok(settings) => {
-                        let loaded = views::load_views(&settings);
-                        let st = &mut s.pages.activity;
-                        st.confirmed_views = loaded.clone();
-                        st.views = loaded;
-                        st.views_loaded = true;
-                        st.views_dirty = false;
-                        st.editing = false;
-                        st.confirm_remove = false;
-                        st.save_error.clear();
-                        st.prefer_local_views.set(false);
-                        st.prefer_local_views_since.set(None);
-                        s.force_refresh = true;
-                    }
-                    Err(err) => s.pages.activity.save_error = err,
-                }
+                start_reload_views(s, None);
             },
         ))
         .child(action_button(
@@ -1764,6 +1902,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             .child(text("Name").font(type_::LABEL).color(t.text_muted))
             .child(name_input)
             .child(spacer())
+            .child(busy_text(state, t))
             .child(action_button(
                 format!("view-save-{}", view.id),
                 "Save",
@@ -1786,13 +1925,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
                         s.pages.activity.save_error = "View name is missing".into();
                         return;
                     }
-                    match save_views_now(s) {
-                        Ok(()) => {
-                            s.pages.activity.editing = false;
-                            s.pages.activity.confirm_remove = false;
-                        }
-                        Err(err) => s.pages.activity.save_error = err,
-                    }
+                    start_save_views(s, ViewsSaveKind::Edit);
                 },
             ))
             .child(action_button(
@@ -1805,38 +1938,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
                     if s.pages.activity.saving {
                         return;
                     }
-                    ensure_views_loaded(s);
-                    match fetch_settings_now(s) {
-                        Ok(settings) => {
-                            // Upstream Cancel reloads the server-side settings, so
-                            // external changes made while editing are honored too.
-                            let loaded = views::load_views(&settings);
-                            let missing_after_reload =
-                                !loaded.iter().any(|view| view.id == view_for_cancel);
-                            let st = &mut s.pages.activity;
-                            st.confirmed_views = loaded.clone();
-                            st.views = loaded;
-                            st.views_loaded = true;
-                            st.views_dirty = false;
-                            st.editing = false;
-                            st.confirm_remove = false;
-                            st.save_error.clear();
-                            st.prefer_local_views.set(false);
-                            st.prefer_local_views_since.set(None);
-                            if missing_after_reload {
-                                if let Route::Activity { view_id, .. } = &mut s.route {
-                                    *view_id = Some("default".into());
-                                }
-                            }
-                            s.force_refresh = true;
-                        }
-                        Err(err) => {
-                            // Match upstream discard(): a failed reload leaves edit
-                            // mode open and surfaces the error instead of discarding
-                            // to a stale baseline.
-                            s.pages.activity.save_error = err;
-                        }
-                    }
+                    start_reload_views(s, Some(view_for_cancel.clone()));
                 },
             ));
         let danger_row = row()
@@ -2006,6 +2108,7 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
         .child(
             row()
                 .gap(8.0)
+                .child(busy_text(state, t))
                 .child(action_button(
                     "new-view-create",
                     "Create",
@@ -2033,24 +2136,7 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
                             return;
                         }
                         s.pages.activity.new_view_saving = true;
-                        let result = save_views_now(s);
-                        s.pages.activity.new_view_saving = false;
-                        match result {
-                            Ok(()) => {
-                                s.pages.activity.new_view_error.clear();
-                                s.pages.activity.new_view_open = false;
-                                s.pages.activity.new_view_id.replace_text("");
-                                s.pages.activity.new_view_name.replace_text("");
-                                // Upstream only closes the modal here; it does not
-                                // navigate away from the currently selected view.
-                            }
-                            Err(err) => {
-                                // Match upstream: remove only the view this form just
-                                // added, preserving any pre-existing layout draft.
-                                views::remove_view(&mut s.pages.activity.views, &id);
-                                s.pages.activity.new_view_error = err;
-                            }
-                        }
+                        start_save_views(s, ViewsSaveKind::CreateView(id));
                     },
                 ))
                 .child(action_button(
@@ -2208,5 +2294,169 @@ mod tests {
             server_base_without_query("http://127.0.0.1:5600/?token=secret"),
             "http://127.0.0.1:5600"
         );
+    }
+
+    fn editing_app() -> AppState {
+        let mut s = AppState::default();
+        let state = &mut s.pages.activity;
+        state.editing = true;
+        state.views_dirty = true;
+        state.saving = true;
+        state.views = vec![View {
+            id: "custom".into(),
+            name: "Custom".into(),
+            elements: vec![ViewElement::new("top_apps")],
+        }];
+        s
+    }
+
+    #[test]
+    fn save_answer_success_confirms_snapshot_and_closes_edit_mode() {
+        let mut s = editing_app();
+        let snapshot = s.pages.activity.views.clone();
+        apply_views_save_answer(&mut s, snapshot.clone(), ViewsSaveKind::Edit, Ok(()));
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert!(!state.editing);
+        assert!(!state.views_dirty);
+        assert_eq!(state.confirmed_views, snapshot);
+        assert!(state.save_error.is_empty());
+        assert!(state.prefer_local_views.get());
+        assert!(s.force_refresh);
+    }
+
+    #[test]
+    fn save_answer_stale_success_keeps_draft_dirty_and_edit_open() {
+        let mut s = editing_app();
+        let snapshot = s.pages.activity.views.clone();
+        // The draft moved on while the write was in flight; the server now
+        // holds the snapshot, not the newer draft.
+        s.pages.activity.views[0].name = "Renamed in flight".into();
+        apply_views_save_answer(&mut s, snapshot.clone(), ViewsSaveKind::Edit, Ok(()));
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert_eq!(state.confirmed_views, snapshot);
+        assert!(state.views_dirty);
+        assert!(state.editing);
+        assert!(!state.prefer_local_views.get());
+        assert!(!s.force_refresh);
+    }
+
+    #[test]
+    fn save_answer_edit_error_surfaces_and_keeps_draft() {
+        let mut s = editing_app();
+        let draft = s.pages.activity.views.clone();
+        apply_views_save_answer(
+            &mut s,
+            draft.clone(),
+            ViewsSaveKind::Edit,
+            Err("connection refused".into()),
+        );
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert_eq!(state.save_error, "connection refused");
+        assert_eq!(state.views, draft);
+        assert!(state.editing);
+        assert!(state.views_dirty);
+    }
+
+    #[test]
+    fn save_answer_create_error_rolls_back_only_added_view() {
+        let mut s = editing_app();
+        s.pages.activity.new_view_saving = true;
+        let mut draft = s.pages.activity.views.clone();
+        draft.push(View {
+            id: "added".into(),
+            name: "Added".into(),
+            elements: Vec::new(),
+        });
+        s.pages.activity.views = draft.clone();
+        apply_views_save_answer(
+            &mut s,
+            draft,
+            ViewsSaveKind::CreateView("added".into()),
+            Err("server error".into()),
+        );
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert!(!state.new_view_saving);
+        assert_eq!(state.new_view_error, "server error");
+        assert!(state.views.iter().all(|view| view.id != "added"));
+        assert_eq!(state.views.len(), 1);
+    }
+
+    #[test]
+    fn save_answer_create_success_closes_and_resets_modal() {
+        let mut s = editing_app();
+        s.pages.activity.new_view_saving = true;
+        s.pages.activity.new_view_open = true;
+        s.pages.activity.new_view_id.replace_text("added");
+        s.pages.activity.new_view_name.replace_text("Added");
+        let snapshot = s.pages.activity.views.clone();
+        apply_views_save_answer(
+            &mut s,
+            snapshot,
+            ViewsSaveKind::CreateView("added".into()),
+            Ok(()),
+        );
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert!(!state.new_view_open);
+        assert!(state.new_view_id.text.is_empty());
+        assert!(state.new_view_name.text.is_empty());
+        // Creating a view does not leave or close edit mode for other views.
+        assert!(state.editing);
+    }
+
+    #[test]
+    fn reload_answer_success_replaces_views_and_redirects_missing() {
+        let mut s = editing_app();
+        s.route = Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: None,
+            view_id: Some("custom".into()),
+        };
+        let server_views = views::default_views();
+        let settings = json!({ "views": views::views_to_value(&server_views) });
+        apply_views_reload_answer(&mut s, Some("custom".into()), Ok(settings));
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert!(!state.editing);
+        assert_eq!(state.views, server_views);
+        assert_eq!(state.confirmed_views, server_views);
+        assert!(s.force_refresh);
+        if let Route::Activity { view_id, .. } = &s.route {
+            assert_eq!(view_id.as_deref(), Some("default"));
+        } else {
+            panic!("route changed variant");
+        }
+    }
+
+    #[test]
+    fn reload_answer_present_view_keeps_route_and_error_keeps_edit_open() {
+        let mut s = editing_app();
+        s.route = Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: None,
+            view_id: Some("custom".into()),
+        };
+        let server_views = s.pages.activity.views.clone();
+        let settings = json!({ "views": views::views_to_value(&server_views) });
+        apply_views_reload_answer(&mut s, Some("custom".into()), Ok(settings));
+        if let Route::Activity { view_id, .. } = &s.route {
+            assert_eq!(view_id.as_deref(), Some("custom"));
+        } else {
+            panic!("route changed variant");
+        }
+
+        let mut s = editing_app();
+        apply_views_reload_answer(&mut s, None, Err("offline".into()));
+        let state = &s.pages.activity;
+        assert!(!state.saving);
+        assert_eq!(state.save_error, "offline");
+        assert!(state.editing);
+        assert!(state.views_dirty);
     }
 }

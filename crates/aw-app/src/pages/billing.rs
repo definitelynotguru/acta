@@ -4,11 +4,10 @@ use std::collections::BTreeMap;
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{Datelike, Local, TimeZone, Utc};
-use rune::{Cx, El, TextEdit, col, el, row, text};
+use rune::{Cx, El, Latest, TextEdit, col, el, row, text};
 use serde_json::json;
 
 use crate::AppState;
-use crate::api::client_for;
 use crate::model::{event_seconds, format_duration};
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
@@ -21,10 +20,25 @@ use productivity_ui::{
 };
 
 #[derive(Clone)]
-struct BillingRow {
+pub(crate) struct BillingRow {
     category: String,
     depth: usize,
     duration: f64,
+}
+
+pub(crate) struct BillingData {
+    rows: Vec<BillingRow>,
+    total_duration: f64,
+    period: String,
+}
+
+struct BillingQueryInput {
+    key: String,
+    server_url: String,
+    host_buckets: Vec<(String, String)>,
+    categories: String,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
 }
 
 pub struct State {
@@ -38,6 +52,7 @@ pub struct State {
     error: RefCell<String>,
     loading: RefCell<bool>,
     period: RefCell<String>,
+    pub(crate) loader: Latest<(String, Result<BillingData, String>)>,
 }
 
 impl Default for State {
@@ -54,6 +69,7 @@ impl Default for State {
             error: RefCell::new(String::new()),
             loading: RefCell::new(false),
             period: RefCell::new(String::new()),
+            loader: Latest::default(),
         }
     }
 }
@@ -127,7 +143,185 @@ fn period(date_range: usize) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<
     Some((local_time(start_date, false)?, local_time(today, true)?))
 }
 
+fn billing_input_key(
+    server_url: &str,
+    host_buckets: &[(String, String)],
+    date_range: usize,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
+    categories: &str,
+) -> String {
+    json!([
+        server_url,
+        host_buckets,
+        date_range,
+        start.timestamp_millis(),
+        end.timestamp_millis(),
+        categories,
+    ])
+    .to_string()
+}
+
+fn prepare_query_input(s: &AppState) -> Result<BillingQueryInput, String> {
+    let core = s
+        .core_ready()
+        .ok_or_else(|| "The request failed.".to_string())?;
+    let state = &s.pages.billing;
+    if state.selected_hosts.is_empty() {
+        return Err("Please select at least one host.".into());
+    }
+    let mut host_buckets_selected = Vec::new();
+    let mut unsupported = Vec::new();
+    for host in &state.selected_hosts {
+        if let Some(pair) = host_buckets(core, host) {
+            host_buckets_selected.push(pair);
+        } else {
+            unsupported.push(host.clone());
+        }
+    }
+    if host_buckets_selected.is_empty() {
+        return Err(format!(
+            "No supported hosts (require aw-watcher-afk): {}",
+            unsupported.join(", ")
+        ));
+    }
+    let categories = classes_for_query(&core.settings)
+        .to_string()
+        .replace("\\\\", "\\");
+    let (start, end) = period(state.date_range).ok_or_else(|| "Invalid date range".to_string())?;
+    let key = billing_input_key(
+        &s.server_url,
+        &host_buckets_selected,
+        state.date_range,
+        start,
+        end,
+        &categories,
+    );
+    Ok(BillingQueryInput {
+        key,
+        server_url: s.server_url.clone(),
+        host_buckets: host_buckets_selected,
+        categories,
+        start,
+        end,
+    })
+}
+
+fn build_query(host_buckets_selected: &[(String, String)], categories: &str) -> String {
+    let mut query = String::new();
+    for (index, (window, afk)) in host_buckets_selected.iter().enumerate() {
+        query.push_str(&format!(
+            "events_{index} = flood(query_bucket({window:?}));\nnot_afk_{index} = flood(query_bucket({afk:?}));\nnot_afk_{index} = filter_keyvals(not_afk_{index}, \"status\", [\"not-afk\"]);\nevents_{index} = filter_period_intersect(events_{index}, not_afk_{index});\nevents_{index} = categorize(events_{index}, {categories});\n"
+        ));
+    }
+    query.push_str("events = [];\n");
+    for index in 0..host_buckets_selected.len() {
+        query.push_str(&format!(
+            "events = union_no_overlap(events, events_{index});\n"
+        ));
+    }
+    query.push_str(
+        "duration = sum_durations(events);\nRETURN = {\"events\": events, \"duration\": duration};",
+    );
+    query
+}
+
+fn run_query(input: BillingQueryInput) -> Result<BillingData, String> {
+    let query = build_query(&input.host_buckets, &input.categories);
+    let results = crate::api::query(&input.server_url, &query, vec![(input.start, input.end)])?;
+    let result = results.into_iter().next().unwrap_or_else(|| json!({}));
+    let events = result
+        .get("events")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
+        .unwrap_or_default();
+    let mut totals: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    for event in &events {
+        let parts = event
+            .data
+            .get("$category")
+            .and_then(|v| v.as_array())
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| vec!["Uncategorized".into()]);
+        let key = parts.join(" > ");
+        let entry = totals
+            .entry(key)
+            .or_insert((parts.len().saturating_sub(1), 0.0));
+        entry.1 += event_seconds(event);
+    }
+    let rows = totals
+        .into_iter()
+        .map(|(category, (depth, duration))| BillingRow {
+            category,
+            depth,
+            duration,
+        })
+        .collect::<Vec<_>>();
+    let total_duration = result
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .unwrap_or_else(|| rows.iter().map(|r| r.duration).sum());
+    let period = format!(
+        "{} – {}",
+        input.start.with_timezone(&Local).format("%b %-d"),
+        input.end.with_timezone(&Local).format("%b %-d, %Y")
+    );
+    Ok(BillingData {
+        rows,
+        total_duration,
+        period,
+    })
+}
+
+fn execute_query(input: BillingQueryInput) -> (String, Result<BillingData, String>) {
+    let key = input.key.clone();
+    (key, run_query(input))
+}
+
+/// Apply a worker answer only when its input fingerprint still matches the
+/// controls and core data. Rates are deliberately outside that fingerprint:
+/// they reprice the same queried rows live and never invalidate the server query.
+pub(crate) fn apply_result(s: &mut AppState, key: String, result: Result<BillingData, String>) {
+    let current_key = prepare_query_input(s).ok().map(|input| input.key);
+    let state = &mut s.pages.billing;
+    if current_key.as_deref() == Some(key.as_str()) {
+        match result {
+            Ok(data) => {
+                let row_categories = data
+                    .rows
+                    .iter()
+                    .map(|row| row.category.clone())
+                    .collect::<Vec<_>>();
+                *state.rows.borrow_mut() = data.rows;
+                *state.total_duration.borrow_mut() = data.total_duration;
+                *state.period.borrow_mut() = data.period;
+                for category in row_categories {
+                    state
+                        .rate_overrides
+                        .entry(category)
+                        .or_insert_with(|| TextEdit::new(""));
+                }
+            }
+            Err(err) => *state.error.borrow_mut() = format!("Error loading data: {err}"),
+        }
+    }
+    state.loading.replace(false);
+}
+
+fn cancel_pending_query(state: &mut State) {
+    state.loader.cancel();
+    state.loading.replace(false);
+}
+
 fn calculate(s: &mut AppState) {
+    if *s.pages.billing.loading.borrow() || s.pages.billing.loader.is_pending() {
+        return;
+    }
     if !s.pages.billing.hosts_initialized {
         let supported = s.core_ready().map(|core| {
             core.hostnames()
@@ -140,117 +334,20 @@ fn calculate(s: &mut AppState) {
             s.pages.billing.hosts_initialized = true;
         }
     }
+    let input = match prepare_query_input(s) {
+        Ok(input) => input,
+        Err(err) => {
+            let state = &mut s.pages.billing;
+            state.loader.cancel();
+            state.loading.replace(false);
+            *state.error.borrow_mut() = format!("Error loading data: {err}");
+            return;
+        }
+    };
     let state = &s.pages.billing;
     state.loading.replace(true);
     state.error.borrow_mut().clear();
-    let result = (|| -> Result<(Vec<BillingRow>, f64, String), String> {
-        let core = s
-            .core_ready()
-            .ok_or_else(|| "The request failed.".to_string())?;
-        if state.selected_hosts.is_empty() {
-            return Err("Please select at least one host.".into());
-        }
-        let mut host_buckets_selected = Vec::new();
-        let mut unsupported = Vec::new();
-        for host in &state.selected_hosts {
-            if let Some(pair) = host_buckets(core, host) {
-                host_buckets_selected.push(pair);
-            } else {
-                unsupported.push(host.clone());
-            }
-        }
-        if host_buckets_selected.is_empty() {
-            return Err(format!(
-                "No supported hosts (require aw-watcher-afk): {}",
-                unsupported.join(", ")
-            ));
-        }
-        let categories = classes_for_query(&core.settings)
-            .to_string()
-            .replace("\\\\", "\\");
-        let mut query = String::new();
-        for (index, (window, afk)) in host_buckets_selected.iter().enumerate() {
-            query.push_str(&format!(
-                "events_{index} = flood(query_bucket({window:?}));\nnot_afk_{index} = flood(query_bucket({afk:?}));\nnot_afk_{index} = filter_keyvals(not_afk_{index}, \"status\", [\"not-afk\"]);\nevents_{index} = filter_period_intersect(events_{index}, not_afk_{index});\nevents_{index} = categorize(events_{index}, {categories});\n"
-            ));
-        }
-        query.push_str("events = [];\n");
-        for index in 0..host_buckets_selected.len() {
-            query.push_str(&format!(
-                "events = union_no_overlap(events, events_{index});\n"
-            ));
-        }
-        query.push_str("duration = sum_durations(events);\nRETURN = {\"events\": events, \"duration\": duration};");
-        let (start, end) =
-            period(state.date_range).ok_or_else(|| "Invalid date range".to_string())?;
-        let results = client_for(&s.server_url)?
-            .query(&query, vec![(start, end)])
-            .map_err(|err| err.to_string())?;
-        let result = results.into_iter().next().unwrap_or_else(|| json!({}));
-        let events = result
-            .get("events")
-            .cloned()
-            .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
-            .unwrap_or_default();
-        let mut totals: BTreeMap<String, (usize, f64)> = BTreeMap::new();
-        for event in &events {
-            let parts = event
-                .data
-                .get("$category")
-                .and_then(|v| v.as_array())
-                .map(|parts| {
-                    parts
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_else(|| vec!["Uncategorized".into()]);
-            let key = parts.join(" > ");
-            let entry = totals
-                .entry(key)
-                .or_insert((parts.len().saturating_sub(1), 0.0));
-            entry.1 += event_seconds(event);
-        }
-        let rows = totals
-            .into_iter()
-            .map(|(category, (depth, duration))| BillingRow {
-                category,
-                depth,
-                duration,
-            })
-            .collect::<Vec<_>>();
-        let total = result
-            .get("duration")
-            .and_then(|v| v.as_f64())
-            .unwrap_or_else(|| rows.iter().map(|r| r.duration).sum());
-        let label = format!(
-            "{} – {}",
-            start.with_timezone(&Local).format("%b %-d"),
-            end.with_timezone(&Local).format("%b %-d, %Y")
-        );
-        Ok((rows, total, label))
-    })();
-    let mut row_categories = Vec::new();
-    match result {
-        Ok((rows, total, label)) => {
-            row_categories = rows
-                .iter()
-                .map(|row| row.category.clone())
-                .collect::<Vec<_>>();
-            *state.rows.borrow_mut() = rows;
-            *state.total_duration.borrow_mut() = total;
-            *state.period.borrow_mut() = label;
-        }
-        Err(err) => *state.error.borrow_mut() = format!("Error loading data: {err}"),
-    }
-    state.loading.replace(false);
-    for category in row_categories {
-        s.pages
-            .billing
-            .rate_overrides
-            .entry(category)
-            .or_insert_with(|| TextEdit::new(""));
-    }
+    state.loader.request(input, execute_query);
 }
 
 fn parse_rate(text: &str) -> f64 {
@@ -376,15 +473,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                             .color(t.text),
                                         )
                                         .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                                            let selected_hosts =
-                                                &mut s.pages.billing.selected_hosts;
-                                            if let Some(position) =
-                                                selected_hosts.iter().position(|h| h == &host_name)
                                             {
-                                                selected_hosts.remove(position);
-                                            } else {
-                                                selected_hosts.push(host_name.clone());
+                                                let selected_hosts =
+                                                    &mut s.pages.billing.selected_hosts;
+                                                if let Some(position) = selected_hosts
+                                                    .iter()
+                                                    .position(|h| h == &host_name)
+                                                {
+                                                    selected_hosts.remove(position);
+                                                } else {
+                                                    selected_hosts.push(host_name.clone());
+                                                }
                                             }
+                                            cancel_pending_query(&mut s.pages.billing);
                                         }),
                                 );
                             }
@@ -419,6 +520,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
                                 {
                                     s.pages.billing.date_range = index;
+                                    cancel_pending_query(&mut s.pages.billing);
                                 }
                             },
                         )),
@@ -595,7 +697,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, effective_rate, parse_rate};
+    use super::{
+        BillingData, BillingRow, State, apply_result, build_query, effective_rate, parse_rate,
+        prepare_query_input,
+    };
+    use crate::model::Load;
     use rune::TextEdit;
 
     #[test]
@@ -613,5 +719,64 @@ mod tests {
             .insert("Work".into(), TextEdit::new("75"));
         assert_eq!(effective_rate(&state, "Work", 50.0), 75.0);
         assert_eq!(effective_rate(&state, "Other", 50.0), 50.0);
+    }
+
+    #[test]
+    fn query_generation_preserves_host_pair_and_category_steps() {
+        let query = build_query(
+            &[(
+                "aw-watcher-window_host".into(),
+                "aw-watcher-afk_host".into(),
+            )],
+            "[]",
+        );
+        assert!(query.contains("events_0 = flood(query_bucket(\"aw-watcher-window_host\"));"));
+        assert!(query.contains("not_afk_0 = flood(query_bucket(\"aw-watcher-afk_host\"));"));
+        assert!(query.contains("events_0 = categorize(events_0, []);"));
+        assert!(query.contains("RETURN = {\"events\": events, \"duration\": duration};"));
+    }
+
+    fn billing_app() -> crate::AppState {
+        let mut app = crate::AppState::default();
+        app.core = Load::Ready(crate::fixtures::core_fixture());
+        app.pages.billing.selected_hosts = vec!["oracle-host".into()];
+        app.pages.billing.hosts_initialized = true;
+        app
+    }
+
+    fn billing_data() -> BillingData {
+        BillingData {
+            rows: vec![BillingRow {
+                category: "Work".into(),
+                depth: 0,
+                duration: 3600.0,
+            }],
+            total_duration: 3600.0,
+            period: "test period".into(),
+        }
+    }
+
+    #[test]
+    fn matching_answer_applies_rows_and_rate_override_entries() {
+        let mut app = billing_app();
+        let input = prepare_query_input(&app).unwrap();
+        app.pages.billing.loading.replace(true);
+        apply_result(&mut app, input.key, Ok(billing_data()));
+        assert_eq!(app.pages.billing.rows.borrow().len(), 1);
+        assert_eq!(*app.pages.billing.total_duration.borrow(), 3600.0);
+        assert!(app.pages.billing.rate_overrides.contains_key("Work"));
+        assert!(!*app.pages.billing.loading.borrow());
+    }
+
+    #[test]
+    fn answer_for_changed_inputs_is_discarded() {
+        let mut app = billing_app();
+        let input = prepare_query_input(&app).unwrap();
+        app.pages.billing.selected_hosts.clear();
+        app.pages.billing.loading.replace(true);
+        apply_result(&mut app, input.key, Ok(billing_data()));
+        assert!(app.pages.billing.rows.borrow().is_empty());
+        assert!(!app.pages.billing.rate_overrides.contains_key("Work"));
+        assert!(!*app.pages.billing.loading.borrow());
     }
 }

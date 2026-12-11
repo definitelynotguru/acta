@@ -1,9 +1,9 @@
 use crate::theme::awtype as type_;
 use rune::tok::TextStyle;
-use rune::{el, hairline, row, text, Color, Cursor, El, Icon, Tx};
+use rune::{Color, Cursor, El, Icon, Tx, el, hairline, row, text};
 
-use crate::theme::AwTheme;
 use crate::AppState;
+use crate::theme::AwTheme;
 
 pub static AW_TRASH: Icon = Icon::svg(
     "aw-trash",

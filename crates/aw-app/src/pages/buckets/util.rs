@@ -102,12 +102,30 @@ pub fn event_friendly_duration(event: &Event) -> String {
     friendly_duration(event_seconds(event))
 }
 
-// ---------- Server actions (blocking, run inside press handlers) ----------
+// ---------- Server actions (blocking, run inside Latest workers) ----------
 
 pub fn delete_bucket(server_url: &str, bucket_id: &str) -> Result<(), String> {
     client_for(server_url)?
         .delete_bucket(bucket_id)
         .map_err(|err| err.to_string())
+}
+
+/// Delete every selected bucket, even after individual failures. The error is
+/// the upstream host-deletion partial-failure message rather than the first
+/// transport error, which is logged with the bucket it belonged to.
+pub fn delete_buckets(server_url: &str, bucket_ids: &[String]) -> Result<(), String> {
+    let mut failed = false;
+    for id in bucket_ids {
+        if let Err(err) = delete_bucket(server_url, id) {
+            failed = true;
+            log::warn!("delete bucket {id}: {err}");
+        }
+    }
+    if failed {
+        Err("Deletion failed. Some buckets may not have been deleted.".to_string())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn export_all_json(server_url: &str) -> Result<String, String> {
@@ -234,4 +252,23 @@ pub fn sorted_buckets<'a>(buckets: impl Iterator<Item = &'a Bucket>) -> Vec<&'a 
     let mut rows: Vec<&Bucket> = buckets.collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_cells_quote_and_neutralize_like_upstream() {
+        assert_eq!(csv_cell("plain"), "plain");
+        assert_eq!(csv_cell("a,b"), "\"a,b\"");
+        assert_eq!(csv_cell("=1+1"), "'=1+1");
+        assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
+    }
+
+    #[test]
+    fn import_validation_rejects_empty_bucket_exports_before_network() {
+        let err = import_json("not a server", "{\"buckets\":{}}").unwrap_err();
+        assert_eq!(err, "Invalid import file: no buckets found");
+    }
 }
