@@ -89,9 +89,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+fn select_app_version(packaged: Option<&str>, crate_version: &str) -> String {
+    packaged
+        .filter(|version| !version.trim().is_empty())
+        .unwrap_or(crate_version)
+        .to_string()
+}
+
 pub fn configure(s: &mut AppState, auto_download: bool) {
     s.updater.config = Some(UpdaterConfig::acta(
-        env!("CARGO_PKG_VERSION").to_string(),
+        select_app_version(option_env!("AW_VERSION"), env!("CARGO_PKG_VERSION")),
         auto_download,
     ));
 }
@@ -474,6 +481,13 @@ pub fn open_or_focus(s: &mut AppState, tx: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_version_overrides_crate_version_when_nonempty() {
+        assert_eq!(select_app_version(Some("0.14.0b5"), "0.1.0"), "0.14.0b5");
+        assert_eq!(select_app_version(Some(""), "0.1.0"), "0.1.0");
+        assert_eq!(select_app_version(None, "0.1.0"), "0.1.0");
+    }
 
     #[test]
     fn progress_revisions_change_when_worker_updates() {
