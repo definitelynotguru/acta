@@ -129,6 +129,8 @@ impl AppState {
             _ => None,
         };
         self.route = route;
+        let on_home = matches!(self.route, Route::Home);
+        crate::pages::home::update_engagement_active(&mut self.pages.home, on_home);
         if let Some(query) = query_navigation {
             crate::pages::query::apply_route_query(self, query.as_deref());
         }
@@ -274,7 +276,33 @@ pub fn category_quit_request(s: &mut AppState, _tx: &mut Tx) -> rune::QuitRespon
     }
 }
 
+fn update_home_engagement(s: &mut AppState) {
+    let on_home = matches!(s.route, Route::Home);
+    crate::pages::home::update_engagement_active(&mut s.pages.home, on_home);
+}
+
+/// Native analogue of upstream Home.vue's window focus listener. Focus changes
+/// gate and flush the same local engagement counters.
+pub fn window_focus_changed(s: &mut AppState, focused: bool, _tx: &mut Tx) {
+    s.pages.home.window_focused = focused;
+    update_home_engagement(s);
+}
+
+/// Native analogue of upstream Home.vue's visibilitychange listener.
+pub fn window_visibility_changed(s: &mut AppState, visible: bool, _tx: &mut Tx) {
+    s.pages.home.window_visible = visible;
+    update_home_engagement(s);
+}
+
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    if matches!(s.route, Route::Home) {
+        crate::pages::home::flush_engagement(&mut s.pages.home);
+        if s.pages.home.engagement_active_since.is_some() {
+            // Upstream flushes engagement every five seconds independently of
+            // the ten-second core refresh cadence.
+            tx.wake_after(std::time::Duration::from_secs(5));
+        }
+    }
     let mut changed = false;
     if s.force_refresh {
         s.next_refresh = 0.0;
@@ -834,6 +862,8 @@ pub fn spec() -> AppSpec<AppState> {
             "ui-monospace",
         ),
         setup: Some(|s: &mut AppState, waker| {
+            let on_home = matches!(s.route, Route::Home);
+            crate::pages::home::update_engagement_active(&mut s.pages.home, on_home);
             s.core_loader.set_waker(waker.clone());
             s.updater.check_loader.set_waker(waker.clone());
             s.updater.install_loader.set_waker(waker.clone());

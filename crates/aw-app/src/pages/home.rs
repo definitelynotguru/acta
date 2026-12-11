@@ -1,4 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
 
 use crate::theme::awtype as type_;
 use aw_models::Bucket;
@@ -113,6 +116,8 @@ const INSTALL_AGE_DAYS: i64 = 30;
 const SNOOZE_KEY: &str = "aw-supporter-nudge-dismissed-until";
 const LEGACY_SUPPORTER_KEY: &str = "aw-supporter";
 const ENGAGED_DAYS_KEY: &str = "aw-engaged-days";
+const ENGAGED_SECONDS_KEY: &str = "aw-engaged-seconds-today";
+const ENGAGED_DAY_MIN_SECONDS: f64 = 10.0;
 const ENGAGED_DAYS_LOOKBACK_DAYS: i64 = 30;
 const ENGAGED_DAYS_THRESHOLD: usize = 5;
 const PREFS_APP_ID: &str = "net.activitywatch.rune";
@@ -120,6 +125,11 @@ const PREFS_APP_ID: &str = "net.activitywatch.rune";
 pub struct State {
     pub supporter_nudge_hidden: bool,
     pub supporter_nudge_snoozed_until: Option<String>,
+    /// Native-window analogues of the web UI's `document.hasFocus()` and
+    /// `document.visibilityState === "visible"` gates for engagement tracking.
+    pub window_focused: bool,
+    pub window_visible: bool,
+    pub engagement_active_since: Option<Instant>,
 }
 
 impl Default for State {
@@ -128,6 +138,12 @@ impl Default for State {
         Self {
             supporter_nudge_hidden: false,
             supporter_nudge_snoozed_until: prefs.get(SNOOZE_KEY),
+            // A newly opened native window is normally visible and focused;
+            // Rune's focus/visibility callbacks refine both immediately when
+            // that is not true.
+            window_focused: true,
+            window_visible: true,
+            engagement_active_since: None,
         }
     }
 }
@@ -153,14 +169,106 @@ fn legacy_supporter() -> bool {
     prefs().get::<bool>(LEGACY_SUPPORTER_KEY).unwrap_or(false)
 }
 
-fn engaged_days_within_lookback(days: &[String], now: DateTime<Utc>) -> usize {
+fn engaged_days_in_lookback(days: &[String], now: DateTime<Utc>) -> Vec<String> {
     let cutoff =
         now.with_timezone(&Local).date_naive() - chrono::Duration::days(ENGAGED_DAYS_LOOKBACK_DAYS);
-    days.iter()
+    let mut days = days
+        .iter()
         .filter_map(|day| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
         .filter(|day| *day >= cutoff)
         .collect::<HashSet<_>>()
-        .len()
+        .into_iter()
+        .collect::<Vec<_>>();
+    days.sort();
+    days.into_iter()
+        .map(|day| day.format("%Y-%m-%d").to_string())
+        .collect()
+}
+
+fn engaged_days_within_lookback(days: &[String], now: DateTime<Utc>) -> usize {
+    engaged_days_in_lookback(days, now).len()
+}
+
+fn read_engaged_days_within_lookback(now: DateTime<Utc>) -> Vec<String> {
+    let days = prefs()
+        .get::<Vec<String>>(ENGAGED_DAYS_KEY)
+        .unwrap_or_default();
+    engaged_days_in_lookback(&days, now)
+}
+
+fn record_engaged_day(today: &str, now: DateTime<Utc>) {
+    let mut days = read_engaged_days_within_lookback(now);
+    if days.iter().any(|day| day == today) {
+        return;
+    }
+    days.push(today.to_string());
+    days.sort();
+    days.dedup();
+    let _ = prefs().set(ENGAGED_DAYS_KEY, &days);
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct EngagementAccrual {
+    date: String,
+    seconds: f64,
+    #[serde(skip)]
+    crossed_threshold: bool,
+}
+
+fn accrue_engagement_seconds(
+    previous: Option<EngagementAccrual>,
+    today: &str,
+    elapsed: f64,
+) -> EngagementAccrual {
+    let prior = previous
+        .filter(|accrual| accrual.date == today)
+        .map(|accrual| accrual.seconds)
+        .unwrap_or(0.0);
+    let seconds = prior + elapsed.max(0.0);
+    EngagementAccrual {
+        date: today.to_string(),
+        seconds,
+        crossed_threshold: prior < ENGAGED_DAY_MIN_SECONDS && seconds >= ENGAGED_DAY_MIN_SECONDS,
+    }
+}
+
+fn local_date_string(now: DateTime<Utc>) -> String {
+    now.with_timezone(&Local).date_naive().format("%Y-%m-%d").to_string()
+}
+
+/// Flush active Home viewing time using upstream's localStorage-only accrual.
+/// Returning users do not need a server round trip for the regular-use nudge.
+pub(crate) fn flush_engagement(state: &mut State) {
+    let Some(active_since) = state.engagement_active_since else {
+        return;
+    };
+    let now_instant = Instant::now();
+    let elapsed = now_instant.duration_since(active_since).as_secs_f64();
+    state.engagement_active_since = Some(now_instant);
+    if elapsed <= 0.0 {
+        return;
+    }
+    let now = Utc::now();
+    let today = local_date_string(now);
+    let mut store = prefs();
+    let accrual = accrue_engagement_seconds(store.get(ENGAGED_SECONDS_KEY), &today, elapsed);
+    let should_record = accrual.seconds >= ENGAGED_DAY_MIN_SECONDS;
+    let _ = store.set(ENGAGED_SECONDS_KEY, &accrual);
+    if should_record {
+        record_engaged_day(&today, now);
+    }
+}
+
+/// Match upstream `updateEngagementActive`: active means the Home page itself
+/// is visible in a visible and focused window. Deactivation flushes once.
+pub(crate) fn update_engagement_active(state: &mut State, on_home: bool) {
+    let active = on_home && state.window_focused && state.window_visible;
+    if active && state.engagement_active_since.is_none() {
+        state.engagement_active_since = Some(Instant::now());
+    } else if !active && state.engagement_active_since.is_some() {
+        flush_engagement(state);
+        state.engagement_active_since = None;
+    }
 }
 
 fn has_regular_engagement(now: DateTime<Utc>) -> bool {
@@ -624,6 +732,30 @@ mod tests {
             "2026-12-10".to_string(),
         ];
         assert_eq!(engaged_days_within_lookback(&days, now), 5);
+    }
+
+    #[test]
+    fn engagement_seconds_accumulate_within_one_local_day() {
+        let first = accrue_engagement_seconds(None, "2026-12-10", 4.0);
+        assert_eq!(first.seconds, 4.0);
+        assert!(!first.crossed_threshold);
+        let second = accrue_engagement_seconds(Some(first), "2026-12-10", 6.1);
+        assert_eq!(second.seconds, 10.1);
+        assert!(second.crossed_threshold);
+        let next_day = accrue_engagement_seconds(Some(second), "2026-12-11", 2.0);
+        assert_eq!(next_day.seconds, 2.0);
+        assert!(!next_day.crossed_threshold);
+    }
+
+    #[test]
+    fn engagement_is_active_only_on_visible_focused_home() {
+        let mut state = State::default();
+        state.window_focused = true;
+        state.window_visible = true;
+        update_engagement_active(&mut state, true);
+        assert!(state.engagement_active_since.is_some());
+        update_engagement_active(&mut state, false);
+        assert!(state.engagement_active_since.is_none());
     }
 
     #[test]
