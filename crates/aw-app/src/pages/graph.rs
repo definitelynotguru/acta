@@ -230,6 +230,8 @@ pub fn generate_graph_query(s: &mut AppState) {
     };
     let (query, start, stop, cats, max_depth) = prepared;
     let exclude_uncategorized = s.pages.graph.exclude_uncategorized;
+    let request_failed =
+        crate::i18n::tr(&crate::effective_locale(s), "common.requestFailed").to_string();
     s.pages.graph.events.clear();
     s.pages.graph.nodes.clear();
     s.pages.graph.links.clear();
@@ -249,8 +251,18 @@ pub fn generate_graph_query(s: &mut AppState) {
             cats,
             max_depth,
             exclude_uncategorized,
+            request_failed,
         ),
-        |(server_url, query, start, stop, cats, max_depth, exclude_uncategorized)| {
+        |(
+            server_url,
+            query,
+            start,
+            stop,
+            cats,
+            max_depth,
+            exclude_uncategorized,
+            request_failed,
+        )| {
             let query_started = std::time::Instant::now();
             match crate::api::query(&server_url, &query, vec![(start, stop)]) {
                 Ok(mut results) => {
@@ -299,11 +311,7 @@ pub fn generate_graph_query(s: &mut AppState) {
                     Vec::new(),
                     Vec::new(),
                     query_started.elapsed().as_secs_f64(),
-                    Some(if err.is_empty() {
-                        "The request failed.".into()
-                    } else {
-                        err
-                    }),
+                    Some(if err.is_empty() { request_failed } else { err }),
                 ),
             }
         },
@@ -861,14 +869,15 @@ fn input_shell(child: El, t: AwTheme) -> El {
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let Some(core) = (match &s.core {
         Load::Ready(core) => Some(core),
         _ => None,
     }) else {
         return page_card("page-graph", t)
-            .child(page_title("Graph", t))
+            .child(page_title(crate::i18n::tr(&locale, "nav.graph"), t))
             .child(
-                text("Loading...")
+                text(crate::i18n::tr(&locale, "common.loading"))
                     .font(type_::SECTION)
                     .color(t.text_muted)
                     .mt(20.0),
@@ -882,10 +891,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .cloned()
         .unwrap_or_else(|| core.hostname.clone());
     let mut root = page_card("page-graph", t)
-        .child(page_title("Graph", t))
-        .child(warning_alert("This feature is still in early development.", t).mt(8.0))
+        .child(page_title(crate::i18n::tr(&locale, "nav.graph"), t))
+        .child(warning_alert(crate::i18n::tr(&locale, "ui.graph.earlyDev"), t).mt(8.0))
         .child(
-            text("Displays a graph of categories and their transitions.")
+            text(crate::i18n::tr(&locale, "ui.graph.description"))
                 .font(type_::BODY)
                 .color(t.text)
                 .mt(18.0),
@@ -896,7 +905,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             el().h(0.0)
         })
         .child(
-            text("Max category depth")
+            text(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
                 .font(type_::BODY)
                 .color(t.text)
                 .mt(18.0)
@@ -905,14 +914,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(input_shell(
             text_input(&state.max_depth_edit, type_::BODY)
                 .key("graph-max-depth")
-                .label("Max category depth")
+                .label(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
                 .single_line()
                 .color(t.text)
                 .on_edit(|s: &mut AppState| &mut s.pages.graph.max_depth_edit),
             t,
         ))
         .child(
-            text("Exclude uncategorized")
+            text(crate::i18n::tr(&locale, "ui.graph.excludeUncategorized"))
                 .font(type_::BODY)
                 .color(t.text)
                 .mt(18.0)
@@ -931,7 +940,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row().w_full().mt(16.0).justify_end().child(
                 el().key("graph-generate")
                     .role("button")
-                    .label("Generate")
+                    .label(crate::i18n::tr(&locale, "report.generate"))
                     .focusable(true)
                     .focus_on_press()
                     .press_on_return()
@@ -946,7 +955,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .center_y()
                             .gap(8.0)
                             .child(icon(&SEARCH_ICON, 15.0).color(Color::WHITE))
-                            .child(text("Generate").font(type_::BODY).color(Color::WHITE)),
+                            .child(
+                                text(crate::i18n::tr(&locale, "report.generate"))
+                                    .font(type_::BODY)
+                                    .color(Color::WHITE),
+                            ),
                     )
                     .on_press(|s: &mut AppState, _: &mut Tx| {
                         generate_graph_query(s);
@@ -959,18 +972,21 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(4.0)
                 .center_y()
                 .child(
-                    text(format!("Hostname: {hostname}"))
-                        .font(type_::SMALL)
-                        .color(t.text_muted),
+                    text(format!(
+                        "{}: {hostname}",
+                        crate::i18n::tr(&locale, "ui.search.hostname")
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.text_muted),
                 )
                 .child(spacer())
                 .child(
                     el().key("graph-show-options")
                         .role("button")
                         .label(if state.show_options {
-                            "Hide options"
+                            crate::i18n::tr(&locale, "ui.search.hideOptions")
                         } else {
-                            "Show options"
+                            crate::i18n::tr(&locale, "ui.search.showOptions")
                         })
                         .focusable(true)
                         .focus_on_press()
@@ -997,9 +1013,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 )
                                 .child(
                                     text(if state.show_options {
-                                        "Hide options"
+                                        crate::i18n::tr(&locale, "ui.search.hideOptions")
                                     } else {
-                                        "Show options"
+                                        crate::i18n::tr(&locale, "ui.search.showOptions")
                                     })
                                     .font(type_::LABEL)
                                     .color(rgb(52, 58, 64)),
@@ -1022,12 +1038,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .mt(12.0)
             .gap(8.0)
-            .child(section_title("Options", t))
+            .child(section_title(crate::i18n::tr(&locale, "report.options"), t))
             .child(
                 row()
                     .center_y()
                     .gap(8.0)
-                    .child(text("Hostname").font(type_::BODY).color(t.text).w(90.0))
+                    .child(
+                        text(crate::i18n::tr(&locale, "ui.queryOptions.hostname"))
+                            .font(type_::BODY)
+                            .color(t.text)
+                            .w(90.0),
+                    )
                     .child(select_menu(
                         "graph-host-select",
                         hostname.clone(),
@@ -1042,30 +1063,42 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         },
                     )),
             )
-            .child(text("Start").font(type_::BODY).color(t.text))
+            .child(
+                text(crate::i18n::tr(&locale, "query.start"))
+                    .font(type_::BODY)
+                    .color(t.text),
+            )
             .child(input_shell(
                 text_input(&state.start_edit, type_::BODY)
                     .key("graph-start-date")
-                    .label("Start date")
+                    .label(crate::i18n::tr(&locale, "query.start"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.graph.start_edit),
                 t,
             ))
-            .child(text("End").font(type_::BODY).color(t.text))
+            .child(
+                text(crate::i18n::tr(&locale, "query.end"))
+                    .font(type_::BODY)
+                    .color(t.text),
+            )
             .child(input_shell(
                 text_input(&state.stop_edit, type_::BODY)
                     .key("graph-stop-date")
-                    .label("End date")
+                    .label(crate::i18n::tr(&locale, "query.end"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.graph.stop_edit),
                 t,
             ))
-            .child(text("Toggles").font(type_::BODY).color(t.text))
+            .child(
+                text(crate::i18n::tr(&locale, "ui.queryOptions.toggles"))
+                    .font(type_::BODY)
+                    .color(t.text),
+            )
             .child(checkbox_row(
                 "graph-filter-afk",
-                "Exclude time away from computer",
+                crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp"),
                 state.filter_afk,
                 t,
                 |s, _| {
@@ -1083,7 +1116,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(16.0)
                 .child(text("◌").font(type_::BODY).color(t.text_muted))
                 .child(
-                    text("Generating graph…")
+                    text(crate::i18n::tr(&locale, "ui.search.searching"))
                         .font(type_::LABEL)
                         .color(t.text_muted),
                 ),
@@ -1096,18 +1129,21 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let links = &state.links;
         root = root.child(crate::shell::divider(t).w_full().mt(16.0).mb(12.0));
         root = root.child(
-            text(format!(
-                "Found {} events in {:.3} seconds",
-                events.len(),
-                state.query_time_seconds
-            ))
+            text({
+                let count = events.len().to_string();
+                let seconds = format!("{:.3}", state.query_time_seconds);
+                crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "report.foundEvents"),
+                    &[("count", &count), ("seconds", &seconds)],
+                )
+            })
             .font(type_::BODY)
             .color(t.text)
             .mb(10.0),
         );
         if nodes.is_empty() {
             root = root.child(
-                text("No results found.")
+                text(crate::i18n::tr(&locale, "extraViews.search.noResults"))
                     .font(type_::BODY)
                     .color(t.text_muted),
             );
@@ -1142,18 +1178,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .gap(5.0)
                 .child(
-                    text("Didn't find what you were looking for?")
+                    text(crate::i18n::tr(&locale, "search.notFound"))
                         .font(type_::BODY)
                         .color(t.text),
                 )
                 .child(
-                    text("Add a week to the search:")
+                    text(crate::i18n::tr(&locale, "search.addWeek"))
                         .font(type_::BODY)
                         .color(t.text),
                 )
                 .child(button_dark(
                     "graph-add-week",
-                    "+1 week",
+                    crate::i18n::tr(&locale, "search.addWeekBtn"),
                     false,
                     t,
                     |s, _| {

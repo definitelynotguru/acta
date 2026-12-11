@@ -5,7 +5,7 @@ use rune::{Cx, El, Latest, LineCap, Shape, canvas, el, row, text};
 
 use crate::AppState;
 use crate::model::{Load, data_string};
-use crate::pages::timeline::viz::{friendly_duration, polar, ring_segment, warning_alert};
+use crate::pages::timeline::viz::{polar, ring_segment, warning_alert};
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
 
@@ -284,7 +284,27 @@ fn date_label_geometry(
     }
 }
 
-fn timespiral_event_detail(event: &Event) -> String {
+/// Upstream `seconds_to_duration`: hour/minute/second suffixes come from the
+/// active Vue i18n catalog while the numeric layout remains fixed.
+fn localized_duration(locale: &str, seconds: f64) -> String {
+    let hours = (seconds / 3600.0).floor() as i64;
+    let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
+    let secs = (seconds % 60.0).floor() as i64;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(format!("{hours}{hour_unit}"));
+        parts.push(format!("{minutes}{minute_unit}"));
+    } else if minutes > 0 {
+        parts.push(format!("{minutes}{minute_unit}"));
+    }
+    parts.push(format!("{secs}{second_unit}"));
+    parts.join(" ")
+}
+
+fn timespiral_event_detail(locale: &str, event: &Event) -> String {
     let start = event.timestamp.with_timezone(&Local);
     let end = (event.timestamp + event.duration).with_timezone(&Local);
     let status = data_string(event, "status").unwrap_or("unknown");
@@ -294,10 +314,11 @@ fn timespiral_event_detail(event: &Event) -> String {
         end.format("%Y-%m-%d %H:%M:%S").to_string()
     };
     format!(
-        "{status}\n{} – {}\nDuration: {}",
+        "{status}\n{} – {}\n{} {}",
         start.format("%Y-%m-%d %H:%M:%S"),
         end_label,
-        friendly_duration(event.duration.num_milliseconds() as f64 / 1000.0)
+        crate::i18n::tr(locale, "ui.timeline.duration"),
+        localized_duration(locale, event.duration.num_milliseconds() as f64 / 1000.0)
     )
 }
 
@@ -346,7 +367,13 @@ fn upstream_date_label(date: DateTime<Utc>) -> String {
     )
 }
 
-fn timespiral_shape(events: &[Event], width: f32, selected: Option<&str>, t: AwTheme) -> El {
+fn timespiral_shape(
+    events: &[Event],
+    width: f32,
+    selected: Option<&str>,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     // The upstream SVG uses viewBox="0 0 600 600" with max-width:600px. Scale the
     // whole coordinate system rather than raster-scaling text, then compensate font
     // size the same bounded way Timespiral.vue's updateTextScale does.
@@ -429,7 +456,7 @@ fn timespiral_shape(events: &[Event], width: f32, selected: Option<&str>, t: AwT
                 shape = shape.fill(circle(p[0], p[1], cap_radius), color);
             }
         }
-        let detail = timespiral_event_detail(event);
+        let detail = timespiral_event_detail(locale, event);
         if selected == Some(detail.as_str()) {
             shape = shape.stroke_path(&path, 1.8 * scale, LineCap::Round, rgb(255, 45, 146));
         }
@@ -661,14 +688,15 @@ pub fn refresh_timespiral(s: &mut AppState) {
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let Some(core) = (match &s.core {
         Load::Ready(core) => Some(core),
         _ => None,
     }) else {
         return page_card("page-timespiral", t)
-            .child(page_title("Timespiral", t))
+            .child(page_title(crate::i18n::tr(&locale, "timespiral.title"), t))
             .child(
-                text("Loading...")
+                text(crate::i18n::tr(&locale, "common.loading"))
                     .font(type_::SECTION)
                     .color(t.text_muted)
                     .mt(20.0),
@@ -689,8 +717,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     });
 
     let mut root = page_card("page-timespiral", t)
-        .child(page_title("Timespiral", t))
-        .child(warning_alert("This is a work-in-progress experiment.", t).mt(8.0));
+        .child(page_title(crate::i18n::tr(&locale, "timespiral.title"), t))
+        .child(warning_alert(crate::i18n::tr(&locale, "timespiral.wip"), t).mt(8.0));
 
     if let Some(bucket) = bucket {
         let loaded = s.pages.timespiral.events_bucket.as_deref() == Some(bucket.id.as_str());
@@ -703,13 +731,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row()
                 .mt(15.0)
                 .gap(4.0)
-                .child(text("Bucket:").font(type_::SMALL).color(t.text_muted))
+                .child(
+                    text(crate::i18n::tr(&locale, "timespiral.bucketLabel"))
+                        .font(type_::SMALL)
+                        .color(t.text_muted),
+                )
                 .child(
                     text(bucket.id.clone())
                         .font(type_::SMALL)
                         .color(rgb(255, 45, 146)),
                 )
-                .child(text("· Events:").font(type_::SMALL).color(t.text_muted))
+                .child(
+                    text(format!(
+                        "· {}",
+                        crate::i18n::tr(&locale, "timespiral.eventsLabel")
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.text_muted),
+                )
                 .child(
                     text(events.len().to_string())
                         .font(type_::SMALL)
@@ -751,6 +790,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         events,
                         width,
                         s.pages.timespiral.selected_event.as_deref(),
+                        &locale,
                         t,
                     )
                     .mt(8.0),
@@ -764,10 +804,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
     } else {
         root = root.child(
-            text("No AFK bucket found on this host. Install aw-watcher-afk to use the Timespiral.")
-                .font(type_::BODY)
-                .color(t.text_muted)
-                .mt(16.0),
+            text(format!(
+                "{} aw-watcher-afk {}",
+                crate::i18n::tr(&locale, "timespiral.noAfkBucket"),
+                crate::i18n::tr(&locale, "timespiral.noAfkBucketSuffix")
+            ))
+            .font(type_::BODY)
+            .color(t.text_muted)
+            .mt(16.0),
         );
     }
     root
@@ -978,9 +1022,15 @@ mod tests {
     }
 
     #[test]
+    fn localized_duration_units_follow_catalog() {
+        assert_eq!(localized_duration("de", 5400.0), "1Std. 30Min. 0Sek.");
+        assert_eq!(localized_duration("sv", 90.0), "1min 30s");
+    }
+
+    #[test]
     fn event_detail_contains_status_time_and_duration() {
         let timestamp = "2024-03-10T10:20:00Z".parse::<DateTime<Utc>>().unwrap();
-        let detail = timespiral_event_detail(&status_event(timestamp, 90, "not-afk"));
+        let detail = timespiral_event_detail("en", &status_event(timestamp, 90, "not-afk"));
         assert!(detail.contains("not-afk"));
         let expected_start = timestamp
             .with_timezone(&Local)

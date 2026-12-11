@@ -12,9 +12,9 @@ use serde_json::json;
 
 use crate::AppState;
 use crate::api::{client_for, local_day_range};
-use crate::model::{data_string, event_seconds, format_duration};
+use crate::model::{data_string, event_seconds};
 use crate::pages::query::controls::{
-    AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, small_button, summary_chart,
+    AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, localized_summary_chart, small_button,
 };
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
@@ -205,7 +205,7 @@ struct PreparedReport {
 fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
     let state = &s.pages.report;
     let Some(core) = s.core_ready() else {
-        return Err("The request failed.".into());
+        return Err(crate::i18n::tr(&crate::effective_locale(s), "common.requestFailed").into());
     };
     let hosts = core.hostnames();
     let host = hosts
@@ -686,7 +686,27 @@ fn zoom_window(
     }
 }
 
-fn report_tooltip(event: &Event) -> String {
+/// Upstream `seconds_to_duration`: hour/minute/second suffixes come from the
+/// active Vue i18n catalog while the numeric layout remains fixed.
+fn localized_duration(locale: &str, seconds: f64) -> String {
+    let hours = (seconds / 3600.0).floor() as i64;
+    let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
+    let secs = (seconds % 60.0).floor() as i64;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(format!("{hours}{hour_unit}"));
+        parts.push(format!("{minutes}{minute_unit}"));
+    } else if minutes > 0 {
+        parts.push(format!("{minutes}{minute_unit}"));
+    }
+    parts.push(format!("{secs}{second_unit}"));
+    parts.join(" ")
+}
+
+fn report_tooltip(locale: &str, event: &Event) -> String {
     let start = event.timestamp.with_timezone(&Local);
     let stop = (event.timestamp + event.duration).with_timezone(&Local);
     let same_day = start.date_naive() == stop.date_naive();
@@ -704,7 +724,7 @@ fn report_tooltip(event: &Event) -> String {
     let data = serde_json::to_string(&event.data).unwrap_or_else(|_| "{}".into());
     format!(
         "Start: {start_text}\nStop: {stop_text}\nDuration: {}\nData: {data}",
-        format_duration(event_seconds(event))
+        localized_duration(locale, event_seconds(event))
     )
 }
 
@@ -781,6 +801,7 @@ fn report_timeline_canvas(
     selected_key: &Option<String>,
     selected_detail: &Option<String>,
     width: f32,
+    locale: &str,
     t: AwTheme,
 ) -> El {
     let width = width.max(360.0);
@@ -944,7 +965,7 @@ fn report_timeline_canvas(
                     .truncate(),
             );
         }
-        let detail = report_tooltip(&item.event);
+        let detail = report_tooltip(locale, &item.event);
         let key = format!(
             "report-timeline-item-{instance_key}-{}-{}-{}",
             item.lane, item.start_ms, item.end_ms
@@ -1472,6 +1493,37 @@ fn report_barchart(
     out
 }
 
+/// Display-only translation of upstream's install-default category path
+/// segments. Stored category paths remain English because they are query and
+/// settings identities; this is `categoryPathLabel` from upstream.
+fn category_segment_label(locale: &str, segment: &str) -> String {
+    let key = match segment {
+        "Audio" => Some("categoryNames.audio"),
+        "Comms" => Some("categoryNames.comms"),
+        "Email" => Some("categoryNames.email"),
+        "Games" => Some("categoryNames.games"),
+        "IM" => Some("categoryNames.im"),
+        "Image" => Some("categoryNames.image"),
+        "Media" => Some("categoryNames.media"),
+        "Music" => Some("categoryNames.music"),
+        "Programming" => Some("categoryNames.programming"),
+        "Social Media" => Some("categoryNames.socialMedia"),
+        "Uncategorized" => Some("common.uncategorized"),
+        "Video" => Some("categoryNames.video"),
+        "Work" => Some("categoryNames.work"),
+        _ => None,
+    };
+    key.map(|key| crate::i18n::tr(locale, key).to_string())
+        .unwrap_or_else(|| segment.to_string())
+}
+
+fn category_path_label(locale: &str, path: &[String]) -> String {
+    path.iter()
+        .map(|segment| category_segment_label(locale, segment))
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
 fn report_event_values(events: &[Event]) -> Vec<serde_json::Value> {
     events
         .iter()
@@ -1483,7 +1535,7 @@ fn report_event_values(events: &[Event]) -> Vec<serde_json::Value> {
 /// fields, initially 100 rows in a 25em viewport, with Show-more/Expand
 /// controls. Report's synthetic search events are not editable upstream, so
 /// no edit action is shown.
-fn report_event_list(events: &[serde_json::Value], state: &State, t: AwTheme) -> El {
+fn report_event_list(events: &[serde_json::Value], state: &State, locale: &str, t: AwTheme) -> El {
     let total = events.len();
     let shown = total.min(state.event_list_limit);
     let mut rows = col().role("list").w_full();
@@ -1510,7 +1562,13 @@ fn report_event_list(events: &[serde_json::Value], state: &State, t: AwTheme) ->
             )
             .child(icon_chip(
                 &AW_CLOCK,
-                crate::pages::query::event_friendly_duration(event),
+                localized_duration(
+                    locale,
+                    event
+                        .get("duration")
+                        .and_then(|value| value.as_f64())
+                        .unwrap_or(0.0),
+                ),
                 t,
             ));
         if let Some(data) = event.get("data").and_then(|value| value.as_object()) {
@@ -1529,9 +1587,13 @@ fn report_event_list(events: &[serde_json::Value], state: &State, t: AwTheme) ->
         body = body.child(col().w_full().h(400.0).scroll_xy().child(rows));
     }
     if total > shown {
+        let count = (total - shown).min(100).to_string();
         body = body.child(row().center().child(small_button(
             "report-show-more-events",
-            format!("Show {} more", (total - shown).min(100)),
+            crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.eventList.showMore"),
+                &[("count", &count)],
+            ),
             t,
             |s, _| s.pages.report.event_list_limit += 100,
         )));
@@ -1549,19 +1611,28 @@ fn report_event_list(events: &[serde_json::Value], state: &State, t: AwTheme) ->
                 .center_y()
                 .gap(16.0)
                 .fill(t.surface_muted)
-                .child(text("Events").font(type_::H4).color(t.text))
                 .child(
-                    text(format!("Showing {shown} events (out of {total})"))
-                        .font(type_::BODY)
-                        .color(t.text_muted),
+                    text(crate::i18n::tr(locale, "ui.eventList.title"))
+                        .font(type_::H4)
+                        .color(t.text),
                 )
+                .child({
+                    let shown_count = shown.to_string();
+                    let total_count = total.to_string();
+                    text(crate::i18n::interpolate(
+                        crate::i18n::tr(locale, "ui.eventList.showing"),
+                        &[("shown", &shown_count), ("total", &total_count)],
+                    ))
+                    .font(type_::BODY)
+                    .color(t.text_muted)
+                })
                 .child(spacer())
                 .child(small_button(
                     "report-expand-events",
                     if state.event_list_expanded {
-                        "Condense list"
+                        crate::i18n::tr(locale, "ui.eventList.condense")
                     } else {
-                        "Expand list"
+                        crate::i18n::tr(locale, "ui.eventList.expand")
                     },
                     t,
                     |s, _| s.pages.report.event_list_expanded = !s.pages.report.event_list_expanded,
@@ -1571,6 +1642,7 @@ fn report_event_list(events: &[serde_json::Value], state: &State, t: AwTheme) ->
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.report;
     let hosts = s
         .core_ready()
@@ -1604,14 +1676,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let category_menu: Vec<(String, String)> = category_paths
         .iter()
         .enumerate()
-        .map(|(index, path)| (index.to_string(), path.join(" > ")))
+        .map(|(index, path)| (index.to_string(), category_path_label(&locale, path)))
         .collect();
     let category_paths_for_pick = category_paths.clone();
     let filter_control: El = if state.mode_index == 1 {
         input(
             "report-pattern",
             &state.pattern,
-            "Regular expression",
+            crate::i18n::tr(&locale, "ui.search.regexPlaceholder"),
             758.0,
             t,
             |s: &mut AppState| &mut s.pages.report.pattern,
@@ -1619,7 +1691,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         select_menu(
             "report-category-select",
-            "Choose a tag...",
+            crate::i18n::tr(&locale, "ui.selectCategories.chooseTag"),
             758.0,
             category_menu,
             "",
@@ -1642,16 +1714,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
 
     let mut page = page_card("page-report", t)
-        .child(page_title("Report", t))
+        .child(page_title(crate::i18n::tr(&locale, "report.title"), t))
         .child(
-            text("Generate a report of time spent on a certain category of device activity.")
+            text(crate::i18n::tr(&locale, "report.description"))
                 .font(type_::BODY)
                 .color(t.text)
                 .mt(4.0),
         )
         .child(alert(
             "warning",
-            "This feature is still in early development.",
+            crate::i18n::tr(&locale, "report.earlyDev"),
             t,
         ));
 
@@ -1664,14 +1736,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             select_menu(
                 "report-category-mode",
                 if state.mode_index == 1 {
-                    "Use a custom regular expression"
+                    crate::i18n::tr(&locale, "ui.selectCategories.customRegex")
                 } else {
-                    "Use existing categories"
+                    crate::i18n::tr(&locale, "ui.selectCategories.useExisting")
                 },
                 850.0,
                 vec![
-                    ("categories".into(), "Use existing categories".into()),
-                    ("regex".into(), "Use a custom regular expression".into()),
+                    (
+                        "categories".into(),
+                        crate::i18n::tr(&locale, "ui.selectCategories.useExisting").into(),
+                    ),
+                    (
+                        "regex".into(),
+                        crate::i18n::tr(&locale, "ui.selectCategories.customRegex").into(),
+                    ),
                 ],
                 if state.mode_index == 1 {
                     "regex"
@@ -1694,7 +1772,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(filter_control)
                 .child(button(
                     "report-generate",
-                    "⌕ Generate",
+                    format!("⌕ {}", crate::i18n::tr(&locale, "report.generate")),
                     t.success,
                     can_generate,
                     t,
@@ -1705,7 +1783,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if state.mode_index == 0 && !state.selected_categories.is_empty() {
         let mut badges = row().gap(5.0).center_y().mt(6.0);
         for (index, path) in state.selected_categories.iter().enumerate() {
-            let label = path.join(" > ");
+            let label = category_path_label(&locale, path);
             badges = badges.child(
                 el().key(format!("report-category-tag-{index}"))
                     .role("button")
@@ -1744,16 +1822,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .mt(5.0)
             .center_y()
             .child(
-                text(format!("Hostname: {hostname}"))
-                    .font(type_::LABEL)
-                    .color(t.text_muted),
+                text(format!(
+                    "{}: {hostname}",
+                    crate::i18n::tr(&locale, "ui.search.hostname")
+                ))
+                .font(type_::LABEL)
+                .color(t.text_muted),
             )
             .child(spacer())
             .child(
                 text(if state.show_options {
-                    "▴ Hide options"
+                    format!("▴ {}", crate::i18n::tr(&locale, "ui.search.hideOptions"))
                 } else {
-                    "▾ Show options"
+                    format!("▾ {}", crate::i18n::tr(&locale, "ui.search.showOptions"))
                 })
                 .font(type_::LABEL)
                 .color(t.text)
@@ -1784,69 +1865,83 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             leaked
         };
-        page = page.child(section_title("Options", t).mt(10.0)).child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(24.0)
-                .mt(8.0)
-                .child(
-                    col()
-                        .gap(6.0)
-                        .child(field_label("Host", None, t))
-                        .child(choice_row(
-                            "report-host",
-                            &options,
-                            state.host_index.min(options.len().saturating_sub(1)),
-                            t,
-                            |index, s, _tx| s.pages.report.host_index = index,
-                        )),
-                )
-                .child(
-                    col()
-                        .gap(6.0)
-                        .child(field_label("Start", None, t))
-                        .child(input(
-                            "report-start",
-                            &state.start,
-                            "YYYY-MM-DD",
-                            140.0,
-                            t,
-                            |s: &mut AppState| &mut s.pages.report.start,
-                        )),
-                )
-                .child(
-                    col()
-                        .gap(6.0)
-                        .child(field_label("End", None, t))
-                        .child(input(
-                            "report-end",
-                            &state.end,
-                            "YYYY-MM-DD",
-                            140.0,
-                            t,
-                            |s: &mut AppState| &mut s.pages.report.end,
-                        )),
-                )
-                .child(
-                    col()
-                        .gap(6.0)
-                        .child(field_label("Filter AFK", None, t))
-                        .child(outline_button(
-                            "report-filter-afk",
-                            if state.filter_afk {
-                                "☑ Enabled"
-                            } else {
-                                "☐ Disabled"
-                            },
-                            true,
-                            t,
-                            |s: &mut AppState, _tx| {
-                                s.pages.report.filter_afk = !s.pages.report.filter_afk
-                            },
-                        )),
-                ),
-        );
+        page = page
+            .child(section_title(crate::i18n::tr(&locale, "report.options"), t).mt(10.0))
+            .child(
+                row()
+                    .w_full()
+                    .items_start()
+                    .gap(24.0)
+                    .mt(8.0)
+                    .child(
+                        col()
+                            .gap(6.0)
+                            .child(field_label(
+                                crate::i18n::tr(&locale, "ui.queryOptions.hostname"),
+                                None,
+                                t,
+                            ))
+                            .child(choice_row(
+                                "report-host",
+                                &options,
+                                state.host_index.min(options.len().saturating_sub(1)),
+                                t,
+                                |index, s, _tx| s.pages.report.host_index = index,
+                            )),
+                    )
+                    .child(
+                        col()
+                            .gap(6.0)
+                            .child(field_label(
+                                crate::i18n::tr(&locale, "query.start"),
+                                None,
+                                t,
+                            ))
+                            .child(input(
+                                "report-start",
+                                &state.start,
+                                "YYYY-MM-DD",
+                                140.0,
+                                t,
+                                |s: &mut AppState| &mut s.pages.report.start,
+                            )),
+                    )
+                    .child(
+                        col()
+                            .gap(6.0)
+                            .child(field_label(crate::i18n::tr(&locale, "query.end"), None, t))
+                            .child(input(
+                                "report-end",
+                                &state.end,
+                                "YYYY-MM-DD",
+                                140.0,
+                                t,
+                                |s: &mut AppState| &mut s.pages.report.end,
+                            )),
+                    )
+                    .child(
+                        col()
+                            .gap(6.0)
+                            .child(field_label(
+                                crate::i18n::tr(&locale, "ui.queryOptions.toggles"),
+                                None,
+                                t,
+                            ))
+                            .child(outline_button(
+                                "report-filter-afk",
+                                format!(
+                                    "{} {}",
+                                    if state.filter_afk { "☑" } else { "☐" },
+                                    crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp")
+                                ),
+                                true,
+                                t,
+                                |s: &mut AppState, _tx| {
+                                    s.pages.report.filter_afk = !s.pages.report.filter_afk
+                                },
+                            )),
+                    ),
+            );
     }
 
     if state.generating {
@@ -1857,7 +1952,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(6.0)
                 .mt(8.0)
                 .child(Spinner::new().size(16.0).color(t.text).build(&kit))
-                .child(text("Searching...").font(type_::BODY).color(t.text)),
+                .child(
+                    text(crate::i18n::tr(&locale, "ui.search.searching"))
+                        .font(type_::BODY)
+                        .color(t.text),
+                ),
         );
     }
 
@@ -1871,26 +1970,31 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 row()
                     .w_full()
                     .center_y()
-                    .child(
-                        text(format!(
-                            "Found {} events in {seconds} seconds",
-                            events.len()
+                    .child({
+                        let count = events.len().to_string();
+                        text(crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "report.foundEvents"),
+                            &[("count", &count), ("seconds", &seconds)],
                         ))
                         .font(type_::BODY)
-                        .color(t.text),
-                    )
+                        .color(t.text)
+                    })
                     .child(spacer())
-                    .child(text("Export as:").font(type_::LABEL).color(t.text_muted))
+                    .child(
+                        text(crate::i18n::tr(&locale, "ui.report.exportAs"))
+                            .font(type_::LABEL)
+                            .color(t.text_muted),
+                    )
                     .child(outline_button(
                         "report-export-csv",
-                        "CSV",
+                        crate::i18n::tr(&locale, "report.csv"),
                         true,
                         t,
                         move |_s, tx| save_text_file(tx, "events.csv", "csv", export_csv.clone()),
                     ))
                     .child(outline_button(
                         "report-export-json",
-                        "JSON",
+                        crate::i18n::tr(&locale, "ui.report.json"),
                         true,
                         t,
                         move |_s, tx| {
@@ -1924,6 +2028,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     &state.timeline_selected_key,
                     &state.timeline_selected_event,
                     visual_width,
+                    &locale,
                     t,
                 ))
                 .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
@@ -1934,10 +2039,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             page = page.child(timeline_frame.mt(6.0));
             if events.len() > 500 {
                 page = page.child(
-                    text(format!(
-                        "Showing the 500 most recent events of {} total.",
-                        events.len()
-                    ))
+                    text({
+                        let total = events.len().to_string();
+                        crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "ui.report.recentEvents"),
+                            &[("shown", "500"), ("total", &total)],
+                        )
+                    })
                     .font(type_::SMALL)
                     .color(t.text_muted)
                     .mt(4.0),
@@ -1968,13 +2076,30 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
         page = page.child(select_menu(
             "report-vis-method",
-            ["Event list", "Timeline", "Summary", "Raw JSON"][state.vis_method.min(3)],
+            [
+                crate::i18n::tr(&locale, "ui.eventView.eventList"),
+                crate::i18n::tr(&locale, "ui.eventView.timeline"),
+                crate::i18n::tr(&locale, "ui.eventView.summary"),
+                crate::i18n::tr(&locale, "ui.eventView.rawJson"),
+            ][state.vis_method.min(3)],
             300.0,
             vec![
-                ("0".into(), "Event list".into()),
-                ("1".into(), "Timeline".into()),
-                ("2".into(), "Summary".into()),
-                ("3".into(), "Raw JSON".into()),
+                (
+                    "0".into(),
+                    crate::i18n::tr(&locale, "ui.eventView.eventList").into(),
+                ),
+                (
+                    "1".into(),
+                    crate::i18n::tr(&locale, "ui.eventView.timeline").into(),
+                ),
+                (
+                    "2".into(),
+                    crate::i18n::tr(&locale, "ui.eventView.summary").into(),
+                ),
+                (
+                    "3".into(),
+                    crate::i18n::tr(&locale, "ui.eventView.rawJson").into(),
+                ),
             ],
             state.vis_method.min(3).to_string(),
             t,
@@ -2003,6 +2128,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             &state.secondary_timeline_selected_key,
                             &state.secondary_timeline_selected_event,
                             visual_width,
+                            &locale,
                             t,
                         )
                         .mt(8.0),
@@ -2015,11 +2141,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .center_y()
                         .gap(8.0)
                         .mt(8.0)
-                        .child(text("Data key").font(type_::LABEL).color(t.text_muted))
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.eventView.dataKey"))
+                                .font(type_::LABEL)
+                                .color(t.text_muted),
+                        )
                         .child(input(
                             "report-summary-key",
                             &state.summary_key,
-                            "title",
+                            crate::i18n::tr(&locale, "ui.eventView.dataKey"),
                             260.0,
                             t,
                             |s: &mut AppState| &mut s.pages.report.summary_key,
@@ -2051,7 +2181,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .collect::<Vec<_>>();
                 // Upstream SelectableEventView uses aw-summary here: horizontal
                 // proportional bars for the first five result events, not a table.
-                page = page.child(summary_chart("report-summary-chart", entries, t));
+                page = page.child(localized_summary_chart(
+                    "report-summary-chart",
+                    entries,
+                    crate::i18n::tr(&locale, "visualizations.noData"),
+                    t,
+                ));
             }
             3 => {
                 page = page.child(
@@ -2073,7 +2208,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 );
             }
             _ => {
-                page = page.child(report_event_list(&event_values, state, t).mt(8.0));
+                page = page.child(report_event_list(&event_values, state, &locale, t).mt(8.0));
             }
         }
         page = page.child(hairline_el(t)).child(
@@ -2081,13 +2216,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(
-                    text("Didn't find what you were looking for? Add a week to the search:")
-                        .font(type_::BODY)
-                        .color(t.text),
+                    text(format!(
+                        "{} {}",
+                        crate::i18n::tr(&locale, "search.notFound"),
+                        crate::i18n::tr(&locale, "search.addWeek")
+                    ))
+                    .font(type_::BODY)
+                    .color(t.text),
                 )
                 .child(outline_button(
                     "report-add-week",
-                    "+1 week",
+                    crate::i18n::tr(&locale, "search.addWeekBtn"),
                     true,
                     t,
                     |s: &mut AppState, _tx| {
@@ -2111,13 +2250,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(
-                    text("Didn't find what you were looking for? Add a week to the search:")
-                        .font(type_::BODY)
-                        .color(t.text),
+                    text(format!(
+                        "{} {}",
+                        crate::i18n::tr(&locale, "search.notFound"),
+                        crate::i18n::tr(&locale, "search.addWeek")
+                    ))
+                    .font(type_::BODY)
+                    .color(t.text),
                 )
                 .child(outline_button(
                     "report-add-week-empty",
-                    "+1 week",
+                    crate::i18n::tr(&locale, "search.addWeekBtn"),
                     true,
                     t,
                     |s: &mut AppState, _tx| {

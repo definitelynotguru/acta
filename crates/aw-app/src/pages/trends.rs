@@ -7,7 +7,7 @@ use rune::{Align, Color, Cx, El, Latest, LineCap, Shape, canvas, col, el, row, s
 use crate::AppState;
 use crate::model::{CoreData, Load};
 use crate::pages::timeline::viz::{
-    button_dark_px3, categories, category_color, clickable_chip, friendly_duration, info_alert,
+    button_dark_px3, categories, category_color, clickable_chip, info_alert,
 };
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
@@ -360,17 +360,68 @@ fn delta_class_color(delta: f64, t: AwTheme) -> Color {
     }
 }
 
-fn format_delta(current: f64, previous: f64) -> String {
+/// Upstream `seconds_to_duration`: hour/minute/second suffixes come from the
+/// active Vue i18n catalog while the numeric layout remains fixed.
+fn localized_duration(locale: &str, seconds: f64) -> String {
+    let hours = (seconds / 3600.0).floor() as i64;
+    let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
+    let secs = (seconds % 60.0).floor() as i64;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(format!("{hours}{hour_unit}"));
+        parts.push(format!("{minutes}{minute_unit}"));
+    } else if minutes > 0 {
+        parts.push(format!("{minutes}{minute_unit}"));
+    }
+    parts.push(format!("{secs}{second_unit}"));
+    parts.join(" ")
+}
+
+fn format_delta(locale: &str, current: f64, previous: f64) -> String {
     let delta = current - previous;
     if previous == 0.0 {
         return if delta > 0.0 {
-            "new".into()
+            crate::i18n::tr(locale, "ui.trends.new").into()
         } else {
             "0".into()
         };
     }
     let pct = delta / previous * 100.0;
     format!("{}{:.0}%", if delta >= 0.0 { "+" } else { "" }, pct)
+}
+
+/// Display-only translation of upstream's install-default category path
+/// segments, matching `categoryPathLabel`. Stored paths stay English because
+/// they are query and settings identities.
+fn category_segment_label(locale: &str, segment: &str) -> String {
+    let key = match segment {
+        "Audio" => Some("categoryNames.audio"),
+        "Comms" => Some("categoryNames.comms"),
+        "Email" => Some("categoryNames.email"),
+        "Games" => Some("categoryNames.games"),
+        "IM" => Some("categoryNames.im"),
+        "Image" => Some("categoryNames.image"),
+        "Media" => Some("categoryNames.media"),
+        "Music" => Some("categoryNames.music"),
+        "Programming" => Some("categoryNames.programming"),
+        "Social Media" => Some("categoryNames.socialMedia"),
+        "Uncategorized" => Some("common.uncategorized"),
+        "Video" => Some("categoryNames.video"),
+        "Work" => Some("categoryNames.work"),
+        _ => None,
+    };
+    key.map(|key| crate::i18n::tr(locale, key).to_string())
+        .unwrap_or_else(|| segment.to_string())
+}
+
+fn category_path_label(locale: &str, path: &[String]) -> String {
+    path.iter()
+        .map(|segment| category_segment_label(locale, segment))
+        .collect::<Vec<_>>()
+        .join(" > ")
 }
 
 fn select_like(
@@ -498,7 +549,12 @@ fn nice_time_axis(max_value_hours: f64) -> (f64, f64) {
     }
 }
 
-fn stacked_barchart(buckets: &[(String, PeriodBucket)], width: f32, _t: AwTheme) -> El {
+fn stacked_barchart(
+    buckets: &[(String, PeriodBucket)],
+    width: f32,
+    locale: &str,
+    _t: AwTheme,
+) -> El {
     const H: f32 = 100.0;
     const TOP: f32 = 0.0;
     const PLOT_H: f32 = 61.0;
@@ -506,7 +562,7 @@ fn stacked_barchart(buckets: &[(String, PeriodBucket)], width: f32, _t: AwTheme)
     let width = width.max(360.0);
     let plot_w = width - LEFT;
     if buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
-        return text("(no data)")
+        return text(crate::i18n::tr(locale, "visualizations.noData"))
             .font(type_::BODY)
             .color(rgb(170, 170, 170))
             .mt(8.0);
@@ -597,7 +653,7 @@ fn stacked_barchart(buckets: &[(String, PeriodBucket)], width: f32, _t: AwTheme)
     root
 }
 
-fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, t: AwTheme) -> El {
+fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t: AwTheme) -> El {
     let mut keys = current
         .by_category
         .keys()
@@ -629,7 +685,7 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, t: AwTheme) -> 
     }
     rows.sort_by(|a, b| b.4.abs().total_cmp(&a.4.abs()));
     if rows.is_empty() {
-        return text("No categorized data to compare.")
+        return text(crate::i18n::tr(locale, "ui.trends.noData"))
             .font(type_::LABEL)
             .color(t.text_muted)
             .mt(8.0);
@@ -641,27 +697,27 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, t: AwTheme) -> 
             .py(6.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(
-                text("Category")
+                text(crate::i18n::tr(locale, "ui.trends.tableCategory"))
                     .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
                     .color(t.text)
                     .grow(1.0),
             )
             .child(
-                text("Current")
+                text(crate::i18n::tr(locale, "ui.trends.tableCurrent"))
                     .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
                     .color(t.text)
                     .w(120.0)
                     .align(Align::End),
             )
             .child(
-                text("Previous")
+                text(crate::i18n::tr(locale, "ui.trends.tablePrevious"))
                     .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
                     .color(t.text)
                     .w(120.0)
                     .align(Align::End),
             )
             .child(
-                text("Change")
+                text(crate::i18n::tr(locale, "ui.trends.tableChange"))
                     .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
                     .color(t.text)
                     .w(100.0)
@@ -676,28 +732,28 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, t: AwTheme) -> 
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
-                    text(path.join(" > "))
+                    text(category_path_label(locale, &path))
                         .font(type_::LABEL)
                         .color(t.text)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(
-                    text(friendly_duration(cur))
+                    text(localized_duration(locale, cur))
                         .font(type_::LABEL)
                         .color(t.text)
                         .w(120.0)
                         .align(Align::End),
                 )
                 .child(
-                    text(friendly_duration(prev))
+                    text(localized_duration(locale, prev))
                         .font(type_::LABEL)
                         .color(t.text)
                         .w(120.0)
                         .align(Align::End),
                 )
                 .child(
-                    text(format_delta(cur, prev))
+                    text(format_delta(locale, cur, prev))
                         .font(type_::LABEL)
                         .color(delta_class_color(delta, t))
                         .w(100.0)
@@ -709,15 +765,16 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, t: AwTheme) -> 
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.trends;
     let Some(core) = (match &s.core {
         Load::Ready(core) => Some(core),
         _ => None,
     }) else {
         return page_card("page-trends", t)
-            .child(page_title("Trends", t))
+            .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t))
             .child(
-                text("Loading...")
+                text(crate::i18n::tr(&locale, "common.loading"))
                     .font(type_::SECTION)
                     .color(t.text_muted)
                     .mt(20.0),
@@ -810,7 +867,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .map(|(date, bucket)| (*date, bucket.total));
 
     let mut period_buttons = row().center_y().gap(0.0);
-    for (days_value, label) in [(7, "7 days"), (30, "30 days"), (90, "90 days")] {
+    for (days_value, label) in [
+        (7, crate::i18n::tr(&locale, "ui.trends.period7d")),
+        (30, crate::i18n::tr(&locale, "ui.trends.period30d")),
+        (90, crate::i18n::tr(&locale, "ui.trends.period90d")),
+    ] {
         period_buttons = period_buttons.child(button_dark_px3(
             format!("trends-period-{days_value}"),
             label,
@@ -823,15 +884,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ));
     }
     let category_label = if state.category_index == 0 {
-        "All".into()
+        crate::i18n::tr(&locale, "common.all").into()
     } else {
         cats.get(state.category_index - 1)
             .map(|cat| cat.path.join(" > "))
-            .unwrap_or_else(|| "All".into())
+            .unwrap_or_else(|| crate::i18n::tr(&locale, "common.all").into())
     };
     let category_control = col()
         .gap(2.0)
-        .child(text("Show category").font(type_::LABEL).color(t.text))
+        .child(
+            text(crate::i18n::tr(&locale, "activity.showCategory"))
+                .font(type_::LABEL)
+                .color(t.text),
+        )
         .child(select_like(
             "trends-category",
             category_label,
@@ -846,12 +911,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .items_end()
         .gap(8.0)
-        .child(page_title("Trends", t))
+        .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t))
         .child(period_buttons);
     if hosts.len() > 1 {
         header = header.child(clickable_chip(
             "trends-host",
-            host.clone().unwrap_or_else(|| "All".into()),
+            host.clone()
+                .unwrap_or_else(|| crate::i18n::tr(&locale, "common.all").into()),
             t,
             move |s, _| {
                 s.pages.trends.host_menu_open = !s.pages.trends.host_menu_open;
@@ -860,10 +926,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ));
     }
     header = header.child(category_control).child(spacer()).child(
-        text(format!("Comparing {current_label} vs {previous_label}"))
-            .font(type_::SMALL)
-            .color(t.text_muted)
-            .mb(4.0),
+        text(format!(
+            "{} {current_label} {} {previous_label}",
+            crate::i18n::tr(&locale, "ui.trends.comparing"),
+            crate::i18n::tr(&locale, "ui.trends.vs")
+        ))
+        .font(type_::SMALL)
+        .color(t.text_muted)
+        .mb(4.0),
     );
 
     let mut root = page_card("page-trends", t).child(header);
@@ -914,7 +984,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(2.0)
             .child(button_dark_px3(
                 "trends-category-option-all",
-                "All",
+                crate::i18n::tr(&locale, "common.all"),
                 state.category_index == 0,
                 t,
                 |s, _| {
@@ -940,7 +1010,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     if !has_required {
         return root.child(
-            info_alert("No device with both window and AFK buckets is available. Install aw-watcher-window and aw-watcher-afk to use this view.", t).mt(16.0),
+            info_alert(
+                format!(
+                    "{} aw-watcher-window and aw-watcher-afk {}",
+                    crate::i18n::tr(&locale, "ui.trends.noHost"),
+                    crate::i18n::tr(&locale, "extraViews.trends.toUse")
+                ),
+                t,
+            )
+            .mt(16.0),
         );
     }
     if data.is_none() {
@@ -951,9 +1029,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(16.0)
                 .child(text("◌").font(type_::BODY).color(t.text_muted))
                 .child(
-                    text(format!(
-                        "Computing trends over {period_days} + {period_days} days…"
-                    ))
+                    text({
+                        let days = period_days.to_string();
+                        crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "ui.trends.computing"),
+                            &[("days", &days)],
+                        )
+                    })
                     .font(type_::LABEL)
                     .color(t.text_muted),
                 ),
@@ -970,29 +1052,43 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(30.0)
             .mt(16.0)
             .child(stat_card(
-                "Active time",
-                friendly_duration(current.total),
+                crate::i18n::tr(&locale, "ui.trends.activeTime"),
+                localized_duration(&locale, current.total),
                 format!(
-                    "vs previous {period_days} days: {}",
-                    format_delta(current.total, previous.total)
+                    "{}: {}",
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "ui.trends.vsPrevious"),
+                        &[("days", &period_days.to_string())],
+                    ),
+                    format_delta(&locale, current.total, previous.total)
                 ),
                 delta_class_color(current.total - previous.total, t),
                 t,
             ))
             .child(stat_card(
-                "Daily average",
-                friendly_duration(avg),
-                format!("{} per day", format_delta(avg, avg_prev)),
+                crate::i18n::tr(&locale, "ui.trends.dailyAverage"),
+                localized_duration(&locale, avg),
+                format!(
+                    "{} {}",
+                    format_delta(&locale, avg, avg_prev),
+                    crate::i18n::tr(&locale, "ui.trends.perDay")
+                ),
                 delta_class_color(avg - avg_prev, t),
                 t,
             ))
             .child(stat_card(
-                "Most-active day",
+                crate::i18n::tr(&locale, "ui.trends.mostActiveDay"),
                 busiest
                     .map(|(date, _)| format_weekday_date(date))
                     .unwrap_or_else(|| "—".into()),
                 busiest
-                    .map(|(_, seconds)| format!("{} on this day", friendly_duration(seconds)))
+                    .map(|(_, seconds)| {
+                        format!(
+                            "{} {}",
+                            localized_duration(&locale, seconds),
+                            crate::i18n::tr(&locale, "ui.trends.onThisDay")
+                        )
+                    })
                     .unwrap_or_default(),
                 t.text_muted,
                 t,
@@ -1007,9 +1103,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(16.0)
             .child(
                 text(if state.group_by == TrendGroupBy::Week {
-                    "Time per week"
+                    crate::i18n::tr(&locale, "ui.trends.timePerWeek")
                 } else {
-                    "Time per day"
+                    crate::i18n::tr(&locale, "ui.trends.timePerDay")
                 })
                 .font(type_::H5)
                 .color(t.text),
@@ -1020,7 +1116,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .gap(0.0)
                     .child(button_dark_px3(
                         "trends-group-day",
-                        "Day",
+                        crate::i18n::tr(&locale, "ui.trends.groupByDay"),
                         state.group_by == TrendGroupBy::Day,
                         t,
                         |s, _| {
@@ -1029,7 +1125,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ))
                     .child(button_dark_px3(
                         "trends-group-week",
-                        "Week",
+                        crate::i18n::tr(&locale, "ui.trends.groupByWeek"),
                         state.group_by == TrendGroupBy::Week,
                         t,
                         |s, _| {
@@ -1047,7 +1143,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let chart_frame = el()
         .key("trends-chart-frame")
         .w_full()
-        .child(stacked_barchart(&grouped, chart_width, t))
+        .child(stacked_barchart(&grouped, chart_width, &locale, t))
         .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
             if (s.pages.trends.chart_width - w).abs() > 0.5 {
                 s.pages.trends.chart_width = w;
@@ -1055,11 +1151,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         });
     root = root.child(chart_frame);
     root = root.child(
-        text("Top changes by category")
+        text(crate::i18n::tr(&locale, "ui.trends.topChanges"))
             .font(type_::H5)
             .color(t.text)
             .mt(24.0),
     );
-    root = root.child(trends_table(&current, &previous, t));
+    root = root.child(trends_table(&current, &previous, &locale, t));
     root
 }
