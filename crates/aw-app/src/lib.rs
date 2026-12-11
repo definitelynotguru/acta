@@ -842,6 +842,11 @@ pub(crate) fn resolve_locale(configured: &str, system: &'static str) -> String {
     }
 }
 
+pub(crate) fn effective_locale(s: &AppState) -> String {
+    let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
+    resolve_locale(&configured, crate::i18n::detect_system_locale())
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
     let shell = shell::shell(

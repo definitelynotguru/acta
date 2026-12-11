@@ -865,7 +865,18 @@ fn acknowledge_poll_banner(s: &mut AppState) {
     let _ = persist_setting(s, "userSatisfactionPollData", value);
 }
 
-fn new_release_banner(s: &AppState, t: AwTheme) -> El {
+fn notification_label(locale: &str, key: &'static str) -> &'static str {
+    crate::i18n::tr(locale, key)
+}
+
+fn release_available_text(locale: &str, version: &str) -> String {
+    crate::i18n::interpolate(
+        notification_label(locale, "ui.release.newAvailable"),
+        &[("version", version)],
+    )
+}
+
+fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
     let mut root = col().key("new-release-notification-root").w_full();
     let color = alert_color(AlertVariant::Info);
     let now = Utc::now();
@@ -886,24 +897,27 @@ fn new_release_banner(s: &AppState, t: AwTheme) -> El {
             .wrap()
             .center_y()
             .child(body_text(
-                format!("A new release, v{latest_version}, is available for "),
+                format!("{} ", release_available_text(locale, &latest_version)),
                 color,
             ))
             .child(alert_link(
                 "release-download-link",
-                "download",
+                notification_label(locale, "ui.release.download"),
                 color,
                 open_url_action("https://activitywatch.net/downloads/"),
             ))
-            .child(body_text(", you can also ", color))
+            .child(body_text(
+                format!(", {} ", notification_label(locale, "ui.release.disablePrefix")),
+                color,
+            ))
             .child(alert_link(
                 "release-disable-link",
-                "disable",
+                notification_label(locale, "ui.release.disable"),
                 color,
                 |s: &mut AppState, _tx: &mut Tx| disable_release_check(s),
             ))
             .child(body_text(
-                " future reminders and checks for updates.",
+                format!(" {}", notification_label(locale, "ui.release.disableSuffix")),
                 color,
             ));
         root = root.child(
@@ -934,12 +948,12 @@ fn new_release_banner(s: &AppState, t: AwTheme) -> El {
                             .min_w(0.0)
                             .wrap()
                             .child(body_text(
-                                "Checking for new releases is now disabled, you can re-enable it in the ",
+                                format!("{} ", notification_label(locale, "ui.release.disabled")),
                                 success,
                             ))
                             .child(alert_link(
                                 "release-settings-page-link",
-                                "settings page",
+                                notification_label(locale, "ui.release.settingsPage"),
                                 success,
                                 |s: &mut AppState, _tx: &mut Tx| {
                                     s.pages.notifications.release_follow_up_visible = false;
@@ -1022,19 +1036,23 @@ fn small_button(
         .on_press(action)
 }
 
-fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
+fn positive_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El {
     col()
         .w_full()
         .gap(2.0)
         .child(
-            text("We are happy to hear you enjoy using ActivityWatch, but we can do better!\nTo help us help you, here are a few things you can do:")
+            text(format!(
+                "{}\n{}",
+                notification_label(locale, "ui.userPoll.positiveIntro"),
+                notification_label(locale, "ui.userPoll.positiveHelp")
+            ))
                 .font(type_::BODY)
                 .color(color)
                 .wrap(),
         )
         .child(bullet(
             &[
-                Part::Word("Support us on "),
+                Part::Word(notification_label(locale, "ui.userPoll.support")), Part::Word(" "),
                 Part::Link("poll-patreon", "Patreon", "https://www.patreon.com/erikbjare"),
                 Part::Word(" / "),
                 Part::Link(
@@ -1046,10 +1064,10 @@ fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
             color,
             link,
         ))
-        .child(bullet(&[Part::Word("Tell your friends and colleagues!")], color, link))
+        .child(bullet(&[Part::Word(notification_label(locale, "ui.userPoll.tellFriends"))], color, link))
         .child(bullet(
             &[
-                Part::Word("Post about it on social media; we are on "),
+                Part::Word(notification_label(locale, "ui.userPoll.social")), Part::Word(" "),
                 Part::Link("poll-twitter", "Twitter", "https://twitter.com/ActivityWatchIt"),
                 Part::Word(" / "),
                 Part::Link("poll-facebook", "Facebook", "https://www.facebook.com/ActivityWatch"),
@@ -1059,7 +1077,7 @@ fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
         ))
         .child(bullet(
             &[
-                Part::Word("Rate us on "),
+                Part::Word(notification_label(locale, "ui.userPoll.rate")), Part::Word(" "),
                 Part::Link(
                     "poll-alternativeto",
                     "AlternativeTo",
@@ -1077,7 +1095,7 @@ fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
         ))
         .child(bullet(
             &[
-                Part::Word("Join our "),
+                Part::Word(notification_label(locale, "ui.userPoll.join")), Part::Word(" "),
                 Part::Link("poll-discord", "Discord", "https://discord.gg/vDskV9q"),
             ],
             color,
@@ -1085,7 +1103,7 @@ fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
         ))
         .child(bullet(
             &[
-                Part::Word("Sign up for the "),
+                Part::Word(notification_label(locale, "ui.userPoll.newsletter")), Part::Word(" "),
                 Part::Link("poll-newsletter", "newsletter", "http://eepurl.com/cTU6QX"),
             ],
             color,
@@ -1093,19 +1111,19 @@ fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
         ))
 }
 
-fn negative_follow_up(color: rune::Color, link: rune::Color) -> El {
+fn negative_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El {
     col()
         .w_full()
         .gap(2.0)
         .child(
-            text("We are sorry to hear that you did not like ActivityWatch, but we want to improve! We would be very thankful if you helped us by:")
+            text(notification_label(locale, "ui.userPoll.negativeIntro"))
                 .font(type_::BODY)
                 .color(color)
                 .wrap(),
         )
         .child(bullet(
             &[
-                Part::Word("Fill out the "),
+                Part::Word(notification_label(locale, "ui.userPoll.feedback")), Part::Word(" "),
                 Part::Link(
                     "poll-feedback-form",
                     "feedback form",
@@ -1117,7 +1135,7 @@ fn negative_follow_up(color: rune::Color, link: rune::Color) -> El {
         ))
         .child(bullet(
             &[
-                Part::Word("Vote for new features on the "),
+                Part::Word(notification_label(locale, "ui.userPoll.vote")), Part::Word(" "),
                 Part::Link("poll-forum", "forum", "https://forum.activitywatch.net/c/features"),
             ],
             color,
@@ -1125,7 +1143,7 @@ fn negative_follow_up(color: rune::Color, link: rune::Color) -> El {
         ))
 }
 
-fn user_poll_banner(s: &AppState) -> El {
+fn user_poll_banner(s: &AppState, locale: &str) -> El {
     let mut root = col().key("user-satisfaction-poll-root").w_full();
     let color = alert_color(AlertVariant::Info);
     let now = Utc::now();
@@ -1145,7 +1163,7 @@ fn user_poll_banner(s: &AppState) -> El {
             alert_shell("user-satisfaction-poll", AlertVariant::Info)
                 .child(
                     row().w_full().items_start().child(
-                        text("Hey there! You've been using ActivityWatch for a while. How likely are you to recommend it to a friend/colleague on a scale 1-10? (with 10 being the most likely)")
+                        text(notification_label(locale, "ui.userPoll.question"))
                             .font(type_::BODY)
                             .color(color)
                             .wrap()
@@ -1166,14 +1184,14 @@ fn user_poll_banner(s: &AppState) -> El {
                         .center_y()
                         .child(alert_link(
                             "user-poll-dont-show-again",
-                            "Don't show again",
+                            notification_label(locale, "ui.userPoll.dontShowAgain"),
                             color,
                             |s: &mut AppState, _tx: &mut Tx| disable_poll(s),
                         ))
                         .child(spacer())
                         .child(small_button(
                             "user-poll-submit",
-                            "Submit",
+                            notification_label(locale, "ui.userPoll.submit"),
                             rgb(255, 255, 255),
                             color,
                             |s: &mut AppState, _tx: &mut Tx| submit_poll(s),
@@ -1184,9 +1202,9 @@ fn user_poll_banner(s: &AppState) -> El {
     let follow_up = s.pages.notifications.poll_follow_up;
     if follow_up != PollFollowUp::None {
         let body = if follow_up == PollFollowUp::Positive {
-            positive_follow_up(color, color)
+            positive_follow_up(locale, color, color)
         } else {
-            negative_follow_up(color, color)
+            negative_follow_up(locale, color, color)
         };
         root = root.child(
             alert_shell("user-poll-followup", AlertVariant::Info).child(
@@ -1337,15 +1355,16 @@ fn error_boundary(s: &AppState) -> El {
 /// watcher banner belongs to Activity.vue immediately before the uncategorized
 /// hint, which is already rendered inside the Activity page.
 pub fn view(s: &AppState, _t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     col()
         .key("global-notifications")
         .w_full()
         .child(error_boundary(s))
-        .child(user_poll_banner(s))
+        .child(user_poll_banner(s, &locale))
         .child(if cfg!(target_os = "android") {
             col().key("release-notification-disabled-android")
         } else {
-            new_release_banner(s, _t)
+            new_release_banner(s, &locale, _t)
         })
         .child(watcher_liveness(s))
 }
@@ -1454,6 +1473,16 @@ mod tests {
         assert_eq!(decision.times_poll_is_shown, 3);
         assert!(!decision.is_enabled);
         assert_eq!(decision.next_poll_time, now + Duration::days(7));
+    }
+
+    #[test]
+    fn notification_copy_uses_upstream_locale_catalogs() {
+        assert_eq!(
+            release_available_text("de", "0.9.0"),
+            "Eine neue Version, v0.9.0, ist verfügbar zum"
+        );
+        assert_eq!(notification_label("fr", "ui.userPoll.submit"), "Envoyer");
+        assert_eq!(notification_label("en", "ui.userPoll.dontShowAgain"), "Don't show again");
     }
 
     #[test]
