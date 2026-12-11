@@ -334,9 +334,12 @@ pub fn apply_words_answer(
             state.events = events;
             state.load_error = None;
         }
-        Err(error) => {
+        Err(_error) => {
             state.events.clear();
-            state.load_error = Some(error);
+            // Upstream intentionally collapses all query failures into this
+            // fixed retry prompt rather than exposing transport/parser details.
+            state.load_error =
+                Some("Could not load uncategorized words. Please try again.".to_string());
         }
     }
 }
@@ -1537,6 +1540,20 @@ mod tests {
             request
                 .query
                 .contains("merge_events_by_keys(events, [\"app\", \"title\"])")
+        );
+    }
+    #[test]
+    fn category_builder_query_failure_uses_upstream_fixed_retry_copy() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.category_builder.requested_key = Some("key".into());
+        apply_words_answer(
+            &mut app,
+            "key".into(),
+            Err("detailed transport failure".into()),
+        );
+        assert_eq!(
+            app.pages.category_builder.load_error.as_deref(),
+            Some("Could not load uncategorized words. Please try again.")
         );
     }
 }
