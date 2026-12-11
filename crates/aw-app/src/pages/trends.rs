@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike, Utc};
-use rune::{Align, Color, Cx, El, LineCap, Shape, canvas, col, el, row, spacer, text};
+use rune::{Align, Color, Cx, El, Latest, LineCap, Shape, canvas, col, el, row, spacer, text};
 
 use crate::AppState;
 use crate::model::{CoreData, Load};
@@ -39,6 +39,7 @@ pub struct State {
     /// CoreData cache this spans both the current and previous comparison windows.
     pub data: Option<TrendsData>,
     pub error: Option<String>,
+    pub loader: Latest<(String, Option<TrendsData>, Option<String>)>,
 }
 
 impl Default for State {
@@ -53,6 +54,7 @@ impl Default for State {
             chart_width: 0.0,
             data: None,
             error: None,
+            loader: Latest::default(),
         }
     }
 }
@@ -273,56 +275,79 @@ pub fn refresh_trends(s: &mut AppState) {
         (key, query, current_periods, previous_period, dates, cats)
     };
     let (key, query, current_periods, previous_period, dates, cats) = prepared;
-    let current_results = crate::api::query(&s.server_url, &query, current_periods);
-    let previous_results = crate::api::query(&s.server_url, &query, previous_period);
-    match (current_results, previous_results) {
-        (Ok(current_results), Ok(previous_results)) => {
-            let mut days = Vec::new();
-            let mut current = PeriodBucket::default();
-            for (index, date) in dates.into_iter().enumerate() {
-                let mut bucket = PeriodBucket::default();
-                if let Some(result) = current_results.get(index) {
-                    absorb_query_events(&mut bucket, result, &cats);
+    s.pages.trends.data = None;
+    s.pages.trends.error = None;
+    s.pages.trends.loader.request(
+        (
+            s.server_url.clone(),
+            key,
+            query,
+            current_periods,
+            previous_period,
+            dates,
+            cats,
+        ),
+        |(server_url, key, query, current_periods, previous_period, dates, cats)| {
+            let current_results = crate::api::query(&server_url, &query, current_periods);
+            let previous_results = crate::api::query(&server_url, &query, previous_period);
+            match (current_results, previous_results) {
+                (Ok(current_results), Ok(previous_results)) => {
+                    let mut days = Vec::new();
+                    let mut current = PeriodBucket::default();
+                    for (index, date) in dates.into_iter().enumerate() {
+                        let mut bucket = PeriodBucket::default();
+                        if let Some(result) = current_results.get(index) {
+                            absorb_query_events(&mut bucket, result, &cats);
+                        }
+                        for (_, (path, color, seconds)) in &bucket.by_category {
+                            let key =
+                                serde_json::to_string(path).unwrap_or_else(|_| path.join(" > "));
+                            let entry = current
+                                .by_category
+                                .entry(key)
+                                .or_insert_with(|| (path.clone(), *color, 0.0));
+                            entry.2 += seconds;
+                        }
+                        current.total += bucket.total;
+                        days.push((date, bucket));
+                    }
+                    let mut previous = PeriodBucket::default();
+                    if let Some(result) = previous_results.first() {
+                        absorb_query_events(&mut previous, result, &cats);
+                    }
+                    (
+                        key.clone(),
+                        Some(TrendsData {
+                            key: key.clone(),
+                            days,
+                            current,
+                            previous,
+                        }),
+                        None,
+                    )
                 }
-                for (_, (path, color, seconds)) in &bucket.by_category {
-                    let key = serde_json::to_string(path).unwrap_or_else(|_| path.join(" > "));
-                    let entry = current
-                        .by_category
-                        .entry(key)
-                        .or_insert_with(|| (path.clone(), *color, 0.0));
-                    entry.2 += seconds;
+                (Err(err), _) | (_, Err(err)) => {
+                    // Trends.vue logs query failures but renders the zero/empty state rather
+                    // than an error alert: byPeriod becomes empty and both totals objects
+                    // are cleared.
+                    (
+                        key.clone(),
+                        Some(TrendsData {
+                            key,
+                            days: Vec::new(),
+                            current: PeriodBucket::default(),
+                            previous: PeriodBucket::default(),
+                        }),
+                        Some(if err.is_empty() {
+                            "Trends refresh failed.".into()
+                        } else {
+                            err
+                        }),
+                    )
                 }
-                current.total += bucket.total;
-                days.push((date, bucket));
             }
-            let mut previous = PeriodBucket::default();
-            if let Some(result) = previous_results.first() {
-                absorb_query_events(&mut previous, result, &cats);
-            }
-            s.pages.trends.data = Some(TrendsData {
-                key,
-                days,
-                current,
-                previous,
-            });
-            s.pages.trends.error = None;
-        }
-        (Err(err), _) | (_, Err(err)) => {
-            // Trends.vue logs query failures but renders the zero/empty state rather than
-            // an error alert: byPeriod becomes empty and both totals objects are cleared.
-            s.pages.trends.data = Some(TrendsData {
-                key,
-                days: Vec::new(),
-                current: PeriodBucket::default(),
-                previous: PeriodBucket::default(),
-            });
-            s.pages.trends.error = Some(if err.is_empty() {
-                "Trends refresh failed.".into()
-            } else {
-                err
-            });
-        }
-    }
+        },
+    );
 }
 
 fn delta_class_color(delta: f64, t: AwTheme) -> Color {
