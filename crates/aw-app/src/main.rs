@@ -1,16 +1,15 @@
 #![forbid(unsafe_code)]
 
-use aw_client::Client;
-use aw_core::{Event, Usage};
-use aw_server::{ServerState, spawn_server};
-use aw_store::Store;
+mod server;
+
+use aw_client_rust::blocking::AwClient;
+use aw_models::Event;
 use chrono::Utc;
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
     App, AppSpec, Color, Cursor, Cx, El, Latest, ScrollSpec, Tx, col, el, hairline, row, spacer,
     text,
 };
-use std::sync::Arc;
 
 const REFRESH_SECONDS: f64 = 10.0;
 
@@ -41,6 +40,13 @@ fn parse_args() -> Args {
         listen,
         rune_args,
     }
+}
+
+#[derive(Clone, Debug)]
+struct Usage {
+    key: String,
+    seconds: f64,
+    events: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -91,10 +97,55 @@ impl State {
     }
 }
 
-fn fetch_snapshot(server_url: &str) -> Result<Snapshot, aw_client::ClientError> {
-    let client = Client::new(server_url);
-    let info = client.info()?;
-    let buckets = client.buckets()?;
+fn client_for(server_url: &str) -> Result<AwClient, String> {
+    let url = url::Url::parse(server_url).map_err(|err| format!("invalid server URL: {err}"))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "server URL has no host".to_string())?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "server URL has no port".to_string())?;
+    AwClient::new_with_protocol(url.scheme(), host, port, "aw-app", None)
+        .map_err(|err| err.to_string())
+}
+
+fn data_string<'a>(event: &'a Event, key: &str) -> Option<&'a str> {
+    event.data.get(key)?.as_str()
+}
+
+fn event_json(app: &str, title: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut data = serde_json::Map::new();
+    data.insert("app".into(), serde_json::Value::String(app.into()));
+    data.insert("title".into(), serde_json::Value::String(title.into()));
+    data
+}
+
+fn sum_durations_by_key(events: &[Event], key: &str) -> Vec<Usage> {
+    let mut totals: std::collections::HashMap<String, (i64, usize)> =
+        std::collections::HashMap::new();
+    for event in events {
+        if let Some(value) = data_string(event, key) {
+            let entry = totals.entry(value.to_string()).or_default();
+            entry.0 += event.duration.num_nanoseconds().unwrap_or(0);
+            entry.1 += 1;
+        }
+    }
+    let mut usage = totals
+        .into_iter()
+        .map(|(key, (nanos, events))| Usage {
+            key,
+            seconds: nanos as f64 / 1_000_000_000.0,
+            events,
+        })
+        .collect::<Vec<_>>();
+    usage.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+    usage
+}
+
+fn fetch_snapshot(server_url: &str) -> Result<Snapshot, String> {
+    let client = client_for(server_url)?;
+    let info = client.get_info().map_err(|err| err.to_string())?;
+    let buckets = client.get_buckets().map_err(|err| err.to_string())?;
     let local_now = chrono::Local::now();
     let start_of_day = local_now
         .date_naive()
@@ -105,12 +156,20 @@ fn fetch_snapshot(server_url: &str) -> Result<Snapshot, aw_client::ClientError> 
     let mut afk_events = Vec::new();
 
     for bucket in buckets.values() {
-        match bucket.kind.as_str() {
+        match bucket._type.as_str() {
             "currentwindow" => {
-                window_events.extend(client.events(&bucket.id, start_of_day, None, None)?);
+                window_events.extend(
+                    client
+                        .get_events(&bucket.id, start_of_day, None, None)
+                        .map_err(|err| err.to_string())?,
+                );
             }
             "afkstatus" => {
-                afk_events.extend(client.events(&bucket.id, start_of_day, None, None)?);
+                afk_events.extend(
+                    client
+                        .get_events(&bucket.id, start_of_day, None, None)
+                        .map_err(|err| err.to_string())?,
+                );
             }
             _ => {}
         }
@@ -125,11 +184,11 @@ fn fetch_snapshot(server_url: &str) -> Result<Snapshot, aw_client::ClientError> 
         / 1_000_000_000;
     let afk_seconds = afk_events
         .iter()
-        .filter(|event| event.data_string("status") == Some("afk"))
+        .filter(|event| data_string(event, "status") == Some("afk"))
         .map(|event| event.duration.num_nanoseconds().unwrap_or(0))
         .sum::<i64>()
         / 1_000_000_000;
-    let usage = aw_core::sum_durations_by_key(&window_events, "app");
+    let usage = sum_durations_by_key(&window_events, "app");
     let event_count = window_events.len() + afk_events.len();
     window_events.reverse();
     window_events.truncate(24);
@@ -260,8 +319,8 @@ fn usage_row(index: usize, usage: &Usage, max_seconds: f64, t: Theme, dark: bool
 }
 
 fn event_row(index: usize, event: &Event, t: Theme) -> El {
-    let app = event.data_string("app").unwrap_or("unknown");
-    let title = event.data_string("title").unwrap_or("");
+    let app = data_string(event, "app").unwrap_or("unknown");
+    let title = data_string(event, "title").unwrap_or("");
     col()
         .key(format!("event-{index}"))
         .w_full()
@@ -552,7 +611,7 @@ fn scene_loaded(s: &mut State) {
         latest_events.push(Event::new(
             now - chrono::Duration::minutes((index * 9 + 4) as i64),
             chrono::Duration::minutes(7),
-            aw_core::event_json(app, title),
+            event_json(app, title),
         ));
     }
     s.load = Load::Ready(Snapshot {
@@ -601,11 +660,11 @@ fn spec() -> AppSpec<State> {
     }
 }
 
-fn default_database_path() -> std::path::PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("activitywatch-rune")
-        .join("activitywatch.db")
+fn free_port(host: &str) -> u16 {
+    std::net::TcpListener::bind((host, 0))
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .unwrap_or(5600)
 }
 
 fn main() {
@@ -617,14 +676,13 @@ fn main() {
     let server_url = if let Some(server) = server {
         server
     } else {
-        let path = default_database_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("create datastore directory");
-        }
-        let store = Arc::new(Store::open(&path).expect("open datastore"));
-        let address =
-            spawn_server(ServerState::new(store, false), listen).expect("start embedded server");
-        format!("http://{address}")
+        let host = listen.ip().to_string();
+        let port = if listen.port() == 0 {
+            free_port(&host)
+        } else {
+            listen.port()
+        };
+        server::spawn_embedded("default", &host, port).expect("start embedded server")
     };
 
     let app = App::new(spec()).args(rune_args);

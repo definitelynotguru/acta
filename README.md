@@ -1,24 +1,19 @@
 # ActivityWatch Rune
 
-A Rust + Rune reimplementation scaffold for [ActivityWatch](https://github.com/ActivityWatch/activitywatch).
+A faithful Rust + Rune port of [ActivityWatch](https://github.com/ActivityWatch/activitywatch), targeting upstream API, data, watcher, and visual parity.
 
-The project is local-first personal activity telemetry: native watchers capture active-window and AFK events, a localhost Rust API stores them in SQLite using ActivityWatch-compatible shapes, and a native Rune dashboard renders the data.
+Status: **active parity port**. The production upstream Rust server/datastore/query/transform/client/sync crates are vendored and integrated as the compatibility core. The Rune-native interface and remaining watcher/platform/shell behavior are not complete yet.
 
-Status: **first vertical slice**, not full upstream parity.
-
-![Rune dashboard scene](docs/assets/dashboard.png)
+![Current Rune scene](docs/assets/dashboard.png)
 
 ## Workspace
 
-- `aw-core`: ActivityWatch-compatible domain models and heartbeat semantics.
-- `aw-store`: SQLite datastore, range queries, heartbeat coalescing.
-- `aw-server`: localhost REST API server.
-- `aw-client`: blocking client used by watchers and UI background workers.
-- `aw-watcher-window`: active-window watcher.
-- `aw-watcher-afk`: AFK/idle watcher.
-- `aw-app`: native Rune dashboard with embedded server.
+- `vendor/aw-server-rust`: vendored upstream ActivityWatch Rust implementation (`aw-models`, `aw-datastore`, `aw-transform`, `aw-query`, `aw-server`, `aw-client-rust`, `aw-sync`) at the commit recorded in `vendor/aw-server-rust/PROVENANCE.md`.
+- `aw-app`: native Rune application; embeds the vendored ActivityWatch server in-process.
+- `aw-watcher-window`: native active-window watcher using ActivityWatch-compatible queued heartbeats.
+- `aw-watcher-afk`: native AFK/idle watcher using ActivityWatch-compatible queued heartbeats.
 
-See [docs/architecture.md](docs/architecture.md) for the migration architecture and [docs/rust-rewrite-playbook.md](docs/rust-rewrite-playbook.md) for the lessons extracted from successful Rust rewrites.
+The controlling scope document is [docs/parity-matrix.md](docs/parity-matrix.md). Migration lessons are in [docs/rust-rewrite-playbook.md](docs/rust-rewrite-playbook.md). Upstream visual reference captures are in `docs/oracle-screenshots/`.
 
 ## Build
 
@@ -26,7 +21,7 @@ Requires Rust 1.99.1. The repository pins it in `rust-toolchain.toml`.
 
 ```sh
 cargo check --workspace
-cargo test --workspace
+cargo test --workspace --lib --bins
 ```
 
 Rune is pinned to AnomalyCo's `dev` revision `76271df103869e47017b6a0a32879c745e18b0ff`, including the crate patches required by Rune's README.
@@ -52,36 +47,18 @@ The embedded API listens on `http://127.0.0.1:5600` by default. To use an existi
 cargo run -p aw-app -- --server http://127.0.0.1:5600
 ```
 
-Run only the API server:
+Run the vendored upstream-compatible API server directly:
 
 ```sh
-cargo run -p aw-server -- --listen 127.0.0.1:5600 --database activitywatch-rune.db
+cargo run -p aw-server -- --host 127.0.0.1 --port 5600
 ```
 
-## Compatibility scope
+## Parity expectations
 
-Implemented in the first slice:
+The vendored compatibility core already supplies the full upstream server surface: buckets, events, heartbeats, query language, transforms, settings, import/export, privacy filtering, query caching, profiles, legacy migration, CORS/host/API-key fairings, and sync primitives. Integration and product completion are still in progress; see the parity matrix instead of treating this README as a completeness claim.
 
-- bucket creation/list/get/delete
-- event insertion and overlap range reads
-- heartbeat coalescing
-- fractional-second event duration wire shape
-- upstream-style bucket ids and `!local` resolution
-- window and AFK watcher event payloads
-
-Explicitly not complete yet:
-
-- full ActivityWatch query language
-- import/export
-- settings API
-- browser/editor watchers
-- category rules
-- packaging/installers
-- sync
-- upstream feature parity
-
-`/api/0/query` returns `501 Not Implemented` rather than pretending to support a subtly incompatible subset.
+Known current gaps include the Rune-native 1:1 UI, exact watcher configuration/research/privacy/platform behavior, tray/module lifecycle, packaging, browser/editor producer integration, and full visual/API oracle validation.
 
 ## Privacy
 
-Activity data is sensitive. The server binds to localhost in this scaffold. Do not expose it to a network interface without adding authentication and access controls first.
+Activity data is sensitive. The server binds to localhost by default. Do not expose it to a network interface without authentication and access controls.

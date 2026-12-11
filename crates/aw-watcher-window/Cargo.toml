@@ -6,10 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-aw-client.workspace = true
-aw-core.workspace = true
+aw-client-rust.workspace = true
+aw-models.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 clap.workspace = true
-hostname.workspace = true
 active-win-pos-rs.workspace = true
+regex.workspace = true

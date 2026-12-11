@@ -7,13 +7,13 @@ rust-version.workspace = true
 
 [dependencies]
 rune.workspace = true
-aw-client.workspace = true
-aw-core.workspace = true
-aw-server.workspace = true
-aw-store.workspace = true
+aw-client-rust.workspace = true
+aw-models.workspace = true
+aw-datastore.workspace = true
+aw-server-upstream.workspace = true
+tokio.workspace = true
+url = "2"
+log = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
-hostname.workspace = true
-ureq.workspace = true
-dirs.workspace = true
