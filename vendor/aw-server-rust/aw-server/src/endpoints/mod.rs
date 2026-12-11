@@ -3,8 +3,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use rocket::fs::FileServer;
+use rocket::http::uri::Origin;
 use rocket::http::{ContentType, Status};
 use rocket::request::Request;
+use rocket::response::{self, Responder, Response};
 use rocket::serde::json::Json;
 use rocket::State;
 
@@ -237,9 +239,71 @@ fn custom_static_names(config: &AWConfig) -> Vec<String> {
     names
 }
 
+struct RequestHost(String);
+
+#[rocket::async_trait]
+impl<'r> rocket::request::FromRequest<'r> for RequestHost {
+    type Error = std::convert::Infallible;
+
+    async fn from_request(req: &'r Request<'_>) -> rocket::request::Outcome<Self, Self::Error> {
+        rocket::request::Outcome::Success(Self(
+            req.headers()
+                .get_one("host")
+                .unwrap_or("localhost")
+                .to_string(),
+        ))
+    }
+}
+
+struct FlaskRedirect {
+    location: String,
+}
+
+impl<'r> Responder<'r, 'static> for FlaskRedirect {
+    fn respond_to(self, _req: &'r Request<'_>) -> response::Result<'static> {
+        let body = format!(
+            "<!doctype html>\n<html lang=en>\n<title>Redirecting...</title>\n<h1>Redirecting...</h1>\n<p>You should be redirected automatically to the target URL: <a href=\"{0}\">{0}</a>. If not, click the link.\n",
+            html_escape(&self.location)
+        );
+        let len = body.len();
+        Response::build()
+            .status(Status::PermanentRedirect)
+            .header(ContentType::HTML)
+            .raw_header("Location", self.location)
+            .sized_body(len, std::io::Cursor::new(body))
+            .ok()
+    }
+}
+
+enum CustomStaticIndexResponse {
+    Names(Json<Vec<String>>),
+    Redirect(FlaskRedirect),
+}
+
+impl<'r> Responder<'r, 'static> for CustomStaticIndexResponse {
+    fn respond_to(self, req: &'r Request<'_>) -> response::Result<'static> {
+        match self {
+            Self::Names(json) => json.respond_to(req),
+            Self::Redirect(redirect) => redirect.respond_to(req),
+        }
+    }
+}
+
 #[get("/pages")]
-fn custom_static_index(config: &State<AWConfig>) -> Json<Vec<String>> {
-    Json(custom_static_names(config))
+fn custom_static_index(
+    config: &State<AWConfig>,
+    uri: &Origin<'_>,
+    host: RequestHost,
+) -> CustomStaticIndexResponse {
+    if !uri.path().ends_with('/') {
+        let mut location = format!("http://{}{}/", host.0, uri.path());
+        if let Some(query) = uri.query() {
+            location.push('?');
+            location.push_str(query.as_str());
+        }
+        return CustomStaticIndexResponse::Redirect(FlaskRedirect { location });
+    }
+    CustomStaticIndexResponse::Names(Json(custom_static_names(config)))
 }
 
 fn get_file(file: PathBuf, state: &State<ServerState>) -> Option<(ContentType, Vec<u8>)> {
