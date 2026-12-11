@@ -945,6 +945,7 @@ fn device_card(
     core: &crate::model::CoreData,
     t: AwTheme,
 ) -> El {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.buckets;
     let unknown = device.hostname == "unknown";
     let is_current = core.hostname == device.hostname;
@@ -972,7 +973,7 @@ fn device_card(
             )
             .children(if is_current {
                 vec![
-                    text("this device")
+                    text(crate::i18n::tr(&locale, "buckets.thisDevice"))
                         .font(rune::tok::TextStyle {
                             weight: 700.0,
                             ..type_::SMALL
@@ -989,9 +990,13 @@ fn device_card(
     );
     if !device.device_id.is_empty() && device.hostname != device.device_id {
         name_col = name_col.child(
-            text(format!("ID: {}", device.device_id))
-                .font(type_::SMALL)
-                .color(t.text_muted),
+            text(format!(
+                "{}: {}",
+                crate::i18n::tr(&locale, "ui.buckets.id"),
+                device.device_id
+            ))
+            .font(type_::SMALL)
+            .color(t.text_muted),
         );
     }
     let has_events = device
@@ -1003,7 +1008,11 @@ fn device_card(
             name_col = name_col.child(
                 row()
                     .gap(4.0)
-                    .child(text("Last updated").font(type_::SMALL).color(t.text_muted))
+                    .child(
+                        text(crate::i18n::tr(&locale, "buckets.lastUpdatedInline"))
+                            .font(type_::SMALL)
+                            .color(t.text_muted),
+                    )
                     .child(text(friendly_time(updated)).font(type_::SMALL).color(
                         if is_recent(updated) {
                             t.success
@@ -1015,7 +1024,7 @@ fn device_card(
         }
     } else {
         name_col = name_col.child(
-            text("No events recorded yet")
+            text(crate::i18n::tr(&locale, "buckets.noEventsYet"))
                 .font(type_::SMALL)
                 .color(t.text_muted),
         );
@@ -1040,7 +1049,10 @@ fn device_card(
         .child(kebab(
             format!("kebab-host-{}", device.hostname),
             host_menu_id.clone(),
-            format!("More actions for {}", device.hostname),
+            crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "buckets.moreActionsFor"),
+                &[("hostname", device.hostname.as_str())],
+            ),
             t,
         ));
 
@@ -1085,7 +1097,7 @@ fn device_card(
             vec![
                 menu_item(
                     format!("menu-delete-host-{host}"),
-                    "Delete all buckets for this host".to_string(),
+                    crate::i18n::tr(&locale, "buckets.deleteAllForHost").to_string(),
                     Some(&TRASH),
                     true,
                     t,
@@ -1102,9 +1114,12 @@ fn device_card(
                         });
                     },
                 )
-                .help(format!(
-                    "Delete all {} buckets for {}",
-                    bucket_count, device.hostname
+                .help(crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "buckets.deleteAllTitle"),
+                    &[
+                        ("count", bucket_count.to_string().as_str()),
+                        ("hostname", device.hostname.as_str()),
+                    ],
                 )),
             ],
         );
@@ -1124,7 +1139,7 @@ fn device_card(
             vec![
                 menu_item(
                     format!("menu-export-json-{bucket_id}"),
-                    "Export bucket as JSON".to_string(),
+                    crate::i18n::tr(&locale, "buckets.exportBucketJson").to_string(),
                     Some(&DOWNLOAD),
                     false,
                     t,
@@ -1140,7 +1155,7 @@ fn device_card(
                 ),
                 menu_item(
                     format!("menu-export-csv-{bucket_id}"),
-                    "Export events as CSV".to_string(),
+                    crate::i18n::tr(&locale, "buckets.exportEventsCsv").to_string(),
                     Some(&DOWNLOAD),
                     false,
                     t,
@@ -1157,7 +1172,7 @@ fn device_card(
                 hairline(t.border_light).w_full().my(2.0),
                 menu_item(
                     format!("menu-delete-{bucket_id}"),
-                    "Delete bucket".to_string(),
+                    crate::i18n::tr(&locale, "buckets.deleteBucket").to_string(),
                     Some(&TRASH),
                     true,
                     t,
@@ -1193,7 +1208,8 @@ fn device_card(
     el().w_full().pb(16.0).child(card)
 }
 
-fn bucket_row(_s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
+fn bucket_row(s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let id = bucket.id.clone();
     let (updated_text, updated_color) = match bucket_last_updated(bucket) {
         Some(ts) => (
@@ -1204,7 +1220,10 @@ fn bucket_row(_s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
                 t.text_muted
             },
         ),
-        None => ("no events".to_string(), t.text_muted),
+        None => (
+            crate::i18n::tr(&locale, "buckets.noEvents").to_string(),
+            t.text_muted,
+        ),
     };
     let updated = text(updated_text.clone())
         .font(type_::SMALL)
@@ -1240,7 +1259,11 @@ fn bucket_row(_s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
         .key(format!("link-{id}"))
         .role("link")
         .label(format!("{id} {updated_text}"))
-        .help(format!("Open bucket: {id}"))
+        .help(format!(
+            "{}: {}",
+            crate::i18n::tr(&locale, "buckets.openBucket"),
+            id
+        ))
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -1273,7 +1296,7 @@ fn bucket_row(_s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
         .child(row().w_full().center_y().child(link).child(kebab(
             format!("kebab-{menu_id}"),
             menu_id,
-            "More".to_string(),
+            crate::i18n::tr(&locale, "common.more").to_string(),
             t,
         )))
 }
@@ -1336,12 +1359,13 @@ pub(crate) fn apply_export_answer(
     if request.generation != s.pages.buckets.export_generation {
         return;
     }
+    let locale = crate::effective_locale(s);
     match result {
         Ok(contents) => {
             let filename = request.filename.clone();
             let generation = request.generation;
             let options = rune::FileDialogOptions {
-                title: "Export".into(),
+                title: crate::i18n::tr(&locale, "common.export").into(),
                 file_name: Some(filename.clone()),
                 ..Default::default()
             };
@@ -1363,15 +1387,22 @@ pub(crate) fn apply_export_answer(
                         s.pages.buckets.exporting = false;
                     }
                     Err(err) => {
+                        let locale = crate::effective_locale(s);
                         s.pages.buckets.exporting = false;
-                        s.pages.buckets.export_error = Some(format!("Export failed: {err}"));
+                        s.pages.buckets.export_error = Some(crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "buckets.exportFailed"),
+                            &[("error", err.to_string().as_str())],
+                        ));
                     }
                 }
             });
         }
         Err(err) => {
             s.pages.buckets.exporting = false;
-            s.pages.buckets.export_error = Some(format!("Export failed: {err}"));
+            s.pages.buckets.export_error = Some(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "buckets.exportFailed"),
+                &[("error", err.as_str())],
+            ));
         }
     }
 }
@@ -1390,7 +1421,11 @@ pub(crate) fn apply_export_write_answer(
             s.pages.buckets.notice = Some(format!("Exported {}", request.filename));
         }
         Err(err) => {
-            s.pages.buckets.export_error = Some(format!("Export failed: {err}"));
+            let locale = crate::effective_locale(s);
+            s.pages.buckets.export_error = Some(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "buckets.exportFailed"),
+                &[("error", err.as_str())],
+            ));
         }
     }
 }
@@ -1436,6 +1471,7 @@ pub(crate) fn apply_import_answer(
     if request.generation != s.pages.buckets.import_generation {
         return;
     }
+    let locale = crate::effective_locale(s);
     let state = &mut s.pages.buckets;
     state.importing = false;
     match result {
@@ -1443,7 +1479,14 @@ pub(crate) fn apply_import_answer(
             state.import_success = true;
         }
         Err(err) => {
-            state.import_error = Some(err);
+            // Upstream falls back to its localized generic copy only when the
+            // server response carries no message; the worker marks exactly
+            // that case with the untranslated sentinel.
+            state.import_error = Some(if err == util::IMPORT_FAILED_GENERIC {
+                crate::i18n::tr(&locale, "buckets.importFailedGeneric").to_string()
+            } else {
+                err
+            });
         }
     }
 }
@@ -1946,42 +1989,55 @@ fn detail_text(body: String, t: AwTheme) -> El {
     text(body).font(type_::SMALL).color(t.text).w_full().wrap()
 }
 
-fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
+fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) -> El {
     let mut tool = col()
         .key("bucket-validate")
         .w_full()
         .px(8.0)
         .py(8.0)
-        .child(text("Validate buckets").font(type_::H4).color(t.text))
         .child(
-            text("This is a small tool to check the validity of your buckets and their events.")
+            text(crate::i18n::tr(locale, "ui.bucketValidate.title"))
+                .font(type_::H4)
+                .color(t.text),
+        )
+        .child(
+            text(crate::i18n::tr(locale, "ui.bucketValidate.intro"))
                 .font(type_::SMALL)
                 .color(t.text)
                 .w_full()
                 .wrap()
                 .mt(4.0),
         )
-        .child(text("Bucket").font(type_::H5).color(t.text).mt(8.0))
+        .child(
+            text(crate::i18n::tr(locale, "ui.bucketValidate.bucket"))
+                .font(type_::H5)
+                .color(t.text)
+                .mt(8.0),
+        )
         .child(el().w_full().mt(4.0).child(tool_bucket_select(
             BucketToolPicker::Validate,
-            "Bucket",
+            crate::i18n::tr(locale, "ui.bucketValidate.bucket"),
             state.validate_bucket.as_deref(),
             bucket_ids,
             state.open_menu.as_deref(),
             t,
         )))
         .child(
-            text("Select the bucket to validate.")
+            text(crate::i18n::tr(locale, "ui.bucketValidate.select"))
                 .font(type_::SMALL)
                 .color(t.text)
                 .mt(6.0),
         );
     if let Some(events) = &state.validate_events {
         tool = tool.child(
-            text(format!("Events: {}", events.len()))
-                .font(type_::SMALL)
-                .color(t.text)
-                .mt(4.0),
+            text(format!(
+                "{}: {}",
+                crate::i18n::tr(locale, "ui.bucketValidate.events"),
+                events.len()
+            ))
+            .font(type_::SMALL)
+            .color(t.text)
+            .mt(4.0),
         );
     }
     if let Some(error) = &state.validate_error {
@@ -2002,10 +2058,16 @@ fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
     let duplicate_count = analysis.duplicates.len();
     let mut duplicate_details = Vec::new();
     if duplicate_count == 0 {
-        duplicate_details.push(detail_text("No duplicate events found.".into(), t));
+        duplicate_details.push(detail_text(
+            crate::i18n::tr(locale, "ui.bucketValidate.noDuplicates").into(),
+            t,
+        ));
     } else {
         duplicate_details.push(detail_text(
-            format!("The following {duplicate_count} duplicates were found."),
+            crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.bucketValidate.duplicatesFound"),
+                &[("count", duplicate_count.to_string().as_str())],
+            ),
             t,
         ));
         for (first, second) in &analysis.duplicates {
@@ -2036,7 +2098,11 @@ fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
         } else {
             rgb_hex(t, 204, 204, 0)
         },
-        format!("Duplicates: {duplicate_count}"),
+        format!(
+            "{}: {}",
+            crate::i18n::tr(locale, "ui.bucketValidate.duplicates"),
+            duplicate_count
+        ),
         duplicate_details,
         t,
     ));
@@ -2045,17 +2111,26 @@ fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
     let overlap_seconds = analysis.overlap_ms / 1000.0;
     let mut overlap_details = Vec::new();
     if overlap_count == 0 {
-        overlap_details.push(detail_text("No overlapping events found.".into(), t));
+        overlap_details.push(detail_text(
+            crate::i18n::tr(locale, "ui.bucketValidate.noOverlaps").into(),
+            t,
+        ));
     } else {
         overlap_details.push(detail_text(
-            format!("The following {overlap_count} overlaps were found."),
+            crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.bucketValidate.overlapsFound"),
+                &[("count", overlap_count.to_string().as_str())],
+            ),
             t,
         ));
         if analysis.overlap_same_data_ms > 0.0 {
             overlap_details.push(detail_text(
-                format!(
-                    "Of these, {} are overlaps where the data is the same. These events could potentially be merged.",
-                    util::friendly_duration(analysis.overlap_same_data_ms / 1000.0)
+                crate::i18n::interpolate(
+                    crate::i18n::tr(locale, "ui.bucketValidate.sameData"),
+                    &[(
+                        "duration",
+                        util::friendly_duration(analysis.overlap_same_data_ms / 1000.0).as_str(),
+                    )],
                 ),
                 t,
             ));
@@ -2092,7 +2167,11 @@ fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
             rgb_hex(t, 204, 204, 0)
         },
         format!(
-            "Overlaps: {overlap_count}x with a total duration of {}",
+            "{} {}",
+            crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.bucketValidate.overlaps"),
+                &[("count", overlap_count.to_string().as_str())],
+            ),
             util::friendly_duration(overlap_seconds)
         ),
         overlap_details,
@@ -2102,10 +2181,16 @@ fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
     let zero_count = analysis.zero_duration.len();
     let mut zero_details = Vec::new();
     if zero_count == 0 {
-        zero_details.push(detail_text("No zero-duration events found.".into(), t));
+        zero_details.push(detail_text(
+            crate::i18n::tr(locale, "ui.bucketValidate.noZeroDuration").into(),
+            t,
+        ));
     } else {
         zero_details.push(detail_text(
-            format!("The following {zero_count} zero-duration events were found:"),
+            crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.bucketValidate.zeroFound"),
+                &[("count", zero_count.to_string().as_str())],
+            ),
             t,
         ));
         for index in &analysis.zero_duration {
@@ -2136,7 +2221,11 @@ fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
         } else {
             rgb_hex(t, 0, 153, 255)
         },
-        format!("Zero-duration events: {zero_count}"),
+        format!(
+            "{}: {}",
+            crate::i18n::tr(locale, "ui.bucketValidate.zeroDuration"),
+            zero_count
+        ),
         zero_details,
         t,
     ));
@@ -2152,6 +2241,7 @@ fn merge_column(
     error: Option<&str>,
     bucket_ids: &[String],
     open_menu: Option<&str>,
+    locale: &str,
     t: AwTheme,
 ) -> El {
     let mut column = col()
@@ -2172,10 +2262,14 @@ fn merge_column(
         );
     if let Some(events) = events {
         column = column.child(
-            text(format!("Events: {}", events.len()))
-                .font(type_::SMALL)
-                .color(t.text)
-                .mt(4.0),
+            text(format!(
+                "{}: {}",
+                crate::i18n::tr(locale, "ui.bucketMerge.events"),
+                events.len()
+            ))
+            .font(type_::SMALL)
+            .color(t.text)
+            .mt(4.0),
         );
     }
     if let Some(error) = error {
@@ -2189,15 +2283,19 @@ fn merge_column(
     column
 }
 
-fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
+fn merge_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) -> El {
     let mut tool = col()
         .key("bucket-merge")
         .w_full()
         .px(8.0)
         .py(8.0)
-        .child(text("Merge buckets").font(type_::H4).color(t.text))
         .child(
-            text("Sometimes, you might want to merge the events of two buckets together into one. This is commonly useful when your hostname changed and created two buckets for the same watcher and host.")
+            text(crate::i18n::tr(locale, "ui.bucketMerge.title"))
+                .font(type_::H4)
+                .color(t.text),
+        )
+        .child(
+            text(crate::i18n::tr(locale, "ui.bucketMerge.intro"))
                 .font(type_::SMALL)
                 .color(t.text)
                 .w_full()
@@ -2212,24 +2310,26 @@ fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
                 .mt(8.0)
                 .child(merge_column(
                     BucketToolPicker::MergeFrom,
-                    "Bucket from",
-                    "Select the bucket from which to merge events. This bucket will be deleted after the merge.",
+                    crate::i18n::tr(locale, "ui.bucketMerge.from"),
+                    crate::i18n::tr(locale, "ui.bucketMerge.fromHelp"),
                     state.merge_from.as_deref(),
                     state.merge_events_from.as_ref(),
                     state.merge_error_from.as_deref(),
                     bucket_ids,
                     state.open_menu.as_deref(),
+                    locale,
                     t,
                 ))
                 .child(merge_column(
                     BucketToolPicker::MergeTo,
-                    "Bucket to",
-                    "Select the bucket to which to merge events. This bucket will remain after the merge.",
+                    crate::i18n::tr(locale, "ui.bucketMerge.to"),
+                    crate::i18n::tr(locale, "ui.bucketMerge.toHelp"),
                     state.merge_to.as_deref(),
                     state.merge_events_to.as_ref(),
                     state.merge_error_to.as_deref(),
                     bucket_ids,
                     state.open_menu.as_deref(),
+                    locale,
                     t,
                 )),
         );
@@ -2240,11 +2340,15 @@ fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
         let mut overlap_list = col()
             .w_full()
             .mt(8.0)
-            .child(text("Overlapping events").font(type_::H4).color(t.text))
             .child(
-                text(format!(
-                    "The following {} events are overlapping:",
-                    overlaps.len()
+                text(crate::i18n::tr(locale, "ui.bucketMerge.overlapping"))
+                    .font(type_::H4)
+                    .color(t.text),
+            )
+            .child(
+                text(crate::i18n::interpolate(
+                    crate::i18n::tr(locale, "ui.bucketMerge.overlapFound"),
+                    &[("count", overlaps.len().to_string().as_str())],
                 ))
                 .font(type_::BODY)
                 .color(t.text)
@@ -2258,10 +2362,11 @@ fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
                 let second = &events_to[*second_index];
                 overlap_list = overlap_list.child(
                     text(format!(
-                        "• {} - {} ({}) overlaps with {} - {} ({})",
+                        "• {} - {} ({}) {} {} - {} ({})",
                         js_date_to_string(first.timestamp),
                         js_date_to_string(first.timestamp + first.duration),
                         js_event_id(first.id),
+                        crate::i18n::tr(locale, "ui.bucketMerge.overlapsWith"),
                         js_date_to_string(second.timestamp),
                         js_date_to_string(second.timestamp + second.duration),
                         js_event_id(second.id)
@@ -2283,7 +2388,7 @@ fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
     let valid = merge_selection_valid(state);
     tool.child(el().mt(8.0).child(modal_button(
         "merge-submit",
-        "Merge".into(),
+        crate::i18n::tr(locale, "ui.bucketMerge.merge").into(),
         Some(rgb_hex(t, 40, 167, 69)),
         valid,
         t,
@@ -2291,7 +2396,7 @@ fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
     )))
 }
 
-fn bucket_tools(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
+fn bucket_tools(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) -> El {
     let mut warning = row()
         .w_full()
         .center_y()
@@ -2300,18 +2405,22 @@ fn bucket_tools(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
         .fill(rgb_hex(t, 255, 243, 205))
         .border(1.0, rgb_hex(t, 255, 238, 186))
         .child(
-            text("This will not appear in the production build (This section is still under development) .")
-                .font(type_::BODY)
-                .color(rgb_hex(t, 133, 100, 4))
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .wrap(),
+            text(format!(
+                "{} ({}) .",
+                crate::i18n::tr(locale, "ui.devOnly.notProduction"),
+                crate::i18n::tr(locale, "ui.devOnly.bucketTools")
+            ))
+            .font(type_::BODY)
+            .color(rgb_hex(t, 133, 100, 4))
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .wrap(),
         )
         .child(
             el().key("hide-bucket-tools")
                 .role("button")
-                .label("Hide")
+                .label(crate::i18n::tr(locale, "ui.devOnly.hide"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -2320,7 +2429,11 @@ fn bucket_tools(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
                 .py(3.0)
                 .radius(4.0)
                 .border(1.0, rgb_hex(t, 108, 117, 125))
-                .child(text("Hide").font(type_::SMALL).color(rgb_hex(t, 108, 117, 125)))
+                .child(
+                    text(crate::i18n::tr(locale, "ui.devOnly.hide"))
+                        .font(type_::SMALL)
+                        .color(rgb_hex(t, 108, 117, 125)),
+                )
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
                     s.pages.buckets.bucket_tools_hidden = true;
                 }),
@@ -2335,19 +2448,26 @@ fn bucket_tools(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
         .radius(5.0)
         .border(1.0, rgb_hex(t, 170, 170, 170))
         .child(el().w_full().padding(4.0).child(warning))
-        .child(text("Tools").font(type_::H4).color(t.text).px(8.0).py(8.0))
+        .child(
+            text(crate::i18n::tr(locale, "buckets.tools"))
+                .font(type_::H4)
+                .color(t.text)
+                .px(8.0)
+                .py(8.0),
+        )
         .child(hairline(t.border_light).w_full())
-        .child(validation_tool(state, bucket_ids, t))
+        .child(validation_tool(state, bucket_ids, locale, t))
         .child(hairline(t.border_light).w_full())
-        .child(merge_tool(state, bucket_ids, t))
+        .child(merge_tool(state, bucket_ids, locale, t))
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.buckets;
     let kit = Kit::neutral(false);
     let Some(core) = s.core_ready() else {
         return page_card("page-buckets", t)
-            .child(page_title("Buckets", t))
+            .child(page_title(crate::i18n::tr(&locale, "buckets.title"), t))
             .child(
                 row()
                     .center_y()
@@ -2369,7 +2489,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .collect();
     let mut page = page_card("page-buckets", t)
         .gap(0.0)
-        .child(page_title("Buckets", t).mb(12.0));
+        .child(page_title(crate::i18n::tr(&locale, "buckets.title"), t).mb(12.0));
 
     // Upstream has no dedicated empty-state copy: with no devices the list is
     // simply absent and the import/export section remains available below.
@@ -2379,7 +2499,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     // Import/export section
     page = page.child(
-        text("Import and export buckets")
+        text(crate::i18n::tr(&locale, "buckets.importExportTitle"))
             .font(type_::H4)
             .color(t.text)
             .mt(24.0)
@@ -2398,7 +2518,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             el().w_full()
                 .fill(rgb_hex(t, 247, 247, 247))
                 .child(
-                    text("Import buckets")
+                    text(crate::i18n::tr(&locale, "buckets.importBuckets"))
                         .font(type_::BODY)
                         .color(t.text)
                         .px(20.0)
@@ -2414,7 +2534,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             rgb_hex(t, 212, 237, 218),
             rgb_hex(t, 195, 230, 203),
             rgb_hex(t, 21, 87, 36),
-            "Import completed successfully!".to_string(),
+            crate::i18n::tr(&locale, "buckets.importSuccess").to_string(),
             |s, _tx| s.pages.buckets.import_success = false,
         )));
     }
@@ -2429,6 +2549,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             |s, _tx| s.pages.buckets.import_error = None,
         )));
     }
+    let import_dialog_title = crate::i18n::tr(&locale, "buckets.importBuckets");
     import_card = import_card.child(
         el().w_full().px(20.0).pt(20.0).child(
             el().key("import-dropzone")
@@ -2440,7 +2561,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .role("button")
-                .label("Choose or drop a file here...")
+                .label(crate::i18n::tr(&locale, "buckets.importPlaceholder"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -2449,7 +2570,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .w_full()
                         .center_y()
                         .child(
-                            text("Choose or drop a file here...")
+                            text(crate::i18n::tr(&locale, "buckets.importPlaceholder"))
                                 .font(type_::BODY)
                                 .color(t.text_muted)
                                 .pl(10.0),
@@ -2468,12 +2589,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 ),
                         ),
                 )
-                .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                .on_press(move |_s: &mut AppState, tx: &mut Tx| {
                     // Upstream does not set an `accept` filter on this file
                     // input: any chosen file is posted so aw-server's parse
                     // error remains the authoritative validation copy.
                     let options = rune::FileDialogOptions {
-                        title: "Import buckets".into(),
+                        title: import_dialog_title.into(),
                         ..Default::default()
                     };
                     tx.open_file(options, |s: &mut AppState, answer, _tx| {
@@ -2496,13 +2617,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .center_y()
                     .gap(8.0)
                     .child(Spinner::new().size(13.0).color(t.text_muted).build(&kit))
-                    .child(text("Importing...").font(type_::SMALL).color(t.text_muted)),
+                    .child(
+                        text(crate::i18n::tr(&locale, "buckets.importing"))
+                            .font(type_::SMALL)
+                            .color(t.text_muted),
+                    ),
             ),
         );
     }
     import_card = import_card.child(
         el().px(20.0).pt(8.0).pb(20.0).child(
-            text("Provide a JSON file exported from a single bucket or from multiple buckets. Import fails if a bucket with the same ID already exists.")
+            text(crate::i18n::tr(&locale, "buckets.importHelpNew"))
                 .font(type_::SMALL)
                 .color(t.text_muted)
                 .w_full()
@@ -2527,19 +2652,21 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .border(1.0, t.border_light)
         .fill(t.surface)
         .child(
-            el().w_full().fill(rgb_hex(t, 247, 247, 247)).child(
-                text("Export buckets")
-                    .font(type_::BODY)
-                    .color(t.text)
-                    .px(20.0)
-                    .py(12.0)
-                    .w_full(),
-            )
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light),
+            el().w_full()
+                .fill(rgb_hex(t, 247, 247, 247))
+                .child(
+                    text(crate::i18n::tr(&locale, "buckets.exportBuckets"))
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .px(20.0)
+                        .py(12.0)
+                        .w_full(),
+                )
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light),
         )
         .child(
             el().px(20.0).pt(20.0).child(
-                text("Download every bucket on this server as a single JSON file. Use this for backups.")
+                text(crate::i18n::tr(&locale, "buckets.exportHelp"))
                     .font(type_::SMALL)
                     .color(t.text_muted)
                     .w_full()
@@ -2551,49 +2678,48 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .w_full()
                 .px(20.0)
                 .pt(16.0)
-                .pb(if state.export_error.is_some() { 0.0 } else { 20.0 })
+                .pb(if state.export_error.is_some() {
+                    0.0
+                } else {
+                    20.0
+                })
                 .child(
-                el()
-                    .key("export-all-button")
-                    .role("button")
-                    .label("Export all buckets as JSON")
-                    .focusable(!state.exporting)
-                    .focus_on_press()
-                    .press_on_return()
-                    .cursor(if state.exporting {
-                        Cursor::Default
-                    } else {
-                        Cursor::Pointer
-                    })
-                    .px(10.0)
-                    .py(5.0)
-                    .radius(4.0)
-                    .border(1.0, rgb_hex(t, 108, 117, 125))
-                    .fill(t.surface)
-                    .hover_fill(t.surface_muted)
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(6.0)
-                            .child(export_glyph)
-                            .child(
+                    el().key("export-all-button")
+                        .role("button")
+                        .label(crate::i18n::tr(&locale, "buckets.exportAllJson"))
+                        .focusable(!state.exporting)
+                        .focus_on_press()
+                        .press_on_return()
+                        .cursor(if state.exporting {
+                            Cursor::Default
+                        } else {
+                            Cursor::Pointer
+                        })
+                        .px(10.0)
+                        .py(5.0)
+                        .radius(4.0)
+                        .border(1.0, rgb_hex(t, 108, 117, 125))
+                        .fill(t.surface)
+                        .hover_fill(t.surface_muted)
+                        .child(
+                            row().center_y().gap(6.0).child(export_glyph).child(
                                 text(if state.exporting {
-                                    "Exporting..."
+                                    crate::i18n::tr(&locale, "buckets.exporting")
                                 } else {
-                                    "Export all buckets as JSON"
+                                    crate::i18n::tr(&locale, "buckets.exportAllJson")
                                 })
                                 .font(type_::LABEL)
                                 .color(rgb_hex(t, 108, 117, 125)),
                             ),
-                    )
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        start_export(
-                            s,
-                            "aw-buckets-export.json".to_string(),
-                            ExportKind::AllJson,
-                        );
-                    }),
-            ),
+                        )
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            start_export(
+                                s,
+                                "aw-buckets-export.json".to_string(),
+                                ExportKind::AllJson,
+                            );
+                        }),
+                ),
         );
     if let Some(err) = &state.export_error {
         export_card = export_card.child(el().w_full().px(20.0).pb(20.0).child(alert(
@@ -2643,17 +2769,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 row()
                     .gap(4.0)
                     .child(
-                        text("Are you looking to collect more data? Check out")
+                        text(crate::i18n::tr(&locale, "buckets.moreWatchers"))
                             .font(type_::BODY)
                             .color(rgb_hex(t, 12, 84, 96)),
                     )
                     .child(
-                        text("the docs")
+                        text(crate::i18n::tr(&locale, "buckets.docsLink"))
                             .font(type_::BODY)
                             .color(t.primary)
                             .cursor(Cursor::Pointer)
                             .role("link")
-                            .label("the docs")
+                            .label(crate::i18n::tr(&locale, "buckets.docsLink"))
                             .on_press(|_s: &mut AppState, tx: &mut Tx| {
                                 let _ = tx.open_url(
                                     "https://docs.activitywatch.net/en/latest/watchers.html",
@@ -2668,7 +2794,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // non-production build and the warning can be dismissed for the session.
     // Rust's closest production boundary is the debug-assertions build profile.
     if cfg!(debug_assertions) && !state.bucket_tools_hidden {
-        page = page.child(bucket_tools(state, &bucket_ids, t));
+        page = page.child(bucket_tools(state, &bucket_ids, &locale, t));
     }
 
     // Delete bucket confirmation modal
@@ -2678,14 +2804,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .py(16.0)
             .gap(8.0)
             .child(
-                text(format!(
-                    "Are you sure you want to delete bucket \"{bucket_id}\"?"
+                text(crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "buckets.deleteConfirm"),
+                    &[("id", bucket_id.as_str())],
                 ))
                 .font(type_::BODY)
                 .color(t.text),
             )
             .child(
-                text("This is permanent and cannot be undone!")
+                text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
                     .font(rune::tok::TextStyle {
                         weight: 700.0,
                         ..type_::BODY
@@ -2718,7 +2845,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .py(12.0)
             .child(modal_button(
                 "delete-cancel",
-                "Cancel".into(),
+                crate::i18n::tr(&locale, "common.cancel").into(),
                 None,
                 true,
                 t,
@@ -2727,9 +2854,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(modal_button(
                 "delete-confirm",
                 if deleting {
-                    "Deleting...".into()
+                    crate::i18n::tr(&locale, "buckets.deleting").into()
                 } else {
-                    "Confirm".into()
+                    crate::i18n::tr(&locale, "common.confirm").into()
                 },
                 Some(t.danger),
                 !deleting,
@@ -2738,7 +2865,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     begin_delete_bucket(s, id_for_confirm.clone());
                 },
             ));
-        page = page.child(modal_frame("Delete bucket?".into(), t, body, buttons));
+        page = page.child(modal_frame(
+            crate::i18n::tr(&locale, "buckets.deleteBucketTitle").into(),
+            t,
+            body,
+            buttons,
+        ));
     }
 
     // Delete host confirmation modal
@@ -2749,15 +2881,22 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(8.0)
             .child(
                 text(format!(
-                    "Are you sure you want to delete all {} buckets for host \"{}\"?",
-                    selection.bucket_ids.len(),
-                    selection.hostname
+                    "{} {} {}",
+                    crate::i18n::tr(&locale, "buckets.deleteHostConfirmPrefix"),
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "buckets.deleteHostConfirmCount"),
+                        &[("count", selection.bucket_ids.len().to_string().as_str())],
+                    ),
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "buckets.deleteHostConfirmSuffix"),
+                        &[("hostname", selection.hostname.as_str())],
+                    )
                 ))
                 .font(type_::BODY)
                 .color(t.text),
             )
             .child(
-                text("This is permanent and cannot be undone!")
+                text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
                     .font(rune::tok::TextStyle {
                         weight: 700.0,
                         ..type_::BODY
@@ -2765,7 +2904,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .color(t.text),
             )
             .child(
-                text("Buckets that will be deleted:")
+                text(crate::i18n::tr(&locale, "buckets.bucketsToDelete"))
                     .font(type_::SMALL)
                     .color(t.text_muted),
             );
@@ -2817,7 +2956,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .py(12.0)
             .child(modal_button(
                 "delete-host-cancel",
-                "Cancel".into(),
+                crate::i18n::tr(&locale, "common.cancel").into(),
                 None,
                 true,
                 t,
@@ -2826,9 +2965,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(modal_button(
                 "delete-host-confirm",
                 if deleting {
-                    "Deleting...".into()
+                    crate::i18n::tr(&locale, "buckets.deleting").into()
                 } else {
-                    "Confirm".into()
+                    crate::i18n::tr(&locale, "common.confirm").into()
                 },
                 Some(t.danger),
                 !deleting,
@@ -2838,7 +2977,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 },
             ));
         page = page.child(modal_frame(
-            format!("Delete all buckets for {}?", selection.hostname),
+            crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "buckets.deleteHostTitleNamed"),
+                &[("hostname", selection.hostname.as_str())],
+            ),
             t,
             body,
             buttons,
@@ -3336,6 +3478,120 @@ mod tests {
         assert_eq!(
             s.pages.buckets.notice.as_deref(),
             Some("Exported aw-buckets-export.json")
+        );
+    }
+
+    #[test]
+    fn buckets_page_catalog_keys_exist_upstream() {
+        for key in [
+            "buckets.title",
+            "buckets.thisDevice",
+            "buckets.lastUpdatedInline",
+            "buckets.noEventsYet",
+            "buckets.noEvents",
+            "buckets.openBucket",
+            "buckets.moreActionsFor",
+            "buckets.deleteAllForHost",
+            "buckets.deleteAllTitle",
+            "buckets.exportBucketJson",
+            "buckets.exportEventsCsv",
+            "buckets.deleteBucket",
+            "buckets.deleteBucketTitle",
+            "buckets.deleteConfirm",
+            "buckets.deletePermanent",
+            "buckets.deleteHostConfirmPrefix",
+            "buckets.deleteHostConfirmCount",
+            "buckets.deleteHostConfirmSuffix",
+            "buckets.deleteHostTitleNamed",
+            "buckets.bucketsToDelete",
+            "buckets.deleting",
+            "buckets.importExportTitle",
+            "buckets.importBuckets",
+            "buckets.importSuccess",
+            "buckets.importPlaceholder",
+            "buckets.importing",
+            "buckets.importHelpNew",
+            "buckets.importFailedGeneric",
+            "buckets.exportBuckets",
+            "buckets.exportHelp",
+            "buckets.exportAllJson",
+            "buckets.exporting",
+            "buckets.exportFailed",
+            "buckets.moreWatchers",
+            "buckets.docsLink",
+            "buckets.tools",
+            "ui.buckets.id",
+            "ui.devOnly.notProduction",
+            "ui.devOnly.bucketTools",
+            "ui.devOnly.hide",
+            "ui.bucketValidate.title",
+            "ui.bucketValidate.intro",
+            "ui.bucketValidate.bucket",
+            "ui.bucketValidate.select",
+            "ui.bucketValidate.events",
+            "ui.bucketValidate.duplicates",
+            "ui.bucketValidate.noDuplicates",
+            "ui.bucketValidate.duplicatesFound",
+            "ui.bucketValidate.overlaps",
+            "ui.bucketValidate.noOverlaps",
+            "ui.bucketValidate.overlapsFound",
+            "ui.bucketValidate.sameData",
+            "ui.bucketValidate.zeroDuration",
+            "ui.bucketValidate.noZeroDuration",
+            "ui.bucketValidate.zeroFound",
+            "ui.bucketMerge.title",
+            "ui.bucketMerge.intro",
+            "ui.bucketMerge.from",
+            "ui.bucketMerge.fromHelp",
+            "ui.bucketMerge.to",
+            "ui.bucketMerge.toHelp",
+            "ui.bucketMerge.events",
+            "ui.bucketMerge.overlapping",
+            "ui.bucketMerge.overlapFound",
+            "ui.bucketMerge.overlapsWith",
+            "ui.bucketMerge.merge",
+            "common.more",
+            "common.cancel",
+            "common.confirm",
+            "common.export",
+        ] {
+            assert_ne!(
+                crate::i18n::tr("en", key),
+                key,
+                "missing upstream catalog key: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn import_generic_error_is_translated_at_the_ui_seam() {
+        let mut s = AppState::default();
+        s.pages.buckets.import_generation = 1;
+        s.pages.buckets.importing = true;
+
+        apply_import_answer(
+            &mut s,
+            import_request(1),
+            Err(util::IMPORT_FAILED_GENERIC.to_string()),
+        );
+
+        assert_eq!(
+            s.pages.buckets.import_error.as_deref(),
+            Some(crate::i18n::tr("en", "buckets.importFailedGeneric"))
+        );
+    }
+
+    #[test]
+    fn import_server_message_is_not_rewritten() {
+        let mut s = AppState::default();
+        s.pages.buckets.import_generation = 1;
+        s.pages.buckets.importing = true;
+
+        apply_import_answer(&mut s, import_request(1), Err("server says no".to_string()));
+
+        assert_eq!(
+            s.pages.buckets.import_error.as_deref(),
+            Some("server says no")
         );
     }
 }

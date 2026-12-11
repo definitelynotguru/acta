@@ -661,7 +661,14 @@ fn timeline(
     overlay
 }
 
-fn event_row(event: &Event, index: usize, editable: bool, is_last: bool, t: AwTheme) -> El {
+fn event_row(
+    event: &Event,
+    index: usize,
+    editable: bool,
+    is_last: bool,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     // Upstream keeps desktop rows on one nowrap line; horizontal overflow is
     // preferable to a title pushing later fields onto a second visual row.
     let mut chips = row().w_full().gap(5.0).px(7.0).py(7.0);
@@ -684,7 +691,7 @@ fn event_row(event: &Event, index: usize, editable: bool, is_last: bool, t: AwTh
         chips = chips.child(
             el().key(format!("edit-event-{}", event.id.unwrap_or(index as i64)))
                 .role("button")
-                .label("Edit")
+                .label(crate::i18n::tr(locale, "ui.eventList.edit"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -700,7 +707,11 @@ fn event_row(event: &Event, index: usize, editable: bool, is_last: bool, t: AwTh
                         .center_y()
                         .gap(4.0)
                         .child(icon(&EDIT, 11.0).color(rgb(52, 58, 64)))
-                        .child(text("Edit").font(FIELD_TEXT).color(rgb(52, 58, 64))),
+                        .child(
+                            text(crate::i18n::tr(locale, "ui.eventList.edit"))
+                                .font(FIELD_TEXT)
+                                .color(rgb(52, 58, 64)),
+                        ),
                 )
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     let Some(event_id) = event.id else {
@@ -1272,6 +1283,7 @@ fn editor_modal(
     busy: bool,
     picker_open: Option<EditorDateTimeField>,
     picker_month: Option<NaiveDate>,
+    locale: &str,
     t: AwTheme,
 ) -> El {
     let mut rows = col().px(16.0).py(12.0).gap(6.0);
@@ -1297,7 +1309,7 @@ fn editor_modal(
         if !draft.ready {
             alert = alert.child(small_button(
                 "event-editor-reload".into(),
-                "Refresh".into(),
+                crate::i18n::tr(locale, "activity.refresh").into(),
                 !busy,
                 t,
                 |s, _tx| {
@@ -1321,14 +1333,23 @@ fn editor_modal(
 
     if !draft.ready {
         if draft.error.is_none() {
-            rows = rows.child(text("Loading event...").font(type_::BODY).color(t.text));
+            rows = rows.child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
+                    .font(type_::BODY)
+                    .color(t.text),
+            );
         }
     } else {
-        rows = rows.child(meta_row("Bucket", bucket_id.to_string(), true, t));
+        rows = rows.child(meta_row(
+            crate::i18n::tr(locale, "ui.eventEditor.bucket"),
+            bucket_id.to_string(),
+            true,
+            t,
+        ));
         rows = rows.child(meta_row("ID", draft.event_id.to_string(), false, t));
 
         rows = rows.child(datetime_input_row(
-            "Start",
+            crate::i18n::tr(locale, "ui.eventEditor.start"),
             EditorDateTimeField::Start,
             &draft.start,
             busy,
@@ -1346,7 +1367,7 @@ fn editor_modal(
             ));
         }
         rows = rows.child(datetime_input_row(
-            "End",
+            crate::i18n::tr(locale, "ui.eventEditor.end"),
             EditorDateTimeField::End,
             &draft.end,
             busy,
@@ -1371,13 +1392,18 @@ fn editor_modal(
             }
             _ => "?".to_string(),
         };
-        rows = rows.child(meta_row("Duration", duration_text, false, t));
+        rows = rows.child(meta_row(
+            crate::i18n::tr(locale, "ui.eventEditor.duration"),
+            duration_text,
+            false,
+            t,
+        ));
         rows = rows.child(hairline(t.border_light).w_full().my(4.0));
         rows = rows.child(
             row()
                 .w_full()
                 .child(
-                    text("Key")
+                    text(crate::i18n::tr(locale, "ui.eventEditor.key"))
                         .font(rune::tok::TextStyle {
                             weight: 700.0,
                             ..type_::BODY
@@ -1386,7 +1412,7 @@ fn editor_modal(
                         .w(130.0),
                 )
                 .child(
-                    text("Value")
+                    text(crate::i18n::tr(locale, "ui.eventEditor.value"))
                         .font(rune::tok::TextStyle {
                             weight: 700.0,
                             ..type_::BODY
@@ -1458,7 +1484,7 @@ fn editor_modal(
     let mut dialog = col()
         .key("editor-dialog")
         .role("dialog")
-        .label("Edit event")
+        .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
         .w(500.0)
         .radius(6.0)
         .fill(t.surface)
@@ -1470,7 +1496,11 @@ fn editor_modal(
                 .px(16.0)
                 .py(12.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-                .child(text("Edit event").font(type_::H5).color(t.text))
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                        .font(type_::H5)
+                        .color(t.text),
+                )
                 .child(spacer())
                 .child(close),
         )
@@ -1484,7 +1514,7 @@ fn editor_modal(
             .py(12.0)
             .child(editor_button(
                 "event-delete",
-                "Delete".into(),
+                crate::i18n::tr(locale, "common.delete").into(),
                 &TRASH,
                 t.danger,
                 rgb(200, 35, 51),
@@ -1516,7 +1546,7 @@ fn editor_modal(
                     .gap(8.0)
                     .child(editor_button(
                         "event-cancel",
-                        "Cancel".into(),
+                        crate::i18n::tr(locale, "common.cancel").into(),
                         &TIMES,
                         rgb(108, 117, 125),
                         rgb(90, 98, 104),
@@ -1533,7 +1563,7 @@ fn editor_modal(
                     ))
                     .child(editor_button(
                         "event-save",
-                        "Save".into(),
+                        crate::i18n::tr(locale, "common.save").into(),
                         &SAVE,
                         t.primary,
                         rgb(0, 105, 217),
@@ -1860,6 +1890,7 @@ fn input_shell(child: El, width: f32, t: AwTheme) -> El {
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let id = match &s.route {
         Route::Bucket { id } => id.clone(),
         _ => "unknown".to_string(),
@@ -1909,17 +1940,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     row()
                         .gap(4.0)
                         .child(
-                            text(format!("No bucket named \"{id}\" was found."))
-                                .font(type_::BODY)
-                                .color(rgb(133, 100, 4)),
+                            text(crate::i18n::interpolate(
+                                crate::i18n::tr(&locale, "extraViews.bucket.notFound"),
+                                &[("id", id.as_str())],
+                            ))
+                            .font(type_::BODY)
+                            .color(rgb(133, 100, 4)),
                         )
                         .child(
-                            text("See all buckets")
+                            text(crate::i18n::tr(&locale, "extraViews.bucket.seeAll"))
                                 .font(type_::BODY)
                                 .color(t.primary)
                                 .cursor(Cursor::Pointer)
                                 .role("link")
-                                .label("See all buckets")
+                                .label(crate::i18n::tr(&locale, "extraViews.bucket.seeAll"))
                                 .focusable(true)
                                 .focus_on_press()
                                 .press_on_return()
@@ -1965,10 +1999,30 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         serde_json::to_string_pretty(&bucket.data).unwrap_or_else(|_| "{}".into())
     };
     let mut meta = col().w_full().gap(1.0);
-    meta = meta.child(meta_row("Type:", bucket._type.clone(), false, t));
-    meta = meta.child(meta_row("Client:", bucket.client.clone(), false, t));
-    meta = meta.child(meta_row("Hostname:", bucket.hostname.clone(), false, t));
-    meta = meta.child(meta_row("Created:", created, false, t));
+    meta = meta.child(meta_row(
+        crate::i18n::tr(&locale, "ui.bucketDetail.type"),
+        bucket._type.clone(),
+        false,
+        t,
+    ));
+    meta = meta.child(meta_row(
+        crate::i18n::tr(&locale, "ui.bucketDetail.client"),
+        bucket.client.clone(),
+        false,
+        t,
+    ));
+    meta = meta.child(meta_row(
+        crate::i18n::tr(&locale, "ui.bucketDetail.hostname"),
+        bucket.hostname.clone(),
+        false,
+        t,
+    ));
+    meta = meta.child(meta_row(
+        crate::i18n::tr(&locale, "ui.bucketDetail.created"),
+        created,
+        false,
+        t,
+    ));
     if bucket.metadata.start.is_some() || bucket.metadata.end.is_some() {
         let first = bucket
             .metadata
@@ -1989,14 +2043,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             })
             .unwrap_or_else(|| "?".into());
         meta = meta.child(meta_row(
-            "First/last event:",
+            crate::i18n::tr(&locale, "ui.bucketDetail.firstLastEvent"),
             format!("{first} / {last}"),
             false,
             t,
         ));
     }
-    meta = meta.child(meta_row("Event count:", eventcount, false, t));
-    meta = meta.child(meta_row("Data:", data_str, true, t));
+    meta = meta.child(meta_row(
+        crate::i18n::tr(&locale, "ui.bucketDetail.eventCount"),
+        eventcount,
+        false,
+        t,
+    ));
+    meta = meta.child(meta_row(
+        crate::i18n::tr(&locale, "ui.bucketDetail.data"),
+        data_str,
+        true,
+        t,
+    ));
     page = page.child(meta);
 
     // input-timeinterval port: the Mode radio group, quick durations or
@@ -2009,13 +2073,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .center_y()
         .mt(12.0)
-        .child(text("Mode").font(type_::LABEL).color(t.text).w(76.0))
+        .child(
+            text(crate::i18n::tr(&locale, "ui.timeInterval.mode"))
+                .font(type_::LABEL)
+                .color(t.text)
+                .w(76.0),
+        )
         .child(
             row()
                 .child(
                     seg_button(
                         "mode-last".into(),
-                        "Last duration".into(),
+                        crate::i18n::tr(&locale, "ui.timeInterval.lastDuration").into(),
                         state.last_duration_mode,
                         t,
                         |s, _tx| {
@@ -2036,7 +2105,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     el().ml(-1.0).child(
                         seg_button(
                             "mode-range".into(),
-                            "Date range".into(),
+                            crate::i18n::tr(&locale, "ui.timeInterval.dateRange").into(),
                             !state.last_duration_mode,
                             t,
                             |s, _tx| {
@@ -2058,7 +2127,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     row().w_full().justify_end().child(
                         el().key("bucket-refresh")
                             .role("button")
-                            .label("Refresh")
+                            .label(crate::i18n::tr(&locale, "ui.timeInterval.refresh"))
                             .focusable(true)
                             .focus_on_press()
                             .press_on_return()
@@ -2075,7 +2144,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     .gap(4.0)
                                     .child(icon(&SYNC, 11.0).color(rgb(52, 58, 64)))
                                     .child(
-                                        text("Refresh").font(type_::LABEL).color(rgb(52, 58, 64)),
+                                        text(crate::i18n::tr(&locale, "ui.timeInterval.refresh"))
+                                            .font(type_::LABEL)
+                                            .color(rgb(52, 58, 64)),
                                     ),
                             )
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -2099,7 +2170,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             state
                                 .last_update
                                 .map(|updated| {
-                                    format!("Last update: {}", upstream_friendly_time(updated))
+                                    format!(
+                                        "{}: {}",
+                                        crate::i18n::tr(&locale, "ui.timeInterval.lastUpdate"),
+                                        upstream_friendly_time(updated)
+                                    )
                                 })
                                 .unwrap_or_default(),
                         )
@@ -2110,13 +2185,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     if !state.last_duration_mode {
         let warning = match range_status {
-            RangeStatus::Invalid => Some(
-                "The selected date range is invalid. The second date must be greater or equal to the first date."
-                    .to_string(),
-            ),
-            RangeStatus::TooLong => {
-                Some("The selected date range is too long. The maximum is 31 days.".to_string())
+            RangeStatus::Invalid => {
+                Some(crate::i18n::tr(&locale, "ui.timeInterval.invalidRange").to_string())
             }
+            RangeStatus::TooLong => Some(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "ui.timeInterval.tooLong"),
+                &[("days", "31")],
+            )),
             RangeStatus::Empty | RangeStatus::Valid => None,
         };
         if let Some(warning) = warning {
@@ -2135,11 +2210,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     page = page.child(mode_row);
 
-    let mut range_row = row()
-        .w_full()
-        .center_y()
-        .mt(8.0)
-        .child(text("Range").font(type_::LABEL).color(t.text).w(76.0));
+    let mut range_row = row().w_full().center_y().mt(8.0).child(
+        text(crate::i18n::tr(&locale, "ui.timeInterval.range"))
+            .font(type_::LABEL)
+            .color(t.text)
+            .w(76.0),
+    );
     if state.last_duration_mode {
         let mut first = true;
         for hours in DURATIONS {
@@ -2172,7 +2248,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(input_shell(
                 text_input(&state.range_start_date, type_::LABEL)
                     .key("range-start-date")
-                    .label("Start date")
+                    .label(crate::i18n::tr(&locale, "ui.timeInterval.startDate"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_start_date),
@@ -2183,7 +2259,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(input_shell(
                 text_input(&state.range_end_date, type_::LABEL)
                     .key("range-end-date")
-                    .label("End date (optional)")
+                    .label(crate::i18n::tr(&locale, "ui.timeInterval.endDate"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_end_date),
@@ -2193,7 +2269,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(el().w(6.0))
             .child(small_button(
                 "apply-range".into(),
-                "Apply".into(),
+                crate::i18n::tr(&locale, "ui.timeInterval.apply").into(),
                 apply_enabled,
                 t,
                 |s, _tx| {
@@ -2325,9 +2401,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .border(1.0, rgb(190, 229, 235))
                     .child(
                         text(format!(
-                            "There are no events in the selected range. The last event was recorded {}. Showing the {} most recent events instead.",
+                            "{} {}{}",
+                            crate::i18n::tr(&locale, "extraViews.bucket.noEventsPrefix"),
                             upstream_friendly_time(first.timestamp),
-                            events.len()
+                            crate::i18n::interpolate(
+                                crate::i18n::tr(&locale, "extraViews.bucket.noEventsSuffix"),
+                                &[("count", events.len().to_string().as_str())],
+                            )
                         ))
                         .font(type_::BODY)
                         .color(rgb(12, 84, 96)),
@@ -2364,19 +2444,32 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .py(8.0)
                 .fill(rgb(247, 247, 247))
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                .child(text("Events").font(type_::H4).color(t.text))
                 .child(
-                    text(format!("  Showing {shown} events (out of {total})"))
-                        .font(type_::BODY)
-                        .color(rgb(102, 102, 102)),
+                    text(crate::i18n::tr(&locale, "ui.eventList.title"))
+                        .font(type_::H4)
+                        .color(t.text),
+                )
+                .child(
+                    text(format!(
+                        "  {}",
+                        crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "ui.eventList.showing"),
+                            &[
+                                ("shown", shown.to_string().as_str()),
+                                ("total", total.to_string().as_str()),
+                            ],
+                        )
+                    ))
+                    .font(type_::BODY)
+                    .color(rgb(102, 102, 102)),
                 )
                 .child(spacer())
                 .child(secondary_button(
                     "expand-toggle".into(),
                     if expanded {
-                        "Condense list".to_string()
+                        crate::i18n::tr(&locale, "ui.eventList.condense").to_string()
                     } else {
-                        "Expand list".to_string()
+                        crate::i18n::tr(&locale, "ui.eventList.expand").to_string()
                     },
                     t,
                     |s, _tx| {
@@ -2392,7 +2485,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         base_list.h(LIST_H).scroll(ScrollSpec::default())
     };
     for (index, event) in events.iter().take(shown).enumerate() {
-        list = list.child(event_row(event, index, true, index + 1 == shown, t));
+        list = list.child(event_row(
+            event,
+            index,
+            true,
+            index + 1 == shown,
+            &locale,
+            t,
+        ));
     }
     card = card.child(list);
 
@@ -2406,7 +2506,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .py(8.0)
                 .child(small_button(
                     "show-more".into(),
-                    format!("Show {remaining} more"),
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "ui.eventList.showMore"),
+                        &[("count", remaining.to_string().as_str())],
+                    ),
                     true,
                     t,
                     |s, _tx| {
@@ -2424,6 +2527,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             state.edit_busy,
             state.edit_datetime_open,
             state.edit_calendar_month,
+            &locale,
             t,
         ));
     } else if state.edit_loading {
@@ -2431,60 +2535,65 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             s.pages.bucket_detail.edit_load_loader.cancel();
             s.pages.bucket_detail.edit_loading = false;
         };
-        page =
-            page.child(
-                el().key("editor-loading-scrim")
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .modal(true, move |s: &mut AppState| close_loading(s))
-                    .fill(Color {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.5,
-                    })
-                    .center()
-                    .child(
-                        col()
-                            .key("editor-loading-dialog")
-                            .role("dialog")
-                            .label("Edit event")
-                            .w(500.0)
-                            .radius(6.0)
-                            .fill(t.surface)
-                            .border(1.0, rgb(204, 204, 204))
-                            .child(
-                                row()
-                                    .w_full()
-                                    .center_y()
-                                    .px(16.0)
-                                    .py(12.0)
-                                    .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-                                    .child(text("Edit event").font(type_::H5).color(t.text))
-                                    .child(spacer())
-                                    .child(
-                                        el().key("editor-loading-close")
-                                            .role("button")
-                                            .label("Close")
-                                            .focusable(true)
-                                            .focus_on_press()
-                                            .press_on_return()
-                                            .cursor(Cursor::Pointer)
-                                            .px(3.0)
-                                            .py(1.0)
-                                            .child(icon(&TIMES, 13.0).color(t.text))
-                                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                                s.pages.bucket_detail.edit_load_loader.cancel();
-                                                s.pages.bucket_detail.edit_loading = false;
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                row().w_full().px(16.0).py(16.0).child(
-                                    text("Loading event...").font(type_::BODY).color(t.text),
+        page = page.child(
+            el().key("editor-loading-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .modal(true, move |s: &mut AppState| close_loading(s))
+                .fill(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                })
+                .center()
+                .child(
+                    col()
+                        .key("editor-loading-dialog")
+                        .role("dialog")
+                        .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
+                        .w(500.0)
+                        .radius(6.0)
+                        .fill(t.surface)
+                        .border(1.0, rgb(204, 204, 204))
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .px(16.0)
+                                .py(12.0)
+                                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+                                .child(
+                                    text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
+                                        .font(type_::H5)
+                                        .color(t.text),
+                                )
+                                .child(spacer())
+                                .child(
+                                    el().key("editor-loading-close")
+                                        .role("button")
+                                        .label("Close")
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .cursor(Cursor::Pointer)
+                                        .px(3.0)
+                                        .py(1.0)
+                                        .child(icon(&TIMES, 13.0).color(t.text))
+                                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                            s.pages.bucket_detail.edit_load_loader.cancel();
+                                            s.pages.bucket_detail.edit_loading = false;
+                                        }),
                                 ),
+                        )
+                        .child(
+                            row().w_full().px(16.0).py(16.0).child(
+                                text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
+                                    .font(type_::BODY)
+                                    .color(t.text),
                             ),
-                    ),
-            );
+                        ),
+                ),
+        );
     }
 
     page.on_mount(|s: &mut AppState, _tx: &mut Tx| {
@@ -2707,5 +2816,82 @@ mod tests {
         assert!(!refresh_interval_selection(&mut state));
         assert_eq!(state.range_start, applied_start);
         assert_eq!(state.last_update, applied_update);
+    }
+
+    #[test]
+    fn bucket_detail_catalog_keys_exist_upstream() {
+        for key in [
+            "extraViews.bucket.notFound",
+            "extraViews.bucket.seeAll",
+            "extraViews.bucket.noEventsPrefix",
+            "extraViews.bucket.noEventsSuffix",
+            "ui.bucketDetail.type",
+            "ui.bucketDetail.client",
+            "ui.bucketDetail.hostname",
+            "ui.bucketDetail.created",
+            "ui.bucketDetail.firstLastEvent",
+            "ui.bucketDetail.eventCount",
+            "ui.bucketDetail.data",
+            "ui.timeInterval.mode",
+            "ui.timeInterval.lastDuration",
+            "ui.timeInterval.dateRange",
+            "ui.timeInterval.refresh",
+            "ui.timeInterval.lastUpdate",
+            "ui.timeInterval.invalidRange",
+            "ui.timeInterval.tooLong",
+            "ui.timeInterval.range",
+            "ui.timeInterval.startDate",
+            "ui.timeInterval.endDate",
+            "ui.timeInterval.apply",
+            "ui.eventList.title",
+            "ui.eventList.showing",
+            "ui.eventList.expand",
+            "ui.eventList.condense",
+            "ui.eventList.showMore",
+            "ui.eventList.edit",
+            "ui.eventEditor.editTitle",
+            "ui.eventEditor.loading",
+            "ui.eventEditor.bucket",
+            "ui.eventEditor.start",
+            "ui.eventEditor.end",
+            "ui.eventEditor.duration",
+            "ui.eventEditor.key",
+            "ui.eventEditor.value",
+            "activity.refresh",
+            "common.delete",
+            "common.cancel",
+            "common.save",
+        ] {
+            assert_ne!(
+                crate::i18n::tr("en", key),
+                key,
+                "missing upstream catalog key: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn event_list_copy_matches_upstream_interpolation() {
+        assert_eq!(
+            crate::i18n::interpolate(
+                crate::i18n::tr("en", "ui.eventList.showing"),
+                &[("shown", "7"), ("total", "42")],
+            ),
+            "Showing 7 events (out of 42)"
+        );
+        assert_eq!(
+            crate::i18n::interpolate(
+                crate::i18n::tr("en", "ui.eventList.showMore"),
+                &[("count", "100")],
+            ),
+            "Show 100 more"
+        );
+        assert_eq!(
+            crate::i18n::interpolate(
+                crate::i18n::tr("en", "extraViews.bucket.notFound"),
+                &[("id", "aw-watcher-window_host")],
+            ),
+            "No bucket named \"aw-watcher-window_host\" was found."
+        );
     }
 }

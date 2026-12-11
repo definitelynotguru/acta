@@ -128,7 +128,10 @@ pub fn delete_buckets(server_url: &str, bucket_ids: &[String]) -> Result<(), Str
     }
 }
 
-const IMPORT_FAILED_GENERIC: &str = "Import failed, see aw-server logs for more info";
+/// English fallback copy of upstream `buckets.importFailedGeneric`. Workers
+/// cannot know the UI locale, so they emit this sentinel and the answer
+/// applier swaps it for the catalog translation of the same upstream key.
+pub(crate) const IMPORT_FAILED_GENERIC: &str = "Import failed, see aw-server logs for more info";
 const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 const IMPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
