@@ -72,9 +72,7 @@ pub(crate) fn local_storage_value(value: &Value) -> String {
 fn local_prefs() -> &'static std::sync::RwLock<rune::prefs::Prefs> {
     static PREFS: std::sync::OnceLock<std::sync::RwLock<rune::prefs::Prefs>> =
         std::sync::OnceLock::new();
-    PREFS.get_or_init(|| {
-        std::sync::RwLock::new(rune::prefs::Prefs::open("net.activitywatch.rune"))
-    })
+    PREFS.get_or_init(|| std::sync::RwLock::new(rune::prefs::Prefs::open("net.activitywatch.rune")))
 }
 
 fn read_local_setting(key: &str) -> Option<Value> {
@@ -468,6 +466,7 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
         return;
     }
     s.pages.category_builder.editor.pending_classes_write = None;
+    let locale = crate::effective_locale(s);
     let current_matches = s
         .pages
         .category_builder
@@ -482,7 +481,7 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
                 .overrides
                 .insert(input.key.clone(), input.value.clone());
             if current_matches {
-                s.pages.category_builder.editor.mark_saved();
+                s.pages.category_builder.editor.mark_saved(&locale);
             }
         }
         Err(err) if current_matches => {
@@ -491,7 +490,10 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
             // failed write must never be presented as durable.
             let editor = &mut s.pages.category_builder.editor;
             editor.dirty = true;
-            editor.status = format!("Failed to save categories: {err}");
+            editor.status = crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "settings.categorization.saveError"),
+                &[("status", ""), ("detail", err.as_str())],
+            );
         }
         Err(_) => {
             // The user moved on while this write was in flight. The network
@@ -501,9 +503,9 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
     }
 }
 
-fn parse_import_file(path: &std::path::Path) -> Result<Vec<CatEdit>, String> {
+fn parse_import_file(path: &std::path::Path, locale: &str) -> Result<Vec<CatEdit>, String> {
     let invalid =
-        || "Could not import categories: file is not a valid JSON category export.".to_string();
+        || crate::i18n::tr(locale, "settings.categorization.invalidImportFile").to_string();
     let parsed = std::fs::read_to_string(path)
         .map_err(|_| invalid())
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|_| invalid()))?;
@@ -550,9 +552,13 @@ pub(crate) fn apply_export_answer(s: &mut AppState, answer: CategoryExportAnswer
         return;
     }
     s.pages.category_builder.editor.pending_export = None;
+    let locale = crate::effective_locale(s);
     s.pages.category_builder.editor.status = match answer.result {
         Ok(()) => "Exported categories.".into(),
-        Err(err) => format!("Export failed: {err}"),
+        Err(err) => crate::i18n::interpolate(
+            crate::i18n::tr(&locale, "buckets.exportFailed"),
+            &[("error", err.as_str())],
+        ),
     };
 }
 
@@ -624,11 +630,11 @@ impl EditorState {
         }
     }
 
-    pub fn mark_saved(&mut self) {
+    pub fn mark_saved(&mut self, locale: &str) {
         self.dirty = false;
         self.classes = None;
         self.editing = None;
-        self.status = "Saved.".into();
+        self.status = crate::i18n::tr(locale, "settings.notifications.saved").into();
     }
 }
 
@@ -654,7 +660,8 @@ pub fn save_classes(s: &mut AppState) {
         .as_ref()
         .map(|classes| classes_json(classes));
     let Some(value) = value else {
-        s.pages.category_builder.editor.mark_saved();
+        let locale = crate::effective_locale(s);
+        s.pages.category_builder.editor.mark_saved(&locale);
         return;
     };
     let input = SettingWriteInput {
@@ -1104,6 +1111,7 @@ const PALETTE: &[&str] = &[
 /// Mirrors `CategorizationSettings.vue` + `CategoryEditTree.vue` +
 /// `CategoryEditModal.vue` with the modal inlined under the edited row.
 pub fn category_editor(s: &AppState, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let editor = &s.pages.category_builder.editor;
     let classes = editor.visible_classes(s);
     let dirty = editor.dirty;
@@ -1144,9 +1152,13 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             .map(|hex| el().size(9.0, 9.0).radius(5.0).fill(swatch_color(&hex)));
         let name = cat.name.join(" ➤ ");
         let rule_label = if cat.rule_none {
-            "No rule".to_string()
+            crate::i18n::tr(&locale, "ui.categoryEditor.noRule").to_string()
         } else {
-            format!("Rule (regex): {}", cat.regex)
+            format!(
+                "{} (regex): {}",
+                crate::i18n::tr(&locale, "ui.categoryEditor.rule"),
+                cat.regex
+            )
         };
 
         let key_for_toggle = key.clone();
@@ -1215,6 +1227,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 t,
                 false,
                 move |s: &mut AppState, _tx: &mut Tx| {
+                    let locale = crate::effective_locale(s);
+                    let new_class = crate::i18n::tr(&locale, "ui.categoryEditor.newClass");
+                    let regex_placeholder =
+                        crate::i18n::tr(&locale, "ui.categoryEditor.regexPlaceholder");
                     let server_classes = parse_classes(&effective(s, "classes"));
                     s.pages
                         .category_builder
@@ -1223,19 +1239,19 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     let editor = &mut s.pages.category_builder.editor;
                     if let Some(classes) = &mut editor.classes {
                         let mut name = cat_name_for_child.clone();
-                        name.push("New class".into());
+                        name.push(new_class.into());
                         // Unique default name, as upstream (#702)
                         let mut counter = 2;
                         while classes.iter().any(|c| c.name == name) {
                             let mut retry = cat_name_for_child.clone();
-                            retry.push(format!("New category ({counter})"));
+                            retry.push(format!("{new_class} ({counter})"));
                             name = retry;
                             counter += 1;
                         }
                         classes.push(CatEdit {
                             name: name.clone(),
                             rule_none: false,
-                            regex: "FILL ME".into(),
+                            regex: regex_placeholder.into(),
                             ignore_case: false,
                             color: None,
                             extra_rule: serde_json::Map::new(),
@@ -1244,7 +1260,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         editor.dirty = true;
                         let new_key = name.join("\u{1}");
                         editor.edit_name = TextEdit::new(name.join(" ➤ "));
-                        editor.edit_regex = TextEdit::new("FILL ME");
+                        editor.edit_regex = TextEdit::new(regex_placeholder);
                         editor.edit_ignore_case = false;
                         editor.edit_color = None;
                         editor.editing = Some(new_key);
@@ -1273,7 +1289,12 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     row()
                         .center_y()
                         .gap(8.0)
-                        .child(text("Name").font(type_::LABEL).color(t.text_muted).w(46.0))
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.categoryEditor.name"))
+                                .font(type_::LABEL)
+                                .color(t.text_muted)
+                                .w(46.0),
+                        )
                         .child(
                             el().border(1.0, t.border)
                                 .radius(4.0)
@@ -1283,7 +1304,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .child(
                                     rune::text_input(&editor.edit_name, type_::BODY)
                                         .key(format!("edit-name-{key}"))
-                                        .label("Category name")
+                                        .label(crate::i18n::tr(&locale, "ui.categoryEditor.name"))
                                         .single_line()
                                         .on_edit(rune::edit_access(|s: &mut AppState| {
                                             &mut s.pages.category_builder.editor.edit_name
@@ -1295,7 +1316,12 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     row()
                         .center_y()
                         .gap(8.0)
-                        .child(text("Rule").font(type_::LABEL).color(t.text_muted).w(46.0))
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.categoryEditor.rule"))
+                                .font(type_::LABEL)
+                                .color(t.text_muted)
+                                .w(46.0),
+                        )
                         .child(
                             el().border(1.0, t.border)
                                 .radius(4.0)
@@ -1305,7 +1331,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .child(
                                     rune::text_input(&editor.edit_regex, type_::BODY)
                                         .key(format!("edit-rule-{key}"))
-                                        .label("Rule regex")
+                                        .label(crate::i18n::tr(
+                                            &locale,
+                                            "ui.categoryEditor.pattern",
+                                        ))
                                         .single_line()
                                         .on_edit(rune::edit_access(|s: &mut AppState| {
                                             &mut s.pages.category_builder.editor.edit_regex
@@ -1324,13 +1353,22 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 },
                             )
                         })
-                        .child(text("Ignore case").font(type_::LABEL).color(t.text_muted)),
+                        .child(
+                            text(crate::i18n::tr(
+                                &locale,
+                                "ui.categoryEditor.caseInsensitive",
+                            ))
+                            .font(type_::LABEL)
+                            .color(t.text_muted),
+                        ),
                 );
             // Color palette
-            let mut palette_row = row()
-                .center_y()
-                .gap(5.0)
-                .child(text("Color").font(type_::LABEL).color(t.text_muted).w(46.0));
+            let mut palette_row = row().center_y().gap(5.0).child(
+                text(crate::i18n::tr(&locale, "ui.categoryEditor.color"))
+                    .font(type_::LABEL)
+                    .color(t.text_muted)
+                    .w(46.0),
+            );
             for hex in PALETTE {
                 let hex = *hex;
                 let selected = editor.edit_color.as_deref() == Some(hex);
@@ -1351,7 +1389,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             }
             palette_row = palette_row.child(small_button(
                 format!("clear-color-{key}"),
-                "No color",
+                crate::i18n::tr(&locale, "ui.categoryEditor.inheritColor"),
                 t,
                 false,
                 |s: &mut AppState, _tx: &mut Tx| {
@@ -1362,13 +1400,13 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             let editing_regex = editor.edit_regex.text.clone();
             if !valid_rule_regex(&editing_regex) {
                 edit_col = edit_col.child(
-                    text("Invalid regular expression")
+                    text(crate::i18n::tr(&locale, "settings.activePattern.invalid"))
                         .font(type_::SMALL)
                         .color(t.danger),
                 );
             } else if !editing_regex.trim().is_empty() && regex_is_broad(&editing_regex) {
                 edit_col = edit_col.child(
-                    text("Warning: this pattern is very broad")
+                    text(crate::i18n::tr(&locale, "settings.activePattern.tooBroad"))
                         .font(type_::SMALL)
                         .color(t.warning),
                 );
@@ -1378,7 +1416,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     .gap(8.0)
                     .child(small_button(
                         format!("apply-{key}"),
-                        "Apply",
+                        crate::i18n::tr(&locale, "ui.timeInterval.apply"),
                         t,
                         true,
                         move |s: &mut AppState, _tx: &mut Tx| {
@@ -1387,6 +1425,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .category_builder
                                 .editor
                                 .ensure_loaded(server_classes);
+                            let locale = crate::effective_locale(s);
                             let editor = &mut s.pages.category_builder.editor;
                             let new_name: Vec<String> = editor
                                 .edit_name
@@ -1400,7 +1439,9 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 return;
                             }
                             if !valid_rule_regex(&editor.edit_regex.text) {
-                                editor.status = "Invalid regular expression".into();
+                                editor.status =
+                                    crate::i18n::tr(&locale, "settings.activePattern.invalid")
+                                        .into();
                                 return;
                             }
                             editor.status.clear();
@@ -1443,7 +1484,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     ))
                     .child(small_button(
                         format!("cancel-edit-{key}"),
-                        "Cancel",
+                        crate::i18n::tr(&locale, "common.cancel"),
                         t,
                         false,
                         |s: &mut AppState, _tx: &mut Tx| {
@@ -1452,7 +1493,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     ))
                     .child(small_button(
                         format!("delete-{key}"),
-                        "Delete",
+                        crate::i18n::tr(&locale, "ui.categoryEditor.remove"),
                         t,
                         false,
                         move |s: &mut AppState, _tx: &mut Tx| {
@@ -1491,22 +1532,29 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
     }
 
     // Header row with actions.
-    let mut header = row()
-        .center_y()
-        .gap(8.0)
-        .child(text("Categories").font(type_::SECTION).color(t.text));
+    let mut header = row().center_y().gap(8.0).child(
+        text(crate::i18n::tr(
+            &locale,
+            "settings.categorization.categories",
+        ))
+        .font(type_::SECTION)
+        .color(t.text),
+    );
     if dirty {
         header = header.child(
-            text("You have unsaved changes!")
-                .font(type_::LABEL)
-                .color(t.warning),
+            text(crate::i18n::tr(
+                &locale,
+                "settings.categorization.unsavedChanges",
+            ))
+            .font(type_::LABEL)
+            .color(t.warning),
         );
     }
     header = header
         .child(spacer())
         .child(small_button(
             "cat-add",
-            "Add category",
+            crate::i18n::tr(&locale, "settings.categorization.addCategory"),
             t,
             false,
             |s: &mut AppState, _tx: &mut Tx| {
@@ -1544,7 +1592,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-discard",
-            "Discard",
+            crate::i18n::tr(&locale, "settings.categorization.discard"),
             t,
             false,
             |s: &mut AppState, _tx: &mut Tx| {
@@ -1556,7 +1604,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-import",
-            if importing { "Importing…" } else { "Import" },
+            if importing {
+                crate::i18n::tr(&locale, "buckets.importing")
+            } else {
+                crate::i18n::tr(&locale, "common.import")
+            },
             t,
             false,
             |s: &mut AppState, tx: &mut Tx| {
@@ -1574,14 +1626,15 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 }
                 .filter("JSON", &["json"]);
                 tx.open_file(options, |s: &mut AppState, answer, _tx| {
+                    let locale = crate::effective_locale(s);
                     let editor = &mut s.pages.category_builder.editor;
                     let Ok(Some(path)) = answer else {
                         return;
                     };
                     editor.pending_import_path = Some(path.clone());
                     editor.status = "Importing categories…".into();
-                    editor.import_loader.request(path, |path| {
-                        let result = parse_import_file(&path);
+                    editor.import_loader.request(path, move |path| {
+                        let result = parse_import_file(&path, &locale);
                         CategoryImportAnswer { path, result }
                     });
                 });
@@ -1589,7 +1642,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-export",
-            if exporting { "Exporting…" } else { "Export" },
+            if exporting {
+                crate::i18n::tr(&locale, "buckets.exporting")
+            } else {
+                crate::i18n::tr(&locale, "common.export")
+            },
             t,
             false,
             |s: &mut AppState, tx: &mut Tx| {
@@ -1632,7 +1689,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-restore",
-            "Restore defaults",
+            crate::i18n::tr(&locale, "settings.categorization.restoreDefaults"),
             t,
             false,
             |s: &mut AppState, _tx: &mut Tx| {
@@ -1644,7 +1701,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         ))
         .child(small_button(
             "cat-save",
-            if saving { "Saving…" } else { "Save" },
+            if saving {
+                crate::i18n::tr(&locale, "settings.notifications.saving")
+            } else {
+                crate::i18n::tr(&locale, "common.save")
+            },
             t,
             true,
             |s: &mut AppState, _tx: &mut Tx| {
@@ -1825,6 +1886,10 @@ mod tests {
     #[test]
     fn successful_classes_save_marks_only_the_same_tree_clean() {
         let mut s = crate::AppState::default();
+        s.pages
+            .settings
+            .overrides
+            .insert("locale".into(), json!("en"));
         let classes = vec![cat("code")];
         let value = classes_json(&classes);
         s.pages.category_builder.editor.classes = Some(classes);
@@ -1843,13 +1908,17 @@ mod tests {
         let editor = &s.pages.category_builder.editor;
         assert!(!editor.dirty);
         assert!(editor.classes.is_none());
-        assert_eq!(editor.status, "Saved.");
+        assert_eq!(editor.status, "Settings saved.");
         assert_eq!(s.pages.settings.overrides["classes"], value);
     }
 
     #[test]
     fn classes_answer_after_newer_local_edit_does_not_mark_clean() {
         let mut s = crate::AppState::default();
+        s.pages
+            .settings
+            .overrides
+            .insert("locale".into(), json!("en"));
         let original = vec![cat("code")];
         let value = classes_json(&original);
         let mut edited = original.clone();
@@ -1870,13 +1939,17 @@ mod tests {
         let editor = &s.pages.category_builder.editor;
         assert!(editor.dirty);
         assert!(editor.classes.is_some());
-        assert_ne!(editor.status, "Saved.");
+        assert_ne!(editor.status, "Settings saved.");
         assert_eq!(s.pages.settings.overrides["classes"], value);
     }
 
     #[test]
     fn failed_classes_save_preserves_exact_error_and_dirty_tree() {
         let mut s = crate::AppState::default();
+        s.pages
+            .settings
+            .overrides
+            .insert("locale".into(), json!("en"));
         let classes = vec![cat("code")];
         let value = classes_json(&classes);
         s.pages.category_builder.editor.classes = Some(classes);
@@ -1896,6 +1969,34 @@ mod tests {
         assert!(editor.dirty);
         assert!(editor.classes.is_some());
         assert_eq!(editor.status, "Failed to save categories: offline");
+    }
+
+    #[test]
+    fn failed_classes_save_status_uses_the_selected_upstream_locale() {
+        let mut s = crate::AppState::default();
+        s.pages
+            .settings
+            .overrides
+            .insert("locale".into(), json!("es"));
+        let classes = vec![cat("code")];
+        let value = classes_json(&classes);
+        s.pages.category_builder.editor.classes = Some(classes);
+        s.pages.category_builder.editor.dirty = true;
+        let input = write_input("classes", value);
+        s.pages.category_builder.editor.pending_classes_write = Some(input.clone());
+
+        apply_classes_write_answer(
+            &mut s,
+            SettingWriteAnswer {
+                input,
+                result: Err("offline".into()),
+            },
+        );
+
+        assert_eq!(
+            s.pages.category_builder.editor.status,
+            "No se pudieron guardar las categorías: offline"
+        );
     }
 
     fn catpath(path: &[&str]) -> super::CatEdit {

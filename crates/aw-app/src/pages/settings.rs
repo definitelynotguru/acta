@@ -93,7 +93,7 @@ impl Default for State {
 // Control primitives
 // ---------------------------------------------------------------------------
 
-fn row_layout(title: &str, help: &str, control: El, t: AwTheme) -> El {
+fn row_layout(title: impl Into<String>, help: impl Into<String>, control: El, t: AwTheme) -> El {
     col()
         .w_full()
         .gap(3.0)
@@ -102,16 +102,33 @@ fn row_layout(title: &str, help: &str, control: El, t: AwTheme) -> El {
                 .w_full()
                 .items_start()
                 .justify_between()
-                .child(text(title).font(crate::theme::awtype::H5).color(t.text))
+                .child(
+                    text(title.into())
+                        .font(crate::theme::awtype::H5)
+                        .color(t.text),
+                )
                 .child(control),
         )
         .child(
-            text(help)
+            text(help.into())
                 .font(type_::LABEL)
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
         )
+}
+
+fn weekday_label(locale: &str, weekday: &str) -> String {
+    match weekday {
+        "Saturday" => crate::i18n::tr(locale, "settings.daystart.saturday").to_string(),
+        "Sunday" => crate::i18n::tr(locale, "settings.daystart.sunday").to_string(),
+        "Monday" => crate::i18n::tr(locale, "settings.daystart.monday").to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn layout_invalid_status(s: &AppState) -> String {
+    crate::i18n::tr(&crate::effective_locale(s), "settings.layout.invalid").to_string()
 }
 
 fn nav_item(
@@ -486,6 +503,7 @@ fn sync_peer_line(peer: &crate::sync_integration::SyncPeer) -> String {
 }
 
 fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let integration = sync_controller(s);
     let configuration = integration.configuration();
     let state = integration.state();
@@ -507,7 +525,11 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                     col()
                         .w(560.0)
                         .gap(3.0)
-                        .child(text("Synchronization").font(crate::theme::awtype::H5).color(t.text))
+                        .child(
+                            text(crate::i18n::tr(&locale, "nav.syncSettings"))
+                                .font(crate::theme::awtype::H5)
+                                .color(t.text),
+                        )
                         .child(
                             text("Upstream aw-sync exchanges events through a shared folder. Use Syncthing, Dropbox, Drive, rsync or another file sync tool for transport; ActivityWatch does not transport the folder itself.")
                                 .font(type_::SMALL)
@@ -594,7 +616,9 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                 "sync-cancel",
                 cancel_fill,
                 None,
-                text("Cancel").font(type_::LABEL).color(Color::WHITE),
+                text(crate::i18n::tr(&locale, "common.cancel"))
+                    .font(type_::LABEL)
+                    .color(Color::WHITE),
             )
             .live_fill(&live.cancel_fill)
             .label("Cancel the running sync or status check")
@@ -743,12 +767,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     // Upstream initializes the interface locale from the browser/platform
     // language when no valid explicit setting exists. Native rendering is
     // incrementally localized, but the setting/catalog contract is complete.
-    let configured_locale = effective_str(s, "locale", "");
-    let locale = if crate::i18n::is_supported_locale(&configured_locale) {
-        configured_locale
-    } else {
-        crate::i18n::detect_system_locale().to_string()
-    };
+    let locale = crate::effective_locale(s);
     let language_options = crate::i18n::SUPPORTED_LOCALES
         .iter()
         .map(|(id, name)| (json!(id), (*name).to_string()))
@@ -789,12 +808,12 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     let week = effective_str(s, "startOfWeek", "Monday");
     let start_of_week = select_control(
         "startOfWeek",
-        week.clone(),
+        weekday_label(&locale, &week),
         json!(week),
         vec![
-            (json!("Saturday"), "Saturday".into()),
-            (json!("Sunday"), "Sunday".into()),
-            (json!("Monday"), "Monday".into()),
+            (json!("Saturday"), weekday_label(&locale, "Saturday")),
+            (json!("Sunday"), weekday_label(&locale, "Sunday")),
+            (json!("Monday"), weekday_label(&locale, "Monday")),
         ],
         s,
         t,
@@ -893,7 +912,9 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         },
     );
 
-    let mut section = col().w_full().gap(18.0)
+    let mut section = col()
+        .w_full()
+        .gap(18.0)
         .child(row_layout(
             crate::i18n::tr(&locale, "settings.language.title"),
             crate::i18n::tr(&locale, "settings.language.help"),
@@ -978,14 +999,14 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         );
         section = section
             .child(nested_input_row(
-                "Minimum total tracked time",
-                "The hint stays hidden when total tracked time in the period is below this many minutes.",
+                crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumTotalTime"),
+                crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumTotalTimeHelp"),
                 min_total,
                 t,
             ))
             .child(nested_input_row(
-                "Minimum uncategorized share",
-                "The hint appears once the uncategorized fraction crosses this percentage.",
+                crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumShare"),
+                crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumShareHelp"),
                 min_share_group,
                 t,
             ));
@@ -998,38 +1019,46 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         .unwrap_or(false);
     let supporter = effective_bool(s, "supporter", false) || legacy_supporter;
     section = section.child(row_layout(
-        "I already support ActivityWatch",
-        "Hides the in-app prompts asking you to support ActivityWatch. Honor system: stored in your local server, never verified, nothing is sent.",
-        toggle_switch("supporter", supporter, t, |s: &mut AppState, _tx: &mut Tx| {
-            let current = effective_bool(s, "supporter", false)
-                || rune::prefs::Prefs::open("net.activitywatch.rune")
-                    .get::<bool>("aw-supporter")
-                    .unwrap_or(false);
-            let next = !current;
-            let value = json!(next);
-            match crate::api::client_for(&s.server_url).and_then(|client| {
-                client
-                    .set_setting("supporter", &value)
-                    .map_err(|err| err.to_string())
-            }) {
-                Ok(()) => {
-                    s.pages.settings.overrides.insert("supporter".into(), value);
-                    // Retire the legacy affirmative flag only after the explicit
-                    // server choice is durable; false is equivalent to removal for
-                    // the legacy getter.
-                    {
-                        let _ = rune::prefs::Prefs::open("net.activitywatch.rune")
-                            .set("aw-supporter", &false);
+        crate::i18n::tr(&locale, "settings.supporter.title"),
+        crate::i18n::tr(&locale, "settings.supporter.help"),
+        toggle_switch(
+            "supporter",
+            supporter,
+            t,
+            |s: &mut AppState, _tx: &mut Tx| {
+                let current = effective_bool(s, "supporter", false)
+                    || rune::prefs::Prefs::open("net.activitywatch.rune")
+                        .get::<bool>("aw-supporter")
+                        .unwrap_or(false);
+                let next = !current;
+                let value = json!(next);
+                match crate::api::client_for(&s.server_url).and_then(|client| {
+                    client
+                        .set_setting("supporter", &value)
+                        .map_err(|err| err.to_string())
+                }) {
+                    Ok(()) => {
+                        s.pages.settings.overrides.insert("supporter".into(), value);
+                        // Retire the legacy affirmative flag only after the explicit
+                        // server choice is durable; false is equivalent to removal for
+                        // the legacy getter.
+                        {
+                            let _ = rune::prefs::Prefs::open("net.activitywatch.rune")
+                                .set("aw-supporter", &false);
+                        }
+                        s.pages.settings.supporter_status.clear();
                     }
-                    s.pages.settings.supporter_status.clear();
+                    Err(err) => {
+                        s.pages.settings.overrides.remove("supporter");
+                        let locale = crate::effective_locale(s);
+                        s.pages.settings.supporter_status = crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "settings.notifications.saveFailed"),
+                            &[("error", err.as_str())],
+                        );
+                    }
                 }
-                Err(err) => {
-                    s.pages.settings.overrides.remove("supporter");
-                    s.pages.settings.supporter_status =
-                        format!("Failed to save settings: {err}");
-                }
-            }
-        }),
+            },
+        ),
         t,
     ));
     if !s.pages.settings.supporter_status.is_empty() {
@@ -1048,10 +1077,17 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     section = section.child(row_layout(
         crate::i18n::tr(&locale, "settings.releaseNotification.title"),
         crate::i18n::tr(&locale, "settings.releaseNotification.help"),
-        toggle_switch("release-check", release_enabled, t, |s: &mut AppState, _tx: &mut Tx| {
-            let current = nested(s, "newReleaseCheckData", "isEnabled").as_bool().unwrap_or(true);
-            write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
-        }),
+        toggle_switch(
+            "release-check",
+            release_enabled,
+            t,
+            |s: &mut AppState, _tx: &mut Tx| {
+                let current = nested(s, "newReleaseCheckData", "isEnabled")
+                    .as_bool()
+                    .unwrap_or(true);
+                write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
+            },
+        ),
         t,
     ));
     section
@@ -1122,14 +1158,15 @@ fn persist_layout(
 
 fn appearance_group(s: &AppState, t: AwTheme) -> El {
     let st = &s.pages.settings;
+    let locale = crate::effective_locale(s);
 
     // Theme: a three-way button group like upstream's b-button-group.
     let theme_value = effective_str(s, "theme", "auto");
     let mut theme_row = row().gap(0.0);
     for (value, label) in [
-        ("auto", "Auto (System)"),
-        ("light", "Light"),
-        ("dark", "Dark"),
+        ("auto", crate::i18n::tr(&locale, "settings.theme.auto")),
+        ("light", crate::i18n::tr(&locale, "settings.theme.light")),
+        ("dark", crate::i18n::tr(&locale, "settings.theme.dark")),
     ] {
         let selected = theme_value == value;
         theme_row = theme_row.child(
@@ -1165,7 +1202,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
         text_input(&st.in_text_size, type_::BODY)
             .color(t.text)
             .key("field-layout-text-size")
-            .label("Text size (percent)")
+            .label(crate::i18n::tr(&locale, "settings.layout.textSize"))
             .single_line()
             .on_edit(rune::edit_access(|s: &mut AppState| {
                 let st = &mut s.pages.settings;
@@ -1203,7 +1240,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
             text_input(&st.in_content_width, type_::BODY)
                 .color(t.text)
                 .key("field-layout-content-width")
-                .label("Maximum content width in pixels")
+                .label(crate::i18n::tr(&locale, "settings.layout.contentWidth"))
                 .single_line()
                 .on_edit(rune::edit_access(|s: &mut AppState| {
                     let st = &mut s.pages.settings;
@@ -1237,7 +1274,11 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                         st.layout_status.clear();
                     },
                 ))
-                .child(text("Automatic width").font(type_::LABEL).color(t.text)),
+                .child(
+                    text(crate::i18n::tr(&locale, "settings.layout.automaticWidth"))
+                        .font(type_::LABEL)
+                        .color(t.text),
+                ),
         )
         .child(width_editor);
     let layout_buttons = row()
@@ -1245,7 +1286,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
         .child(
             el().key("layout-save")
                 .role("button")
-                .label("Save layout settings")
+                .label(crate::i18n::tr(&locale, "settings.layout.save"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -1255,16 +1296,33 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 .center()
                 .radius(4.0)
                 .fill(t.primary)
-                .child(text("Save").font(type_::LABEL).color(Color::WHITE))
+                .child(
+                    text(crate::i18n::tr(&locale, "settings.layout.save"))
+                        .font(type_::LABEL)
+                        .color(Color::WHITE),
+                )
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    let text_size = s.pages.settings.in_text_size.text.trim().parse::<i64>().unwrap_or(-1);
-                    let content_width = s.pages.settings.in_content_width.text.trim().parse::<i64>().unwrap_or(-1);
+                    let text_size = s
+                        .pages
+                        .settings
+                        .in_text_size
+                        .text
+                        .trim()
+                        .parse::<i64>()
+                        .unwrap_or(-1);
+                    let content_width = s
+                        .pages
+                        .settings
+                        .in_content_width
+                        .text
+                        .trim()
+                        .parse::<i64>()
+                        .unwrap_or(-1);
                     let automatic = s.pages.settings.layout_automatic_width;
                     if !valid_text_size(text_size)
                         || (!automatic && !valid_content_width(content_width))
                     {
-                        s.pages.settings.layout_status =
-                            "Enter a whole text size from 80 to 150 and a width from 600 to 2400 pixels.".into();
+                        s.pages.settings.layout_status = layout_invalid_status(s);
                         s.pages.settings.layout_saved = false;
                         return;
                     }
@@ -1278,9 +1336,13 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                         }
                         Err(err) => {
                             s.pages.settings.layout_status = if err == "invalid" {
-                                "Enter a whole text size from 80 to 150 and a width from 600 to 2400 pixels.".into()
+                                layout_invalid_status(s)
                             } else {
-                                err
+                                crate::i18n::tr(
+                                    &crate::effective_locale(s),
+                                    "settings.layout.saveFailed",
+                                )
+                                .to_string()
                             };
                             s.pages.settings.layout_saved = false;
                         }
@@ -1290,7 +1352,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
         .child(
             el().key("layout-reset")
                 .role("button")
-                .label("Reset layout settings")
+                .label(crate::i18n::tr(&locale, "settings.layout.reset"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -1300,7 +1362,11 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 .center()
                 .radius(4.0)
                 .border(1.0, t.border)
-                .child(text("Reset").font(type_::LABEL).color(t.text))
+                .child(
+                    text(crate::i18n::tr(&locale, "settings.layout.reset"))
+                        .font(type_::LABEL)
+                        .color(t.text),
+                )
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
                     s.pages.settings.in_text_size.replace_text("100");
                     s.pages.settings.in_content_width.replace_text("1200");
@@ -1314,7 +1380,15 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                             st.layout_saved = true;
                         }
                         Err(err) => {
-                            s.pages.settings.layout_status = err;
+                            s.pages.settings.layout_status = if err == "invalid" {
+                                layout_invalid_status(s)
+                            } else {
+                                crate::i18n::tr(
+                                    &crate::effective_locale(s),
+                                    "settings.layout.saveFailed",
+                                )
+                                .to_string()
+                            };
                             s.pages.settings.layout_saved = false;
                         }
                     }
@@ -1323,38 +1397,45 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
 
     let fallback = effective_bool(s, "useColorFallback", false);
 
-    let mut section = col().w_full().gap(18.0)
+    let mut section = col()
+        .w_full()
+        .gap(18.0)
         .child(row_layout(
-            "Theme",
-            "Change the color theme. Category colors are picked separately — you may want to adjust them when switching to dark mode.",
+            crate::i18n::tr(&locale, "settings.theme.title"),
+            crate::i18n::tr(&locale, "settings.theme.help"),
             theme_row,
             t,
         ))
         .child(row_layout(
-            "Text size (%)",
-            "80–150%, in whole percentages. Default: 100%. Some chart and SVG labels use fixed sizes and may not scale with text.",
+            crate::i18n::tr(&locale, "settings.layout.textSize"),
+            crate::i18n::tr(&locale, "settings.layout.textHelp"),
             text_size,
             t,
         ))
         .child(row_layout(
-            "Maximum content width (pixels)",
-            "600–2400 pixels. Always fits within the window. Automatic (0) preserves each page's normal width.",
+            crate::i18n::tr(&locale, "settings.layout.contentWidth"),
+            crate::i18n::tr(&locale, "settings.layout.widthHelp"),
             width_control,
             t,
         ))
         .child(row_layout(
-            "Layout changes",
-            "Save applies text size and content width together; reset restores 100% and automatic width.",
+            crate::i18n::tr(&locale, "settings.layout.title"),
+            crate::i18n::tr(&locale, "settings.layout.help"),
             layout_buttons,
             t,
         ))
         .child(row_layout(
-            "Use fallback colors",
-            "Uses the old coloring style for some visualizations when uncategorized or no category color.",
-            toggle_switch("color-fallback", fallback, t, |s: &mut AppState, _tx: &mut Tx| {
-                let current = effective_bool(s, "useColorFallback", false);
-                write_setting(s, "useColorFallback", json!(!current));
-            }),
+            crate::i18n::tr(&locale, "settings.color.title"),
+            crate::i18n::tr(&locale, "settings.color.help"),
+            toggle_switch(
+                "color-fallback",
+                fallback,
+                t,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    let current = effective_bool(s, "useColorFallback", false);
+                    write_setting(s, "useColorFallback", json!(!current));
+                },
+            ),
             t,
         ));
     if !s.pages.settings.layout_status.is_empty() {
@@ -1366,13 +1447,18 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 .wrap(),
         );
     } else if s.pages.settings.layout_saved {
-        section = section.child(text("Saved.").font(type_::LABEL).color(t.success));
+        section = section.child(
+            text(crate::i18n::tr(&locale, "settings.layout.saved"))
+                .font(type_::LABEL)
+                .color(t.success),
+        );
     }
     section
 }
 
 fn categorization_group(s: &AppState, t: AwTheme) -> El {
     let st = &s.pages.settings;
+    let locale = crate::effective_locale(s);
     let active_pattern = text_setting(
         "always_active_pattern",
         220.0,
@@ -1382,40 +1468,70 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
         t,
     );
 
-    col().w_full().gap(14.0)
+    col()
+        .w_full()
+        .gap(14.0)
         .child(
-            text("Rules for categorizing events. An event can only have one category. If several categories match, the deepest one will be chosen.")
-                .font(type_::LABEL)
-                .color(t.text_muted)
-                .w_full()
-                .wrap(),
+            text(crate::i18n::tr(
+                &locale,
+                "settings.categorization.rulesHelp",
+            ))
+            .font(type_::LABEL)
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
         )
         .child(
-            row().flex_wrap().items_baseline().gap(3.0)
-                .child(text("You can use the ").font(type_::LABEL).color(t.text_muted))
+            row()
+                .flex_wrap()
+                .items_baseline()
+                .gap(3.0)
                 .child(
-                    text("Category Builder")
-                        .font(type_::LABEL)
-                        .color(t.primary)
-                        .key("goto-category-builder")
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.set_route(Route::CategoryBuilder);
-                        }),
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.builderIntro",
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.text_muted),
                 )
-                .child(text(" to quickly create categories from uncategorized activity.").font(type_::LABEL).color(t.text_muted)),
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.categoryBuilder",
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.primary)
+                    .key("goto-category-builder")
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.set_route(Route::CategoryBuilder);
+                    }),
+                )
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.builderOutro",
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.text_muted),
+                ),
         )
         .child(category_editor(s, t))
         .child(crate::shell::divider(t))
         .child(row_layout(
-            "Always count as active pattern",
-            "Apps or titles matching this regular expression will never be counted as AFK. Can be used to count time as active, despite no input (like meetings, or games with controllers). An empty string disables it.",
+            crate::i18n::tr(&locale, "settings.activePattern.title"),
+            format!(
+                "{} {}",
+                crate::i18n::tr(&locale, "settings.activePattern.help1"),
+                crate::i18n::tr(&locale, "settings.activePattern.help2")
+            ),
             active_pattern,
             t,
         ))
 }
 
 fn notifications_group(s: &AppState, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     // aw-notify config, mirrors AwNotifySettings.vue: rows of label/category/
     // thresholds/type plus add/remove, saved as the `aw-notify` setting.
     // Rows mirror the server config when the section first mounts.
@@ -1425,7 +1541,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
     let mut list = col().w_full().gap(10.0);
     if rows.is_empty() {
         list = list.child(
-            text("No alerts configured.")
+            text(crate::i18n::tr(&locale, "settings.notifications.noAlerts"))
                 .font(type_::BODY)
                 .color(t.text_muted),
         );
@@ -1441,14 +1557,19 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
             row()
                 .center_y()
                 .gap(8.0)
-                .child(text("Label").font(type_::LABEL).color(t.text_muted).w(70.0))
+                .child(
+                    text(crate::i18n::tr(&locale, "settings.notifications.label"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(70.0),
+                )
                 .child(input_frame(
                     format!("notify-label-{index}"),
                     200.0,
                     t,
                     text_input(&alert.label, type_::BODY)
                         .key(format!("notify-label-field-{index}"))
-                        .label("Label")
+                        .label(crate::i18n::tr(&locale, "settings.notifications.label"))
                         .single_line()
                         .on_edit(rune::edit_access(move |s: &mut AppState| {
                             &mut s.pages.settings.notify_rows.as_mut().unwrap()[index].label
@@ -1456,27 +1577,48 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                 )),
         );
         card = card.child(
-            row().center_y().gap(8.0)
-                .child(text("Category").font(type_::LABEL).color(t.text_muted).w(70.0))
-                .child(input_frame(format!("notify-cat-{index}"), 200.0, t,
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(crate::i18n::tr(&locale, "settings.notifications.category"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(70.0),
+                )
+                .child(input_frame(
+                    format!("notify-cat-{index}"),
+                    200.0,
+                    t,
                     text_input(&alert.category, type_::BODY)
                         .key(format!("notify-cat-field-{index}"))
-                        .label("Category")
+                        .label(crate::i18n::tr(&locale, "settings.notifications.category"))
                         .single_line()
                         .on_edit(rune::edit_access(move |s: &mut AppState| {
                             &mut s.pages.settings.notify_rows.as_mut().unwrap()[index].category
-                        }))))
-                .child(text("Match the category name in your AW categorization rules, or use All for total time.").font(type_::MONO_CAPTION).color(t.text_muted)),
+                        })),
+                ))
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.notifications.categoryHelp",
+                    ))
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_muted),
+                ),
         );
         card = card.child(
             row()
                 .center_y()
                 .gap(8.0)
                 .child(
-                    text("Thresholds")
-                        .font(type_::LABEL)
-                        .color(t.text_muted)
-                        .w(70.0),
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.notifications.thresholds",
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.text_muted)
+                    .w(70.0),
                 )
                 .child(input_frame(
                     format!("notify-thr-{index}"),
@@ -1484,23 +1626,34 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                     t,
                     text_input(&alert.thresholds, type_::BODY)
                         .key(format!("notify-thr-field-{index}"))
-                        .label("Thresholds")
+                        .label(crate::i18n::tr(
+                            &locale,
+                            "settings.notifications.thresholds",
+                        ))
                         .single_line()
                         .on_edit(rune::edit_access(move |s: &mut AppState| {
                             &mut s.pages.settings.notify_rows.as_mut().unwrap()[index].thresholds
                         })),
                 ))
                 .child(
-                    text("Comma-separated positive whole minutes.")
-                        .font(type_::MONO_CAPTION)
-                        .color(t.text_muted),
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.notifications.thresholdsHelp",
+                    ))
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_muted),
                 ),
         );
         card = card.child(
             row()
                 .center_y()
                 .gap(8.0)
-                .child(text("Type").font(type_::LABEL).color(t.text_muted).w(70.0))
+                .child(
+                    text(crate::i18n::tr(&locale, "settings.notifications.type"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(70.0),
+                )
                 .child({
                     let positive = alert.positive;
                     toggle_switch(
@@ -1516,9 +1669,9 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                 })
                 .child(
                     text(if alert.positive {
-                        "Goal (reached target)"
+                        crate::i18n::tr(&locale, "settings.notifications.goalReached")
                     } else {
-                        "Warning (exceeded limit)"
+                        crate::i18n::tr(&locale, "settings.notifications.goalWarning")
                     })
                     .font(type_::LABEL)
                     .color(t.text_muted),
@@ -1532,7 +1685,14 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         .center()
                         .radius(4.0)
                         .border(1.0, t.danger)
-                        .child(text("Remove").font(type_::LABEL).color(t.danger))
+                        .child(
+                            text(crate::i18n::tr(
+                                &locale,
+                                "settings.notifications.removeAlert",
+                            ))
+                            .font(type_::LABEL)
+                            .color(t.danger),
+                        )
                         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                             if let Some(rows) = &mut s.pages.settings.notify_rows {
                                 if index < rows.len() {
@@ -1548,7 +1708,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
     let status = s.pages.settings.notify_status.clone();
     let mut root = col().w_full().gap(10.0)
         .child(
-            text("Alerts are checked periodically by aw-notify. Each alert fires a notification when the accumulated time crosses a threshold. The same config works in Android and aw-tauri.")
+            text(crate::i18n::tr(&locale, "settings.notifications.alertsHelp"))
                 .font(type_::LABEL)
                 .color(t.text_muted)
                 .w_full()
@@ -1585,7 +1745,14 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         .cursor(Cursor::Pointer)
                         .h(28.0).px(10.0).center().radius(4.0)
                         .border(1.0, t.border)
-                        .child(text("+ Add alert").font(type_::LABEL).color(t.text))
+                        .child(
+                            text(format!(
+                                "+ {}",
+                                crate::i18n::tr(&locale, "settings.notifications.addAlert")
+                            ))
+                            .font(type_::LABEL)
+                            .color(t.text),
+                        )
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             if let Some(rows) = &mut s.pages.settings.notify_rows {
                                 rows.push(NotifyRow {
@@ -1602,7 +1769,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         .cursor(Cursor::Pointer)
                         .h(28.0).px(10.0).center().radius(4.0)
                         .fill(t.primary)
-                        .child(text("Save").font(type_::LABEL).color(Color::WHITE))
+                        .child(text(crate::i18n::tr(&locale, "common.save")).font(type_::LABEL).color(Color::WHITE))
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             let Some(rows) = &s.pages.settings.notify_rows else { return };
                             let mut alerts = Vec::new();
@@ -1621,7 +1788,12 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                                     }
                                 }
                                 if !valid {
-                                    s.pages.settings.notify_status = "Thresholds must be comma-separated positive whole minutes.".into();
+                                    let locale = crate::effective_locale(s);
+                                    s.pages.settings.notify_status = crate::i18n::tr(
+                                        &locale,
+                                        "settings.notifications.thresholdsInvalid",
+                                    )
+                                    .into();
                                     return;
                                 }
                                 alerts.push(json!({
@@ -1632,7 +1804,9 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                                 }));
                             }
                             write_setting(s, "aw-notify", json!({ "alerts": alerts }));
-                            s.pages.settings.notify_status = "Settings saved.".into();
+                            let locale = crate::effective_locale(s);
+                            s.pages.settings.notify_status =
+                                crate::i18n::tr(&locale, "settings.notifications.saved").into();
                         }),
                 ),
         );
@@ -1644,6 +1818,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
 
 fn privacy_group(s: &AppState, t: AwTheme) -> El {
     let st = &s.pages.settings;
+    let locale = crate::effective_locale(s);
     let server_text = {
         let value = effective(s, "privacy_filters");
         if value.as_array().map(|a| a.is_empty()).unwrap_or(true) {
@@ -1668,7 +1843,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
             text_input(&st.in_privacy, type_::MONO_CAPTION)
                 .color(t.text)
                 .key("privacy-field")
-                .label("Privacy filters JSON")
+                .label(crate::i18n::tr(&locale, "settings.privacyFilters.title"))
                 .on_edit(rune::edit_access(|s: &mut AppState| {
                     let st = &mut s.pages.settings;
                     st.privacy_dirty = true;
@@ -1688,14 +1863,19 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
             st.in_privacy.replace_text(&value);
             st.privacy_saved = value;
         });
-    let mut section = col().w_full().gap(10.0)
-        .child(
-            text("Regex-based rules that drop or redact sensitive event data before it is stored. Rules are saved to the server setting privacy_filters and used by aw-server-rust. Leave the editor empty or save [] to disable the feature.")
-                .font(type_::LABEL)
-                .color(t.text_muted)
-                .w_full()
-                .wrap(),
-        );
+    let mut section = col().w_full().gap(10.0).child(
+        text(format!(
+            "{} {} privacy_filters {} {}",
+            crate::i18n::tr(&locale, "settings.privacyFilters.help"),
+            crate::i18n::tr(&locale, "settings.privacyFilters.settingHelp"),
+            crate::i18n::tr(&locale, "settings.privacyFilters.serverHelp"),
+            crate::i18n::tr(&locale, "settings.privacyFilters.disabledHelp")
+        ))
+        .font(type_::LABEL)
+        .color(t.text_muted)
+        .w_full()
+        .wrap(),
+    );
     for error in &validation.errors {
         section = section.child(
             text(error.clone())
@@ -1707,9 +1887,12 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
     }
     if dirty && validation.errors.is_empty() {
         section = section.child(
-            text("You have unsaved changes.")
-                .font(type_::LABEL)
-                .color(t.warning),
+            text(crate::i18n::tr(
+                &locale,
+                "settings.privacyFilters.unsavedChanges",
+            ))
+            .font(type_::LABEL)
+            .color(t.warning),
         );
     }
     if !st.privacy_status.is_empty() {
@@ -1730,7 +1913,11 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                     .center()
                     .radius(4.0)
                     .border(1.0, t.border)
-                    .child(text("Discard").font(type_::LABEL).color(t.text))
+                    .child(
+                        text(crate::i18n::tr(&locale, "settings.privacyFilters.discard"))
+                            .font(type_::LABEL)
+                            .color(t.text),
+                    )
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         let value = effective(s, "privacy_filters");
                         let server_text = if value.as_array().map(|a| a.is_empty()).unwrap_or(true)
@@ -1753,7 +1940,11 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                     .center()
                     .radius(4.0)
                     .fill(crate::theme::rgb(40, 167, 69))
-                    .child(text("Save").font(type_::LABEL).color(Color::WHITE))
+                    .child(
+                        text(crate::i18n::tr(&locale, "settings.privacyFilters.save"))
+                            .font(type_::LABEL)
+                            .color(Color::WHITE),
+                    )
                     .on_press(|s: &mut AppState, _tx: &mut Tx| {
                         let submitted_text = s.pages.settings.in_privacy.text.clone();
                         let validation =
@@ -1785,6 +1976,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                                     .settings
                                     .overrides
                                     .insert("privacy_filters".into(), value);
+                                let locale = crate::effective_locale(s);
                                 let st = &mut s.pages.settings;
                                 // Upstream canonicalizes the editor after a successful
                                 // save when the user has not continued typing meanwhile.
@@ -1793,7 +1985,8 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                                 }
                                 st.privacy_saved = canonical;
                                 st.privacy_dirty = false;
-                                st.privacy_status = "Saved.".into();
+                                st.privacy_status =
+                                    crate::i18n::tr(&locale, "settings.notifications.saved").into();
                             }
                             Err(err) => {
                                 s.pages.settings.overrides.remove("privacy_filters");
@@ -1805,16 +1998,23 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
             ),
     );
     section.child(
-        text("Each rule needs enabled, pattern, action, and field. action is drop or redact; redact also takes replacement. Patterns are regular expressions.")
-            .font(type_::MONO_CAPTION)
-            .color(t.text_muted)
-            .w_full()
-            .wrap(),
+        text(format!(
+            "{} enabled, pattern, action, {} field. {} replacement. {}",
+            crate::i18n::tr(&locale, "settings.privacyFilters.ruleHelp"),
+            crate::i18n::tr(&locale, "settings.privacyFilters.and"),
+            crate::i18n::tr(&locale, "settings.privacyFilters.redactHelp"),
+            crate::i18n::tr(&locale, "settings.privacyFilters.regexHelp")
+        ))
+        .font(type_::MONO_CAPTION)
+        .color(t.text_muted)
+        .w_full()
+        .wrap(),
     )
 }
 
 fn developer_group(s: &AppState, t: AwTheme) -> El {
     let st = &s.pages.settings;
+    let locale = crate::effective_locale(s);
     let devmode = effective_bool(s, "devmode", false);
     let hide_unsupported = effective_bool(s, "hideUnsupportedVisualizations", false);
     let timeout = text_setting(
@@ -1826,17 +2026,23 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
         t,
     );
 
-    col().w_full().gap(18.0)
+    col()
+        .w_full()
+        .gap(18.0)
         .child(
-            text("Note: These settings are meant for developers who (hopefully) know what they are doing, and as such, may break things unexpectedly.")
-                .font(type_::LABEL)
-                .color(t.text_muted)
-                .w_full()
-                .wrap(),
+            text(format!(
+                "{} {}",
+                crate::i18n::tr(&locale, "settings.developer.note"),
+                crate::i18n::tr(&locale, "settings.developer.noteBody")
+            ))
+            .font(type_::LABEL)
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
         )
         .child(row_layout(
-            "Force devmode",
-            "Devmode enables some features that are still work-in-progress.",
+            crate::i18n::tr(&locale, "settings.developer.forceDevmode"),
+            crate::i18n::tr(&locale, "settings.developer.forceDevmodeHelp"),
             toggle_switch("devmode", devmode, t, |s: &mut AppState, _tx: &mut Tx| {
                 let current = effective_bool(s, "devmode", false);
                 write_setting(s, "devmode", json!(!current));
@@ -1844,18 +2050,23 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
             t,
         ))
         .child(row_layout(
-            "Request timeout",
-            "The maximum amount of time a server request can take before timing out. Setting this to a high value can be useful for large queries. Note that you need to reload the web UI for it to apply.",
+            crate::i18n::tr(&locale, "settings.developer.requestTimeout"),
+            crate::i18n::tr(&locale, "settings.developer.requestTimeoutHelp"),
             timeout,
             t,
         ))
         .child(row_layout(
-            "Hide unsupported visualizations",
-            "Hide visualizations that lack required data instead of showing a warning. Disabled by default.",
-            toggle_switch("hide-unsupported", hide_unsupported, t, |s: &mut AppState, _tx: &mut Tx| {
-                let current = effective_bool(s, "hideUnsupportedVisualizations", false);
-                write_setting(s, "hideUnsupportedVisualizations", json!(!current));
-            }),
+            crate::i18n::tr(&locale, "settings.developer.hideUnsupported"),
+            crate::i18n::tr(&locale, "settings.developer.hideUnsupportedHelp"),
+            toggle_switch(
+                "hide-unsupported",
+                hide_unsupported,
+                t,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    let current = effective_bool(s, "hideUnsupportedVisualizations", false);
+                    write_setting(s, "hideUnsupportedVisualizations", json!(!current));
+                },
+            ),
             t,
         ))
 }
@@ -2054,6 +2265,7 @@ pub(crate) fn sync_clean_inputs(s: &mut AppState) {
 // ---------------------------------------------------------------------------
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let group = match &s.route {
         Route::Settings { group } => group.clone(),
         _ => SettingsGroup::General,
@@ -2064,42 +2276,42 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(2.0)
         .child(nav_item(
             "sg-general",
-            "General",
+            crate::i18n::tr(&locale, "settings.groups.general"),
             SettingsGroup::General,
             group == SettingsGroup::General,
             t,
         ))
         .child(nav_item(
             "sg-appearance",
-            "Appearance",
+            crate::i18n::tr(&locale, "settings.groups.appearance"),
             SettingsGroup::Appearance,
             group == SettingsGroup::Appearance,
             t,
         ))
         .child(nav_item(
             "sg-categorization",
-            "Categorization",
+            crate::i18n::tr(&locale, "settings.groups.categorization"),
             SettingsGroup::Categorization,
             group == SettingsGroup::Categorization,
             t,
         ))
         .child(nav_item(
             "sg-notifications",
-            "Notifications",
+            crate::i18n::tr(&locale, "settings.notifications.title"),
             SettingsGroup::Notifications,
             group == SettingsGroup::Notifications,
             t,
         ))
         .child(nav_item(
             "sg-privacy",
-            "Privacy",
+            crate::i18n::tr(&locale, "settings.groups.privacy"),
             SettingsGroup::Privacy,
             group == SettingsGroup::Privacy,
             t,
         ))
         .child(nav_item(
             "sg-developer",
-            "Developer",
+            crate::i18n::tr(&locale, "settings.groups.developer"),
             SettingsGroup::Developer,
             group == SettingsGroup::Developer,
             t,
@@ -2107,31 +2319,35 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let (title, help, content) = match group {
         SettingsGroup::General => (
-            "General",
-            "Defaults that shape how time periods, the timeline, and landing page behave.",
+            crate::i18n::tr(&locale, "settings.groups.general"),
+            crate::i18n::tr(&locale, "settings.groups.generalHelp"),
             general_group(s, t),
         ),
         SettingsGroup::Appearance => (
-            "Appearance",
-            "Theme, text size, content width and visualization colors.",
+            crate::i18n::tr(&locale, "settings.groups.appearance"),
+            crate::i18n::tr(&locale, "settings.groups.appearanceHelp"),
             appearance_group(s, t),
         ),
         SettingsGroup::Categorization => (
-            "Categorization",
-            "Rules that classify events into categories, plus AFK/active-pattern overrides.",
+            crate::i18n::tr(&locale, "settings.groups.categorization"),
+            crate::i18n::tr(&locale, "settings.groups.categorizationHelp"),
             categorization_group(s, t),
         ),
         SettingsGroup::Notifications => (
-            "Notifications",
-            "Configure shared aw-notify alert thresholds for Android and desktop.",
+            crate::i18n::tr(&locale, "settings.notifications.title"),
+            crate::i18n::tr(&locale, "settings.notifications.help"),
             notifications_group(s, t),
         ),
         SettingsGroup::Privacy => (
-            "Privacy",
-            "Filters that drop or redact sensitive event data before it is stored.",
+            crate::i18n::tr(&locale, "settings.groups.privacy"),
+            crate::i18n::tr(&locale, "settings.groups.privacyHelp"),
             privacy_group(s, t),
         ),
-        SettingsGroup::Developer => ("Developer", "", developer_group(s, t)),
+        SettingsGroup::Developer => (
+            crate::i18n::tr(&locale, "settings.groups.developer"),
+            "",
+            developer_group(s, t),
+        ),
     };
 
     let mut section = col()
@@ -2153,7 +2369,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     section = section.child(content.mt(10.0));
 
     page_card("page-settings", t)
-        .child(page_title("Settings", t))
+        .child(page_title(crate::i18n::tr(&locale, "settings.title"), t))
         .child(
             row()
                 .w_full()
@@ -2172,6 +2388,14 @@ pub use categories::{parse_classes, save_classes};
 mod tests {
     use super::*;
     use crate::model::Load;
+
+    #[test]
+    fn weekday_choice_labels_use_upstream_locale_catalogs() {
+        assert_eq!(weekday_label("en", "Monday"), "Monday");
+        assert_eq!(weekday_label("es", "Monday"), "Lunes");
+        assert_eq!(weekday_label("de", "Saturday"), "Samstag");
+        assert_eq!(weekday_label("es", "custom weekday"), "custom weekday");
+    }
 
     #[test]
     fn clean_text_inputs_follow_async_server_values_but_dirty_inputs_do_not() {
