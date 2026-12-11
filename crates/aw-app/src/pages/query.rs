@@ -5,21 +5,21 @@ use std::cell::{Cell, RefCell};
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
-use rune::{Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{col, el, row, text, text_input, Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, DateValue, Kit, Select, SelectAppearance,
     SelectOption, SelectState,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use crate::AppState;
 use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
+use crate::AppState;
 use controls::{
-    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, alert, button, editor_box, field_box,
-    field_box_fill, form_label, icon_button, icon_chip, localized_summary_chart,
-    localized_timeline_chart, rule, small_button,
+    alert, button, editor_box, field_box, field_box_fill, form_label, icon_button, icon_chip,
+    localized_summary_chart, localized_timeline_chart, rgb_custom, rule, small_button, ButtonKind,
+    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
@@ -850,26 +850,81 @@ fn data_string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get("data")?.get(key)?.as_str()
 }
 
-fn event_list(events: &[Value], state: &State, locale: &str, t: AwTheme) -> El {
+fn event_list_mobile_width(width: f32) -> bool {
+    width <= 575.98
+}
+
+fn wrapping_icon_chip(icon: &'static rune::Icon, label: String, t: AwTheme) -> El {
+    let (fill, border) = if t.surface.r < 0.5 {
+        (t.surface_muted, t.border)
+    } else {
+        (rgb_custom(221, 221, 221), rgb_custom(204, 204, 204))
+    };
+    row()
+        .center_y()
+        .gap(3.0)
+        .px(5.0)
+        .py(3.0)
+        .radius(2.0)
+        .fill(fill)
+        .border(1.0, border)
+        .shrink()
+        .min_w(0.0)
+        .child(rune::icon(icon, 12.0).color(t.text))
+        .child(text(label).font(type_::LABEL).color(t.text).wrap_anywhere())
+}
+
+fn event_list(
+    events: &[Value],
+    state: &State,
+    locale: &str,
+    viewport_width: f32,
+    t: AwTheme,
+) -> El {
     let total = events.len();
     let shown = total.min(state.event_list_limit);
+    let mobile = event_list_mobile_width(viewport_width);
     let mut list = col().role("list").w_full().gap(0.0);
     for (index, event) in events.iter().take(shown).enumerate() {
         let timestamp = event.get("timestamp").and_then(Value::as_str).unwrap_or("");
         let when = friendly_event_time(timestamp);
-        let mut row_el = row()
+        let base_row = row()
             .role("listitem")
             .w_full()
             .gap(4.0)
             .py(4.0)
             .px(4.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-            .child(icon_chip(&AW_CALENDAR, when, t).help(timestamp))
-            .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
+        let mut row_el = if mobile {
+            base_row.flex_wrap()
+        } else {
+            base_row
+        };
+        if mobile {
+            row_el = row_el
+                .child(wrapping_icon_chip(&AW_CALENDAR, when, t).help(timestamp))
+                .child(wrapping_icon_chip(
+                    &AW_CLOCK,
+                    event_friendly_duration(event),
+                    t,
+                ));
+        } else {
+            row_el = row_el
+                .child(icon_chip(&AW_CALENDAR, when, t).help(timestamp))
+                .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
+        }
         if let Some(data) = event.get("data").and_then(Value::as_object) {
             for (key, value) in data {
                 let rendered = render_event_data_value(value);
-                row_el = row_el.child(icon_chip(&AW_TAGS, format!("{key}: {rendered}"), t));
+                if mobile {
+                    row_el = row_el.child(wrapping_icon_chip(
+                        &AW_TAGS,
+                        format!("{key}: {rendered}"),
+                        t,
+                    ));
+                } else {
+                    row_el = row_el.child(icon_chip(&AW_TAGS, format!("{key}: {rendered}"), t));
+                }
             }
         }
         list = list.child(row_el.key(format!("event-row-{index}")));
@@ -1847,6 +1902,7 @@ fn result_view(
     settings: Option<&Value>,
     value: Option<&Value>,
     locale: &str,
+    viewport_width: f32,
     t: AwTheme,
     kit: &Kit,
     overlays: &mut Vec<El>,
@@ -1880,7 +1936,7 @@ fn result_view(
                 "timeline" => timeline_view(events, locale, t),
                 "summary" => summary_view(events, state, settings, locale, t),
                 "raw" => raw_result(value, t),
-                _ => event_list(events, state, locale, t),
+                _ => event_list(events, state, locale, viewport_width, t),
             });
         } else {
             out = out.child(raw_result(value, t));
@@ -1937,7 +1993,7 @@ fn input_line(
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // The oracle captures Chromium's day-first `<input type=date>` presentation.
     let date_order = DateOrder::Dmy;
-    let _ = cx;
+    let viewport_width = cx.window_size().0;
     let locale = crate::effective_locale(s);
     load_saved_queries_if_needed(s);
     let state = &s.pages.query;
@@ -2537,6 +2593,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         s.core_ready().map(|core| &core.settings),
         state.events.as_ref(),
         &locale,
+        viewport_width,
         t,
         &kit,
         &mut overlays,
@@ -2933,6 +2990,14 @@ mod tests {
             "Work,Programming"
         );
         assert_eq!(render_event_data_value(&Value::Null), "");
+    }
+
+    #[test]
+    fn event_list_mobile_width_matches_upstream_bootstrap_xs_boundary() {
+        assert!(event_list_mobile_width(575.98));
+        assert!(event_list_mobile_width(575.0));
+        assert!(!event_list_mobile_width(575.99));
+        assert!(!event_list_mobile_width(576.0));
     }
 
     #[test]
