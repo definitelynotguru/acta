@@ -788,6 +788,100 @@ fn embedded_category_timeline_query_uses_canonical_afk_filtering() {
 }
 
 #[test]
+fn embedded_category_timeline_query_gives_earlier_sources_overlap_priority() {
+    let (_tempdir, base_url) = spawn_test_server("category-timeline-overlap");
+    let client = client_for(&base_url).expect("client");
+    let start = chrono::DateTime::parse_from_rfc3339("2026-12-10T10:00:00Z")
+        .expect("time")
+        .with_timezone(&Utc);
+    let end = start + Duration::hours(1);
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-import-screentime_phone", "app", "phone");
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                start,
+                Duration::minutes(10),
+                data(&[("app", "Code".into()), ("title", "desktop".into())]),
+            )],
+        )
+        .expect("insert desktop");
+    client
+        .insert_events(
+            "aw-import-screentime_phone",
+            vec![Event::new(
+                start + Duration::minutes(5),
+                Duration::minutes(10),
+                data(&[
+                    ("app", "com.example.mobile".into()),
+                    ("title", "Mobile".into()),
+                ]),
+            )],
+        )
+        .expect("insert mobile");
+
+    let desktop = aw_app::canonical_queries::TimelineQueryBucket::new(
+        "aw-watcher-window_lap",
+        "currentwindow",
+        "lap",
+    );
+    let mobile = aw_app::canonical_queries::TimelineQueryBucket::new(
+        "aw-import-screentime_phone",
+        "app",
+        "phone",
+    );
+    let all = vec![desktop.clone(), mobile.clone()];
+    let visible = vec![desktop, mobile];
+    let params = aw_app::canonical_queries::CategoryTimelineParams {
+        categories: Some(vec![
+            (
+                vec!["Work".into()],
+                serde_json::json!({"type": "regex", "regex": "Code"}),
+            ),
+            (
+                vec!["Media".into()],
+                serde_json::json!({"type": "regex", "regex": "Mobile|com.example.mobile"}),
+            ),
+        ]),
+        filter_categories: Vec::new(),
+        always_active_pattern: None,
+    };
+    let statements = aw_app::canonical_queries::category_timeline_query(&visible, &all, &params)
+        .expect("timeline query");
+    let result = client
+        .query(&statements.join("\n"), vec![(start, end)])
+        .expect("query");
+    let events: Vec<Event> = serde_json::from_value(result[0].clone()).expect("events");
+    let durations = events
+        .iter()
+        .map(|event| {
+            (
+                event.timestamp,
+                event.duration.num_seconds(),
+                event
+                    .data
+                    .get("$category")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        durations,
+        vec![
+            (start, 10 * 60, serde_json::json!(["Work"])),
+            (
+                start + Duration::minutes(10),
+                5 * 60,
+                serde_json::json!(["Media"])
+            ),
+        ],
+        "events: {events:?}"
+    );
+}
+
+#[test]
 fn embedded_category_by_period_queries_hourly_canonical_categories() {
     let (_tempdir, base_url) = spawn_test_server("category-history");
     let client = client_for(&base_url).expect("client");

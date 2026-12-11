@@ -168,6 +168,29 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((key, result)) = s.pages.timeline.category_loader.take() {
+        let state = &mut s.pages.timeline;
+        match result {
+            Ok(events) => {
+                state.category_events = events;
+                state.category_events_error = None;
+            }
+            Err(error) => {
+                state.category_events.clear();
+                state.category_events_error = Some(error);
+            }
+        }
+        state.category_query_key = Some(key);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((key, events)) = s.pages.timeline.afk_loader.take() {
+        let state = &mut s.pages.timeline;
+        state.afk_events_by_bucket = events;
+        state.afk_query_key = Some(key);
+        tx.instant();
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -286,7 +309,11 @@ pub fn spec() -> AppSpec<AppState> {
             ".SF NS, .AppleSystemUIFont, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, sans-serif",
             "ui-monospace",
         ),
-        setup: Some(|s: &mut AppState, waker| s.core_loader.set_waker(waker)),
+        setup: Some(|s: &mut AppState, waker| {
+            s.core_loader.set_waker(waker.clone());
+            s.pages.timeline.category_loader.set_waker(waker.clone());
+            s.pages.timeline.afk_loader.set_waker(waker);
+        }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)
     }

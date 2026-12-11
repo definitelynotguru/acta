@@ -6,8 +6,8 @@ use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use rune::{
-    Color, Cursor, Cx, El, Key, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row, spacer,
-    text, text_input,
+    Color, Cursor, Cx, El, Key, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row,
+    spacer, text, text_input,
 };
 
 use crate::AppState;
@@ -102,6 +102,11 @@ pub struct State {
     /// and fall back to locally filtered raw events, matching upstream.
     pub afk_events_by_bucket: HashMap<String, Vec<Event>>,
     pub afk_query_key: Option<String>,
+    /// Background requests for the server canonical category/AFK rows. Keys in
+    /// answers are the same keys stored in the fields above, so stale answers
+    /// cannot be applied to a newer range/filter selection.
+    pub category_loader: Latest<(String, Result<Vec<Event>, String>)>,
+    pub afk_loader: Latest<(String, HashMap<String, Vec<Event>>)>,
     /// Visible vis-timeline window. The date inputs and queried interval remain the
     /// control-selected range; wheel/keyboard navigation only moves this viewport.
     pub view_range_start: Option<DateTime<Utc>>,
@@ -152,6 +157,8 @@ impl Default for State {
             category_query_key: None,
             afk_events_by_bucket: HashMap::new(),
             afk_query_key: None,
+            category_loader: Latest::default(),
+            afk_loader: Latest::default(),
             view_range_start: None,
             view_range_end: None,
             range_invalid: false,
@@ -873,7 +880,7 @@ fn load_afk_filtered_events(s: &mut AppState, start: DateTime<Utc>, end: DateTim
         .map(str::to_string);
     let mut bucket_ids = core.buckets.keys().cloned().collect::<Vec<_>>();
     bucket_ids.sort();
-    let mut filtered = HashMap::new();
+    let mut requests = Vec::new();
     for bucket_id in bucket_ids {
         let bucket = &core.buckets[&bucket_id];
         if bucket._type != "currentwindow" {
@@ -895,17 +902,29 @@ fn load_afk_filtered_events(s: &mut AppState, start: DateTime<Utc>, end: DateTim
             &afk_id,
             always_active_pattern.clone(),
         );
-        if let Ok(mut values) =
-            crate::api::query(&server_url, &statements.join("\n"), vec![(start, end)])
-            && let Some(value) = values.pop()
-            && let Ok(events) = serde_json::from_value::<Vec<Event>>(value)
-        {
-            filtered.insert(bucket.id.clone(), events);
-        }
+        requests.push((bucket.id.clone(), statements.join("\n")));
     }
-    let state = &mut s.pages.timeline;
-    state.afk_events_by_bucket = filtered;
-    state.afk_query_key = Some(key);
+
+    {
+        let state = &mut s.pages.timeline;
+        state.afk_events_by_bucket.clear();
+        state.afk_query_key = None;
+    }
+    s.pages.timeline.afk_loader.request(
+        (server_url, key, requests, start, end),
+        |(server_url, key, requests, start, end)| {
+            let mut filtered = HashMap::new();
+            for (bucket_id, query) in requests {
+                if let Ok(mut values) = crate::api::query(&server_url, &query, vec![(start, end)])
+                    && let Some(value) = values.pop()
+                    && let Ok(events) = serde_json::from_value::<Vec<Event>>(value)
+                {
+                    filtered.insert(bucket_id, events);
+                }
+            }
+            (key, filtered)
+        },
+    );
 }
 
 fn load_timeline_server_queries(s: &mut AppState) {
@@ -914,6 +933,7 @@ fn load_timeline_server_queries(s: &mut AppState) {
         if s.pages.timeline.filter_afk {
             load_afk_filtered_events(s, start, end);
         } else {
+            s.pages.timeline.afk_loader.cancel();
             s.pages.timeline.afk_events_by_bucket.clear();
             s.pages.timeline.afk_query_key = None;
         }
@@ -940,29 +960,33 @@ fn load_category_timeline(s: &mut AppState, start: DateTime<Utc>, end: DateTime<
         filter_categories: s.pages.timeline.filter_categories.clone(),
         always_active_pattern,
     };
-    let result = crate::canonical_queries::category_timeline_query(&visible, &all, &params).map(
-        |statements| crate::api::query(&server_url, &statements.join("\n"), vec![(start, end)]),
-    );
-    let state = &mut s.pages.timeline;
-    match result {
-        None => {
-            state.category_events.clear();
-            state.category_events_error = None;
-        }
-        Some(Ok(mut values)) => {
-            let raw = values
-                .pop()
-                .and_then(|value| serde_json::from_value::<Vec<Event>>(value).ok())
-                .unwrap_or_default();
-            state.category_events = merge_category_interval_events(&raw);
-            state.category_events_error = None;
-        }
-        Some(Err(err)) => {
-            state.category_events.clear();
-            state.category_events_error = Some(err);
-        }
+    let statements = crate::canonical_queries::category_timeline_query(&visible, &all, &params);
+
+    {
+        let state = &mut s.pages.timeline;
+        state.category_events.clear();
+        state.category_events_error = None;
+        state.category_query_key = None;
     }
-    state.category_query_key = Some(key);
+    let Some(statements) = statements else {
+        s.pages.timeline.category_loader.cancel();
+        s.pages.timeline.category_query_key = Some(key);
+        return;
+    };
+    s.pages.timeline.category_loader.request(
+        (server_url, key, statements.join("\n"), start, end),
+        |(server_url, key, query, start, end)| {
+            let result =
+                crate::api::query(&server_url, &query, vec![(start, end)]).map(|mut values| {
+                    let raw = values
+                        .pop()
+                        .and_then(|value| serde_json::from_value::<Vec<Event>>(value).ok())
+                        .unwrap_or_default();
+                    merge_category_interval_events(&raw)
+                });
+            (key, result)
+        },
+    );
 }
 
 fn collect_rows(
@@ -1021,6 +1045,11 @@ fn collect_rows(
             continue;
         }
         if s.filter_afk && bucket._type == "afkstatus" {
+            continue;
+        }
+        if s.filter_afk && bucket._type == "currentwindow" && s.afk_loader.is_pending() {
+            // Upstream does not publish partially filtered rows while its
+            // canonical AFK query is still in flight.
             continue;
         }
 
@@ -1280,8 +1309,13 @@ fn collect_rows(
         );
     }
     // Prefer the server-executed canonical category timeline whenever its key
-    // matches this render. The local reconstruction above remains a fallback
-    // for the first frame before the page-owned query has completed.
+    // matches this render. The local reconstruction above remains only a
+    // fallback before the first server query has been initiated; while one is
+    // pending upstream clears the old category row rather than pairing stale
+    // or approximated intervals with the new range.
+    if s.category_loader.is_pending() {
+        rows.retain(|row| row.bucket_type != "categorized");
+    }
     let server_key = category_query_key(core, s, start, end);
     if s.category_query_key.as_deref() == Some(server_key.as_str()) {
         rows.retain(|row| row.bucket_type != "categorized");
