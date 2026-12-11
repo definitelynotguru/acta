@@ -1,6 +1,6 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
     hairline, icon, row, spacer, text, text_input,
@@ -37,9 +37,36 @@ static TAGS: Icon = Icon::svg(
     "tags",
     r#"<svg viewBox="0 0 640 512"><path d="M497.9 225.9c18.7 18.7 18.7 49.1 0 67.9l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-211.9-211.9c-7.8-7.8-14.1-23-14.1-33.9v-204.1c0-26.5 21.5-48 48-48h204.1c11 0 26.2 6.3 33.9 14.1zM112 160c26.5 0 48-21.5 48-48s-21.5-48-48-48-48 21.5-48 48 21.5 48 48 48zM625.9 293.8l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-0.4-0.4 174.1-174.1c17-17 26.4-39.6 26.4-63.6s-9.4-46.6-26.4-63.6l-196.2-196.2h48.7c11 0 26.2 6.3 33.9 14.1l211.9 211.9c18.7 18.7 18.7 49.1 0 67.9z" fill="currentColor"/></svg>"#,
 );
+static TRASH: Icon = Icon::svg(
+    "trash",
+    r#"<svg viewBox="0 0 448 512"><path d="M432 32h-120l-9.4-18.7c-3.5-7.3-10.9-13.3-22.6-13.3h-112c-11.7 0-19.1 6-22.6 13.3l-9.4 18.7h-120c-8.8 0-16 7.2-16 16v32c0 8.8 7.2 16 16 16h416c8.8 0 16-7.2 16-16v-32c0-8.8-7.2-16-16-16zM53.2 467c1.6 25.4 22.9 45 48.4 45h244.8c21.5 0 46.8-19.6 48.4-45l27.2-371h-368l27.2 371z" fill="currentColor"/></svg>"#,
+);
+static TIMES: Icon = Icon::svg(
+    "times",
+    r#"<svg viewBox="0 0 352 512"><path d="M242.7 256l100.1-100.1c12.3-12.3 12.3-32.2 0-44.5l-22.3-22.3c-12.3-12.3-32.2-12.3-44.5 0l-100 100-100.1-100.1c-12.3-12.3-32.2-12.3-44.5 0l-22.3 22.3c-12.3 12.3-12.3 32.2 0 44.5l100.1 100.1-100.1 100.1c-12.3 12.3-12.3 32.2 0 44.5l22.3 22.3c12.3 12.3 32.2 12.3 44.5 0l100.1-100.1 100.1 100.1c12.3 12.3 32.2 12.3 44.5 0l22.3-22.3c12.3-12.3 12.3-32.2 0-44.5l-100.1-100.1z" fill="currentColor"/></svg>"#,
+);
+static SAVE: Icon = Icon::svg(
+    "save",
+    r#"<svg viewBox="0 0 448 512"><path d="M433.9 129.9l-83.9-83.9c-4-4-9.4-6-14.1-6h-304c-17.7 0-32 14.3-32 32v368c0 17.7 14.3 32 32 32h352c17.7 0 32-14.3 32-32v-304c0-4.7-2-10.1-6.1-14.1zM224 416c-35.3 0-64-28.7-64-64s28.7-64 64-64 64 28.7 64 64-28.7 64-64 64zm96-304v96c0 8.8-7.2 16-16 16h-192c-8.8 0-16-7.2-16-16v-96c0-8.8 7.2-16 16-16h192c8.8 0 16 7.2 16 16z" fill="currentColor"/></svg>"#,
+);
 
 /// Quick durations of the upstream input-timeinterval, in hours.
 const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
+/// EventList's 11pt fields use the browser's tighter normal line box rather
+/// than the app-wide 21px label token.
+const FIELD_TEXT: rune::tok::TextStyle = rune::tok::TextStyle::new(14.0, 400.0).lh(17.5);
+
+/// Bucket detail's `friendlytime` filter, including upstream's odd future
+/// fast path: a future timestamp is rendered as a negative second count rather
+/// than moment's "in ..." phrasing (visible in the oracle capture).
+fn upstream_friendly_time(ts: DateTime<Utc>) -> String {
+    let since_now = (ts - Utc::now()).num_milliseconds() as f64 / 1000.0;
+    if -since_now <= 60.0 {
+        format!("{}s ago", (-since_now).round() as i64)
+    } else {
+        util::friendly_time(ts)
+    }
+}
 
 fn duration_label(hours: f64) -> String {
     if hours < 1.0 {
@@ -55,6 +82,12 @@ fn duration_label(hours: f64) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorDateTimeField {
+    Start,
+    End,
+}
+
 #[derive(Clone)]
 pub struct EditDraft {
     pub event_id: i64,
@@ -62,6 +95,10 @@ pub struct EditDraft {
     pub end: TextEdit,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
+    /// Whether the authoritative event was loaded and the form may be shown.
+    /// Load failures keep the modal open with only its error/refresh affordance,
+    /// matching EventEditor.vue's `draftReady` gate.
+    pub ready: bool,
 }
 
 pub struct State {
@@ -87,6 +124,10 @@ pub struct State {
     pub edit_busy: bool,
     pub edit_busy_backup: Option<EditDraft>,
     pub edit: Option<EditDraft>,
+    /// Owned datetime-picker popup state for the event editor. The picker is
+    /// inline inside the modal rather than a shared component/overlay.
+    edit_datetime_open: Option<EditorDateTimeField>,
+    edit_calendar_month: Option<NaiveDate>,
     // input-timeinterval state: `last_duration` mode with quick durations is
     // the upstream default; `range` mode edits explicit start/end dates.
     pub duration_hours: f64,
@@ -124,6 +165,8 @@ impl Default for State {
             edit_busy: false,
             edit_busy_backup: None,
             edit: None,
+            edit_datetime_open: None,
+            edit_calendar_month: None,
             duration_hours: 1.0,
             last_duration_mode: true,
             range_start_date: TextEdit::new(""),
@@ -143,6 +186,7 @@ impl Default for EditDraft {
             end: TextEdit::default(),
             data_fields: Vec::new(),
             error: None,
+            ready: false,
         }
     }
 }
@@ -156,6 +200,8 @@ impl State {
         self.loaded_for = Some(bucket_id.to_string());
         self.limit = PAGE_SIZE;
         self.edit = None;
+        self.edit_datetime_open = None;
+        self.edit_calendar_month = None;
         self.edit_loading = false;
         self.edit_busy = false;
         self.edit_busy_backup = None;
@@ -187,12 +233,20 @@ fn current_selection(state: &State) -> (DateTime<Utc>, DateTime<Utc>) {
     }
 }
 
+fn begin_range_request(state: &mut State) {
+    // EventList.vue watches its `events` prop and resets pagination whenever a
+    // fresh array arrives. Starting a new range is the closest synchronous seam:
+    // the old page depth must not leak into the next range.
+    state.limit = PAGE_SIZE;
+    state.range_events.clear();
+    state.range_events_key = None;
+    state.range_events_failed = false;
+}
+
 fn load_range_events(s: &mut AppState, bucket_id: &str) {
+    begin_range_request(&mut s.pages.bucket_detail);
     let selection = current_selection(&s.pages.bucket_detail);
     let key = range_key(bucket_id, selection);
-    s.pages.bucket_detail.range_events.clear();
-    s.pages.bucket_detail.range_events_key = None;
-    s.pages.bucket_detail.range_events_failed = false;
     s.pages.bucket_detail.range_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), selection),
         move |(server_url, bucket_id, selection)| {
@@ -232,7 +286,7 @@ fn field_chip(glyph: &'static Icon, label: String, t: AwTheme) -> El {
         .fill(rgb(221, 221, 221))
         .border(1.0, rgb(204, 204, 204))
         .child(icon(glyph, 11.0).color(t.text))
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(FIELD_TEXT).color(t.text))
 }
 
 fn small_button(
@@ -253,7 +307,7 @@ fn small_button(
             Cursor::Default
         })
         .px(8.0)
-        .py(2.0)
+        .py(4.0)
         .radius(4.0)
         .fill(t.surface)
         .border(
@@ -296,7 +350,7 @@ fn secondary_button(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .px(8.0)
-        .py(3.0)
+        .py(4.0)
         .radius(4.0)
         .fill(rgb(108, 117, 125))
         .hover_fill(rgb(90, 98, 104))
@@ -321,7 +375,7 @@ fn seg_button(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .px(8.0)
-        .py(2.0)
+        .py(4.0)
         .fill(if selected {
             rgb(73, 80, 87)
         } else {
@@ -352,7 +406,7 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
     crate::theme::rgb(r, g, b)
 }
 
-fn meta_row(label: &'static str, value: String, mono: bool, t: AwTheme) -> El {
+fn meta_row(label: &'static str, value: String, _mono: bool, t: AwTheme) -> El {
     row()
         .w_full()
         .items_baseline()
@@ -360,20 +414,16 @@ fn meta_row(label: &'static str, value: String, mono: bool, t: AwTheme) -> El {
             text(label)
                 .font(rune::tok::TextStyle {
                     weight: 700.0,
-                    ..type_::LABEL
+                    ..type_::BODY
                 })
                 .color(t.text)
-                .w(110.0),
+                .w(124.0),
         )
-        .child(
-            text(value)
-                .font(if mono { type_::CODE } else { type_::LABEL })
-                .color(t.text),
-        )
+        .child(text(value).font(type_::BODY).color(t.text))
 }
 
 fn axis_step(span_seconds: f64) -> f64 {
-    // Nice vis-timeline-like steps targeting one tick every ~90px at 1000px wide.
+    // Nice vis-timeline-like steps targeting one tick every ~90px at the desktop width.
     for step in [
         300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0,
     ] {
@@ -393,10 +443,18 @@ fn timeline(
     settings: &serde_json::Value,
     t: AwTheme,
 ) -> El {
-    const W: f32 = 1000.0;
-    const BAR_TOP: f32 = 2.0;
-    const BAR_H: f32 = 22.0;
-    const LANE_STEP: f32 = 26.0;
+    // The desktop shell is 1140px wide with 8px outer inset and 16px card
+    // padding on both sides, leaving exactly 1092px for upstream's full-width
+    // vis-timeline at the oracle viewport.
+    const W: f32 = 1092.0;
+    // Measured from the upstream oracle: 6px top offset, 36px items, a
+    // 52px center panel, then the minor and major axis rows in a 112px frame.
+    const BAR_TOP: f32 = 6.0;
+    const BAR_H: f32 = 36.0;
+    const PLOT_H: f32 = 52.0;
+    const LABELS_Y: f32 = 62.0;
+    const DATES_Y: f32 = 91.0;
+    const HEIGHT: f32 = 112.0;
 
     // vis-timeline fits the axis to the items with a small margin; fall back
     // to the selected range when there is nothing to draw.
@@ -421,8 +479,8 @@ fn timeline(
         (((ts - fit_start).num_milliseconds() as f64 / 1000.0) / span) as f32 * W
     };
 
-    // vis-timeline stacks overlapping events into lanes; assign first so the
-    // gridlines and height know the lane count.
+    // Bucket.vue passes vis-timeline's default `stack: false`: overlapping
+    // items share the single row rather than being assigned separate lanes.
     let mut sorted: Vec<&Event> = events.iter().collect();
     sorted.sort_by_key(|e| e.timestamp);
     struct Bar {
@@ -431,32 +489,26 @@ fn timeline(
         y: f32,
         label: String,
     }
-    let mut lane_ends: Vec<DateTime<Utc>> = Vec::new();
-    let mut max_lane = 0usize;
-    let mut placed: Vec<(&Event, usize)> = Vec::new();
+    let mut placed: Vec<&Event> = Vec::new();
     for event in sorted {
         let ev_end = event.timestamp + event.duration;
         if ev_end <= fit_start || event.timestamp >= fit_end {
             continue;
         }
-        let lane = lane_ends
-            .iter()
-            .position(|end| *end <= event.timestamp)
-            .unwrap_or_else(|| {
-                lane_ends.push(event.timestamp);
-                lane_ends.len() - 1
-            });
-        lane_ends[lane] = ev_end;
-        max_lane = max_lane.max(lane);
-        placed.push((event, lane));
+        placed.push(event);
     }
-    let lanes = if placed.is_empty() { 1 } else { max_lane + 1 };
-    let plot_h = BAR_TOP + lanes as f32 * LANE_STEP;
-    let labels_y = plot_h + 4.0;
-    let dates_y = labels_y + 17.0;
-    let height = dates_y + 16.0;
+    let plot_h = PLOT_H;
+    let labels_y = LABELS_Y;
+    let dates_y = DATES_Y;
+    let height = HEIGHT;
 
-    let mut shape = Shape::new();
+    let mut shape = Shape::new().line(
+        [0.0, plot_h],
+        [W, plot_h],
+        1.0,
+        LineCap::Butt,
+        rgb(191, 191, 191),
+    );
     let step = axis_step(span);
     let first_tick = fit_start.timestamp().div_euclid(step as i64) * step as i64;
     let mut tick = first_tick;
@@ -464,14 +516,20 @@ fn timeline(
         if tick >= fit_start.timestamp() {
             let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(fit_start);
             let x = x_for(ts);
-            shape = shape.line([x, 0.0], [x, plot_h], 0.55, LineCap::Butt, t.border_light);
+            shape = shape.line(
+                [x, 0.0],
+                [x, height - 1.0],
+                0.55,
+                LineCap::Butt,
+                t.border_light,
+            );
         }
         tick += step as i64;
     }
 
     // Event bars, colored by category like the upstream vis-timeline.
     let mut bars: Vec<Bar> = Vec::new();
-    for (event, lane) in placed {
+    for event in placed {
         let (_, color) =
             crate::pages::timeline::viz::categorize_event(bucket_type, event, settings);
         let border = Color {
@@ -485,7 +543,7 @@ fn timeline(
         if ev_end <= ev_start {
             continue;
         }
-        let bar_y = BAR_TOP + lane as f32 * LANE_STEP;
+        let bar_y = BAR_TOP;
         let x0 = x_for(ev_start).max(0.0);
         let x1 = x_for(ev_end).min(W);
         let w = (x1 - x0).max(2.0);
@@ -531,7 +589,12 @@ fn timeline(
         shape = shape.line([x, 0.0], [x, height], 1.0, LineCap::Butt, rgb(234, 84, 70));
     }
 
-    let mut overlay = el().key("bucket-timeline").w_full().h(height);
+    let mut overlay = el()
+        .key("bucket-timeline")
+        .w_full()
+        .h(height)
+        .fill(t.surface)
+        .border(1.0, rgb(191, 191, 191));
     overlay = overlay.child(
         canvas(shape.view_box(W, height))
             .size(W, height)
@@ -544,7 +607,7 @@ fn timeline(
                 text(bar.label)
                     .font(type_::SMALL)
                     .color(t.text)
-                    .absolute(bar.x0 + 4.0, bar.y + 4.0)
+                    .absolute(bar.x0 + 4.0, bar.y + 8.0)
                     .w(bar.w - 7.0)
                     .truncate(),
             );
@@ -598,18 +661,22 @@ fn timeline(
     overlay
 }
 
-fn event_row(event: &Event, index: usize, editable: bool, t: AwTheme) -> El {
-    let mut chips = row().w_full().flex_wrap().gap(4.0).px(2.0).py(2.0);
+fn event_row(event: &Event, index: usize, editable: bool, is_last: bool, t: AwTheme) -> El {
+    // Upstream keeps desktop rows on one nowrap line; horizontal overflow is
+    // preferable to a title pushing later fields onto a second visual row.
+    let mut chips = row().w_full().gap(5.0).px(7.0).py(7.0);
     chips = chips.child(field_chip(
         &CALENDAR,
-        util::friendly_time(event.timestamp),
+        upstream_friendly_time(event.timestamp),
         t,
     ));
     chips = chips.child(field_chip(&CLOCK, util::event_friendly_duration(event), t));
     for (key, value) in &event.data {
         let rendered = match value {
             serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
+            // Vue's interpolation serializes plain objects/arrays as indented
+            // JSON rather than Rust's compact Debug/serde form.
+            other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
         };
         chips = chips.child(field_chip(&TAGS, format!("{key}: {rendered}"), t));
     }
@@ -623,18 +690,18 @@ fn event_row(event: &Event, index: usize, editable: bool, t: AwTheme) -> El {
                 .focus_on_press()
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .px(4.0)
+                .px(7.0)
                 .py(2.0)
                 .radius(4.0)
-                .fill(t.surface)
-                .hover_fill(t.surface_muted)
-                .border(1.0, rgb(52, 58, 64))
+                .fill(rgb(221, 221, 221))
+                .hover_fill(rgb(212, 212, 212))
+                .border(1.0, rgb(204, 204, 204))
                 .child(
                     row()
                         .center_y()
                         .gap(4.0)
                         .child(icon(&EDIT, 11.0).color(rgb(52, 58, 64)))
-                        .child(text("Edit").font(type_::LABEL).color(rgb(52, 58, 64))),
+                        .child(text("Edit").font(FIELD_TEXT).color(rgb(52, 58, 64))),
                 )
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     let Some(event_id) = event.id else {
@@ -653,12 +720,17 @@ fn event_row(event: &Event, index: usize, editable: bool, t: AwTheme) -> El {
     }
     el().key(format!("event-row-{index}"))
         .w_full()
-        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(221, 221, 221))
+        .border_sides(
+            [0.0, 0.0, if is_last { 0.0 } else { 1.0 }, 0.0],
+            rgb(221, 221, 221),
+        )
         .child(chips)
 }
 
 fn load_event_draft(s: &mut AppState, bucket_id: &str, event_id: i64) {
     s.pages.bucket_detail.edit = None;
+    s.pages.bucket_detail.edit_datetime_open = None;
+    s.pages.bucket_detail.edit_calendar_month = None;
     s.pages.bucket_detail.edit_loading = true;
     s.pages.bucket_detail.edit_load_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), event_id),
@@ -682,6 +754,8 @@ fn start_edit_mutation(
     is_save: bool,
 ) {
     s.pages.bucket_detail.edit_busy = true;
+    s.pages.bucket_detail.edit_datetime_open = None;
+    s.pages.bucket_detail.edit_calendar_month = None;
     s.pages.bucket_detail.edit_busy_backup = Some(draft);
     s.pages.bucket_detail.edit_mutation_loader.request(
         (
@@ -703,8 +777,10 @@ fn start_edit_mutation(
 }
 
 pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
-    let start = event.timestamp.to_rfc3339();
-    let end = (event.timestamp + event.duration).to_rfc3339();
+    // EventEditor's datetime computed values use moment().format(): second
+    // precision in the browser's local offset, not the server's UTC `Z` form.
+    let start = format_editor_datetime(event.timestamp.with_timezone(&Local));
+    let end = format_editor_datetime((event.timestamp + event.duration).with_timezone(&Local));
     let data_fields = event
         .data
         .iter()
@@ -722,7 +798,12 @@ pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
         end: TextEdit::new(end),
         data_fields,
         error: None,
+        ready: true,
     }
+}
+
+fn format_editor_datetime(dt: DateTime<Local>) -> String {
+    dt.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
 fn parse_dt(text: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
@@ -731,24 +812,120 @@ fn parse_dt(text: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
         .map_err(|err| format!("Invalid datetime \"{text}\": {err}"))
 }
 
+fn draft_datetime_text_mut<'a>(
+    draft: &'a mut EditDraft,
+    field: EditorDateTimeField,
+) -> &'a mut TextEdit {
+    match field {
+        EditorDateTimeField::Start => &mut draft.start,
+        EditorDateTimeField::End => &mut draft.end,
+    }
+}
+
+fn draft_datetime_text<'a>(draft: &'a EditDraft, field: EditorDateTimeField) -> &'a TextEdit {
+    match field {
+        EditorDateTimeField::Start => &draft.start,
+        EditorDateTimeField::End => &draft.end,
+    }
+}
+
+fn draft_local_datetime(draft: &EditDraft, field: EditorDateTimeField) -> DateTime<Local> {
+    parse_dt(&draft_datetime_text(draft, field).text)
+        .map(|dt| dt.with_timezone(&Local))
+        .unwrap_or_else(|_| Local::now())
+}
+
+/// Resolve a local wall-clock date/time the way the browser datetime picker
+/// does. Ambiguous fall-back times use the first occurrence; spring-forward
+/// gaps move forward minute-by-minute to the first valid instant.
+fn resolve_local_wall(date: NaiveDate, time: NaiveTime) -> Option<DateTime<Local>> {
+    let mut naive = date.and_time(time);
+    for _ in 0..=180 {
+        match Local.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => return Some(dt),
+            chrono::LocalResult::Ambiguous(first, _) => return Some(first),
+            chrono::LocalResult::None => naive += Duration::minutes(1),
+        }
+    }
+    None
+}
+
+fn write_editor_datetime(edit: &mut TextEdit, dt: DateTime<Local>) {
+    edit.replace_text(format_editor_datetime(dt));
+}
+
+fn set_editor_date(state: &mut State, field: EditorDateTimeField, date: NaiveDate) {
+    if state.edit_busy {
+        return;
+    }
+    let Some(draft) = state.edit.as_mut() else {
+        return;
+    };
+    let time = draft_local_datetime(draft, field).time();
+    if let Some(instant) = resolve_local_wall(date, time) {
+        write_editor_datetime(draft_datetime_text_mut(draft, field), instant);
+    }
+}
+
+fn shift_editor_datetime(state: &mut State, field: EditorDateTimeField, minutes: i64) {
+    if state.edit_busy {
+        return;
+    }
+    let Some(draft) = state.edit.as_mut() else {
+        return;
+    };
+    let current = draft_local_datetime(draft, field);
+    let shifted_naive = current.naive_local() + Duration::minutes(minutes);
+    if let Some(instant) = resolve_local_wall(shifted_naive.date(), shifted_naive.time()) {
+        write_editor_datetime(draft_datetime_text_mut(draft, field), instant);
+    }
+}
+
+fn shift_month(month: NaiveDate, delta: i32) -> NaiveDate {
+    let month0 = month.month0() as i32 + delta;
+    let year = month.year() + month0.div_euclid(12);
+    let month1 = month0.rem_euclid(12) as u32 + 1;
+    NaiveDate::from_ymd_opt(year, month1, 1).unwrap_or(month)
+}
+
+fn toggle_editor_datetime_picker(state: &mut State, field: EditorDateTimeField) {
+    if state.edit_busy {
+        return;
+    }
+    if state.edit_datetime_open == Some(field) {
+        state.edit_datetime_open = None;
+        return;
+    }
+    let month = state
+        .edit
+        .as_ref()
+        .map(|draft| draft_local_datetime(draft, field).date_naive())
+        .unwrap_or_else(|| Local::now().date_naive());
+    state.edit_calendar_month = month.with_day(1).or(Some(month));
+    state.edit_datetime_open = Some(field);
+}
+
 fn data_value_editor(
     field_index: usize,
     key: &str,
     value_edit: &TextEdit,
     original: &serde_json::Value,
+    busy: bool,
     t: AwTheme,
 ) -> El {
     if matches!(original, serde_json::Value::Bool(_)) {
         let checked = value_edit.text.trim() == "true";
-        return el()
+        let mut checkbox = el()
             .key(format!("edit-data-{key}"))
             .role("checkbox")
             .label(format!("{key} value"))
-            .focusable(true)
-            .focus_on_press()
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .w(340.0)
+            .focusable(!busy)
+            .cursor(if busy {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .w(331.0)
             .h(31.0)
             .center_y()
             .px(4.0)
@@ -763,311 +940,669 @@ fn data_value_editor(
                     } else {
                         text("").font(type_::LABEL)
                     }),
-            )
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                if let Some(draft) = s.pages.bucket_detail.edit.as_mut()
-                    && let Some((_, value, _)) = draft.data_fields.get_mut(field_index)
-                {
-                    let next = value.text.trim() != "true";
-                    value.replace_text(if next { "true" } else { "false" });
-                }
-            });
+            );
+        if !busy {
+            checkbox = checkbox.focus_on_press().press_on_return().on_press(
+                move |s: &mut AppState, _tx: &mut Tx| {
+                    if let Some(draft) = s.pages.bucket_detail.edit.as_mut()
+                        && let Some((_, value, _)) = draft.data_fields.get_mut(field_index)
+                    {
+                        let next = value.text.trim() != "true";
+                        value.replace_text(if next { "true" } else { "false" });
+                    }
+                },
+            );
+        }
+        return checkbox;
     }
-    el().w(340.0)
-        .border(1.0, t.border)
+
+    // EventEditor.vue has inputs only for booleans, strings and numbers. Rows
+    // for objects/arrays/null still show their key, but the value cell is a
+    // disabled blank input and the original JSON is preserved unchanged.
+    if !matches!(
+        original,
+        serde_json::Value::String(_) | serde_json::Value::Number(_)
+    ) {
+        return el()
+            .w(331.0)
+            .h(31.0)
+            .radius(3.0)
+            .fill(rgb(233, 236, 239))
+            .border(1.0, rgb(206, 212, 218));
+    }
+
+    let numeric = matches!(original, serde_json::Value::Number(_));
+    let mut input = text_input(value_edit, type_::BODY)
+        .key(format!("edit-data-{key}"))
+        .label(format!("{key} value"))
+        .single_line()
+        .read_only(busy)
+        .on_edit(move |s: &mut AppState| {
+            &mut s
+                .pages
+                .bucket_detail
+                .edit
+                .as_mut()
+                .expect("edit draft")
+                .data_fields[field_index]
+                .1
+        });
+    if numeric {
+        input = input.input_mode(rune::InputMode::Decimal);
+    }
+    el().w(331.0)
+        .h(31.0)
+        .center_y()
+        .border(1.0, rgb(206, 212, 218))
         .radius(3.0)
         .px(4.0)
+        .child(input)
+}
+
+fn datetime_picker_button(
+    key: String,
+    label: String,
+    enabled: bool,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut button = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .px(5.0)
+        .py(1.0)
+        .radius(3.0)
+        .fill(if enabled { t.surface } else { t.surface_muted })
+        .border(1.0, rgb(206, 212, 218))
         .child(
-            text_input(value_edit, type_::BODY)
-                .key(format!("edit-data-{key}"))
-                .label(format!("{key} value"))
-                .single_line()
-                .on_edit(move |s: &mut AppState| {
-                    &mut s
-                        .pages
-                        .bucket_detail
-                        .edit
-                        .as_mut()
-                        .expect("edit draft")
-                        .data_fields[field_index]
-                        .1
-                }),
+            text(label)
+                .font(type_::SMALL)
+                .color(if enabled { t.text } else { t.text_muted }),
+        );
+    if enabled {
+        button = button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(rgb(226, 230, 234))
+            .on_press(on_press);
+    }
+    button
+}
+
+fn datetime_input_row(
+    label: &'static str,
+    field: EditorDateTimeField,
+    edit: &TextEdit,
+    busy: bool,
+    t: AwTheme,
+) -> El {
+    let field_name = if field == EditorDateTimeField::Start {
+        "start"
+    } else {
+        "end"
+    };
+    let mut calendar_button = el()
+        .key(format!("edit-{field_name}-calendar"))
+        .role("button")
+        .label(format!("Choose {label} date"))
+        .focusable(!busy)
+        .cursor(if busy {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .w(31.0)
+        .h(31.0)
+        .center()
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, rgb(206, 212, 218))
+        .child(icon(&CALENDAR, 13.0).color(if busy { t.text_muted } else { rgb(52, 58, 64) }));
+    if !busy {
+        calendar_button = calendar_button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(t.surface_muted)
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                toggle_editor_datetime_picker(&mut s.pages.bucket_detail, field);
+            });
+    }
+
+    row()
+        .w_full()
+        .center_y()
+        .py(2.0)
+        .child(
+            text(label)
+                .font(rune::tok::TextStyle {
+                    weight: 700.0,
+                    ..type_::BODY
+                })
+                .color(t.text)
+                .w(130.0),
+        )
+        .child(
+            row()
+                .center_y()
+                .gap(4.0)
+                .child(input_shell(
+                    text_input(edit, type_::BODY)
+                        .key(format!("edit-{field_name}"))
+                        .label(label)
+                        .single_line()
+                        .read_only(busy)
+                        .on_edit(move |s: &mut AppState| {
+                            draft_datetime_text_mut(
+                                s.pages.bucket_detail.edit.as_mut().expect("edit draft"),
+                                field,
+                            )
+                        }),
+                    296.0,
+                    t,
+                ))
+                .child(calendar_button),
         )
 }
 
-fn editor_modal(bucket_id: &str, draft: &EditDraft, busy: bool, t: AwTheme) -> El {
-    let mut rows = col().px(16.0).py(12.0).gap(6.0);
-    rows = rows.child(meta_row("Bucket", bucket_id.to_string(), true, t));
-    rows = rows.child(meta_row("ID", draft.event_id.to_string(), false, t));
-    if busy {
-        rows = rows.child(
-            row()
-                .center_y()
-                .gap(8.0)
-                .child(text("◌").font(type_::BODY).color(t.text_muted))
-                .child(text("Saving event…").font(type_::LABEL).color(t.text_muted)),
-        );
-    }
-    if let Some(err) = &draft.error {
-        rows = rows.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.0)
-                .child(
-                    text(err.clone())
-                        .font(type_::BODY)
-                        .color(t.danger)
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0),
-                )
-                .child(small_button(
-                    "event-editor-reload".into(),
-                    "Refresh".into(),
-                    true,
-                    t,
-                    |s, _tx| {
-                        let Some(event_id) = s
-                            .pages
-                            .bucket_detail
-                            .edit
-                            .as_ref()
-                            .map(|draft| draft.event_id)
-                        else {
-                            return;
-                        };
-                        if let Route::Bucket { id } = s.route.clone() {
-                            load_event_draft(s, &id, event_id);
-                        }
-                    },
-                )),
-        );
-    }
-    rows = rows.child(
-        row()
-            .w_full()
-            .center_y()
-            .py(2.0)
-            .child(
-                text("Start")
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text)
-                    .w(130.0),
-            )
-            .child(
-                el().w(340.0)
-                    .border(1.0, t.border)
-                    .radius(3.0)
-                    .px(4.0)
-                    .child(
-                        text_input(&draft.start, type_::BODY)
-                            .key("edit-start")
-                            .on_edit(|s: &mut AppState| {
-                                &mut s
-                                    .pages
-                                    .bucket_detail
-                                    .edit
-                                    .as_mut()
-                                    .expect("edit draft")
-                                    .start
-                            }),
-                    ),
-            ),
-    );
-    rows = rows.child(
-        row()
-            .w_full()
-            .center_y()
-            .py(2.0)
-            .child(
-                text("End")
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text)
-                    .w(130.0),
-            )
-            .child(
-                el().w(340.0)
-                    .border(1.0, t.border)
-                    .radius(3.0)
-                    .px(4.0)
-                    .child(text_input(&draft.end, type_::BODY).key("edit-end").on_edit(
-                        |s: &mut AppState| {
-                            &mut s.pages.bucket_detail.edit.as_mut().expect("edit draft").end
-                        },
-                    )),
-            ),
-    );
-    let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
-        (Ok(start), Ok(end)) => {
-            let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
-            util::friendly_duration(seconds)
-        }
-        _ => "?".to_string(),
+fn editor_datetime_picker(
+    field: EditorDateTimeField,
+    draft: &EditDraft,
+    month: NaiveDate,
+    busy: bool,
+    t: AwTheme,
+) -> El {
+    let field_name = if field == EditorDateTimeField::Start {
+        "start"
+    } else {
+        "end"
     };
-    rows = rows.child(meta_row("Duration", duration_text, false, t));
-    rows = rows.child(hairline(t.border_light).w_full().my(4.0));
-    rows = rows.child(
+    let current = draft_local_datetime(draft, field);
+    let selected_date = current.date_naive();
+    let month = month.with_day(1).unwrap_or(month);
+
+    let mut panel = col()
+        .key(format!("edit-{field_name}-picker"))
+        .w(331.0)
+        .ml(130.0)
+        .mt(2.0)
+        .mb(6.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, rgb(206, 212, 218));
+
+    panel = panel.child(
         row()
             .w_full()
+            .center_y()
+            .px(6.0)
+            .py(5.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+            .child(datetime_picker_button(
+                format!("edit-{field_name}-prev-month"),
+                "‹".into(),
+                !busy,
+                t,
+                move |s, _tx| {
+                    let state = &mut s.pages.bucket_detail;
+                    if let Some(month) = state.edit_calendar_month {
+                        state.edit_calendar_month = Some(shift_month(month, -1));
+                    }
+                },
+            ))
+            .child(spacer())
             .child(
-                text("Key")
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text)
-                    .w(130.0),
-            )
-            .child(
-                text("Value")
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                text(month.format("%B %Y").to_string())
+                    .font(rune::tok::TextStyle::new(14.0, 700.0))
                     .color(t.text),
-            ),
+            )
+            .child(spacer())
+            .child(datetime_picker_button(
+                format!("edit-{field_name}-next-month"),
+                "›".into(),
+                !busy,
+                t,
+                move |s, _tx| {
+                    let state = &mut s.pages.bucket_detail;
+                    if let Some(month) = state.edit_calendar_month {
+                        state.edit_calendar_month = Some(shift_month(month, 1));
+                    }
+                },
+            )),
     );
-    for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
-        rows = rows.child(
-            row()
-                .w_full()
-                .center_y()
-                .py(2.0)
-                .child(
-                    text(key.clone())
-                        .font(type_::BODY.mono())
-                        .color(t.text_muted)
-                        .w(130.0),
-                )
-                .child(data_value_editor(field_index, key, value_edit, original, t))
-                .child(
-                    text(format!(" ({})", type_name(original)))
-                        .font(type_::LABEL)
-                        .color(t.text_muted),
-                ),
+
+    let mut weekdays = row().w_full().px(6.0).pt(4.0);
+    for weekday in ["S", "M", "T", "W", "T", "F", "S"] {
+        weekdays = weekdays.child(
+            el().w(45.0)
+                .center()
+                .child(text(weekday).font(type_::SMALL).color(t.text_muted)),
         );
+    }
+    panel = panel.child(weekdays);
+
+    let first_cell = month - Duration::days(month.weekday().num_days_from_sunday() as i64);
+    for week in 0..6 {
+        let mut week_row = row().w_full().px(6.0).py(1.0);
+        for weekday in 0..7 {
+            let date = first_cell + Duration::days((week * 7 + weekday) as i64);
+            let in_month = date.month() == month.month() && date.year() == month.year();
+            let selected = date == selected_date;
+            let mut day = el()
+                .key(format!("edit-{field_name}-day-{}", date.format("%Y-%m-%d")))
+                .role("button")
+                .label(format!("Choose {}", date.format("%Y-%m-%d")))
+                .focusable(!busy)
+                .cursor(if busy {
+                    Cursor::Default
+                } else {
+                    Cursor::Pointer
+                })
+                .w(45.0)
+                .h(28.0)
+                .center()
+                .radius(3.0)
+                .fill(if selected { t.primary } else { t.surface })
+                .child(
+                    text(date.day().to_string())
+                        .font(type_::SMALL)
+                        .color(if selected {
+                            Color::WHITE
+                        } else if in_month {
+                            t.text
+                        } else {
+                            t.text_muted
+                        }),
+                );
+            if !busy {
+                day = day
+                    .focus_on_press()
+                    .press_on_return()
+                    .hover_fill(if selected {
+                        t.primary
+                    } else {
+                        rgb(226, 230, 234)
+                    })
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        set_editor_date(&mut s.pages.bucket_detail, field, date);
+                    });
+            }
+            week_row = week_row.child(day);
+        }
+        panel = panel.child(week_row);
     }
 
-    let buttons = row()
+    let mut time_row = row()
         .w_full()
-        .justify_between()
-        .px(16.0)
-        .py(12.0)
-        .child(editor_button(
-            "event-delete",
-            "✕ Delete".into(),
-            Some(t.danger),
+        .center_y()
+        .gap(4.0)
+        .px(8.0)
+        .py(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], rgb(222, 226, 230))
+        .child(icon(&CLOCK, 12.0).color(t.text_muted))
+        .child(
+            text(current.format("%H:%M:%S").to_string())
+                .font(type_::LABEL.mono())
+                .color(t.text)
+                .w(74.0),
+        );
+    for (label, minutes) in [("-1h", -60), ("-15m", -15), ("+15m", 15), ("+1h", 60)] {
+        time_row = time_row.child(datetime_picker_button(
+            format!("edit-{field_name}-time-{label}"),
+            label.to_string(),
+            !busy,
             t,
-            |s, _tx| {
-                if s.pages.bucket_detail.edit_busy {
-                    return;
-                }
-                let Some(draft) = s.pages.bucket_detail.edit.clone() else {
-                    return;
-                };
-                if let Route::Bucket { id } = s.route.clone() {
-                    start_edit_mutation(
-                        s,
-                        &id,
-                        draft.clone(),
-                        EditMutation::Delete(draft.event_id),
-                        false,
-                    );
-                }
+            move |s, _tx| {
+                shift_editor_datetime(&mut s.pages.bucket_detail, field, minutes);
             },
-        ))
+        ));
+    }
+    panel = panel.child(time_row);
+    panel
+}
+
+fn editor_modal(
+    bucket_id: &str,
+    draft: &EditDraft,
+    busy: bool,
+    picker_open: Option<EditorDateTimeField>,
+    picker_month: Option<NaiveDate>,
+    t: AwTheme,
+) -> El {
+    let mut rows = col().px(16.0).py(12.0).gap(6.0);
+
+    if let Some(err) = &draft.error {
+        let mut alert = row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .px(12.0)
+            .py(8.0)
+            .radius(4.0)
+            .fill(rgb(248, 215, 218))
+            .border(1.0, rgb(245, 198, 203))
+            .child(
+                text(err.clone())
+                    .font(type_::BODY)
+                    .color(rgb(114, 28, 36))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            );
+        if !draft.ready {
+            alert = alert.child(small_button(
+                "event-editor-reload".into(),
+                "Refresh".into(),
+                !busy,
+                t,
+                |s, _tx| {
+                    let Some(event_id) = s
+                        .pages
+                        .bucket_detail
+                        .edit
+                        .as_ref()
+                        .map(|draft| draft.event_id)
+                    else {
+                        return;
+                    };
+                    if let Route::Bucket { id } = s.route.clone() {
+                        load_event_draft(s, &id, event_id);
+                    }
+                },
+            ));
+        }
+        rows = rows.child(alert);
+    }
+
+    if !draft.ready {
+        if draft.error.is_none() {
+            rows = rows.child(text("Loading event...").font(type_::BODY).color(t.text));
+        }
+    } else {
+        rows = rows.child(meta_row("Bucket", bucket_id.to_string(), true, t));
+        rows = rows.child(meta_row("ID", draft.event_id.to_string(), false, t));
+
+        rows = rows.child(datetime_input_row(
+            "Start",
+            EditorDateTimeField::Start,
+            &draft.start,
+            busy,
+            t,
+        ));
+        if picker_open == Some(EditorDateTimeField::Start) {
+            rows = rows.child(editor_datetime_picker(
+                EditorDateTimeField::Start,
+                draft,
+                picker_month.unwrap_or_else(|| {
+                    draft_local_datetime(draft, EditorDateTimeField::Start).date_naive()
+                }),
+                busy,
+                t,
+            ));
+        }
+        rows = rows.child(datetime_input_row(
+            "End",
+            EditorDateTimeField::End,
+            &draft.end,
+            busy,
+            t,
+        ));
+        if picker_open == Some(EditorDateTimeField::End) {
+            rows = rows.child(editor_datetime_picker(
+                EditorDateTimeField::End,
+                draft,
+                picker_month.unwrap_or_else(|| {
+                    draft_local_datetime(draft, EditorDateTimeField::End).date_naive()
+                }),
+                busy,
+                t,
+            ));
+        }
+
+        let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
+            (Ok(start), Ok(end)) => {
+                let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
+                util::friendly_duration(seconds)
+            }
+            _ => "?".to_string(),
+        };
+        rows = rows.child(meta_row("Duration", duration_text, false, t));
+        rows = rows.child(hairline(t.border_light).w_full().my(4.0));
+        rows = rows.child(
+            row()
+                .w_full()
+                .child(
+                    text("Key")
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::BODY
+                        })
+                        .color(t.text)
+                        .w(130.0),
+                )
+                .child(
+                    text("Value")
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::BODY
+                        })
+                        .color(t.text),
+                ),
+        );
+        for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .py(2.0)
+                    .child(
+                        el().w(130.0)
+                            .h(31.0)
+                            .center_y()
+                            .px(4.0)
+                            .radius(3.0)
+                            .fill(rgb(233, 236, 239))
+                            .border(1.0, rgb(206, 212, 218))
+                            .child(
+                                text(key.clone())
+                                    .font(type_::SMALL.mono())
+                                    .color(t.text_muted)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(el().w(4.0))
+                    .child(data_value_editor(
+                        field_index,
+                        key,
+                        value_edit,
+                        original,
+                        busy,
+                        t,
+                    )),
+            );
+        }
+    }
+
+    let close = {
+        let mut close = el()
+            .key("event-editor-close")
+            .role("button")
+            .label("Close")
+            .focusable(!busy)
+            .cursor(if busy {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            })
+            .px(3.0)
+            .py(1.0)
+            .child(icon(&TIMES, 13.0).color(if busy { t.text_muted } else { t.text }));
+        if !busy {
+            close = close.focus_on_press().press_on_return().on_press(
+                |s: &mut AppState, _tx: &mut Tx| {
+                    let state = &mut s.pages.bucket_detail;
+                    state.edit = None;
+                    state.edit_datetime_open = None;
+                    state.edit_calendar_month = None;
+                },
+            );
+        }
+        close
+    };
+
+    let mut dialog = col()
+        .key("editor-dialog")
+        .role("dialog")
+        .label("Edit event")
+        .w(500.0)
+        .radius(6.0)
+        .fill(t.surface)
+        .border(1.0, rgb(204, 204, 204))
         .child(
             row()
-                .gap(8.0)
-                .child(editor_button(
-                    "event-cancel",
-                    "✕ Cancel".into(),
-                    None,
-                    t,
-                    |s, _tx| {
-                        if !s.pages.bucket_detail.edit_busy {
-                            s.pages.bucket_detail.edit = None;
-                        }
-                    },
-                ))
-                .child(editor_button(
-                    "event-save",
-                    "▣ Save".into(),
-                    Some(t.primary),
-                    t,
-                    |s, _tx| {
-                        if s.pages.bucket_detail.edit_busy {
-                            return;
-                        }
-                        let Some(draft) = s.pages.bucket_detail.edit.clone() else {
-                            return;
-                        };
-                        match build_event(&draft) {
-                            Ok(event) => {
-                                if let Route::Bucket { id } = s.route.clone() {
-                                    start_edit_mutation(
-                                        s,
-                                        &id,
-                                        draft,
-                                        EditMutation::Save(event),
-                                        true,
-                                    );
+                .w_full()
+                .center_y()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+                .child(text("Edit event").font(type_::H5).color(t.text))
+                .child(spacer())
+                .child(close),
+        )
+        .child(rows);
+
+    if draft.ready {
+        let buttons = row()
+            .w_full()
+            .justify_between()
+            .px(16.0)
+            .py(12.0)
+            .child(editor_button(
+                "event-delete",
+                "Delete".into(),
+                &TRASH,
+                t.danger,
+                rgb(200, 35, 51),
+                !busy,
+                t,
+                |s, _tx| {
+                    if s.pages.bucket_detail.edit_busy {
+                        return;
+                    }
+                    let Some(draft) = s.pages.bucket_detail.edit.clone() else {
+                        return;
+                    };
+                    if !draft.ready {
+                        return;
+                    }
+                    if let Route::Bucket { id } = s.route.clone() {
+                        start_edit_mutation(
+                            s,
+                            &id,
+                            draft.clone(),
+                            EditMutation::Delete(draft.event_id),
+                            false,
+                        );
+                    }
+                },
+            ))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(editor_button(
+                        "event-cancel",
+                        "Cancel".into(),
+                        &TIMES,
+                        rgb(108, 117, 125),
+                        rgb(90, 98, 104),
+                        !busy,
+                        t,
+                        |s, _tx| {
+                            if !s.pages.bucket_detail.edit_busy {
+                                let state = &mut s.pages.bucket_detail;
+                                state.edit = None;
+                                state.edit_datetime_open = None;
+                                state.edit_calendar_month = None;
+                            }
+                        },
+                    ))
+                    .child(editor_button(
+                        "event-save",
+                        "Save".into(),
+                        &SAVE,
+                        t.primary,
+                        rgb(0, 105, 217),
+                        !busy,
+                        t,
+                        |s, _tx| {
+                            if s.pages.bucket_detail.edit_busy {
+                                return;
+                            }
+                            let Some(draft) = s.pages.bucket_detail.edit.clone() else {
+                                return;
+                            };
+                            if !draft.ready {
+                                return;
+                            }
+                            match build_event(&draft) {
+                                Ok(event) => {
+                                    if let Route::Bucket { id } = s.route.clone() {
+                                        start_edit_mutation(
+                                            s,
+                                            &id,
+                                            draft,
+                                            EditMutation::Save(event),
+                                            true,
+                                        );
+                                    }
+                                }
+                                Err(message) => {
+                                    if let Some(failed) = s.pages.bucket_detail.edit.as_mut() {
+                                        failed.error = Some(message);
+                                    }
                                 }
                             }
-                            Err(message) => {
-                                if let Some(failed) = s.pages.bucket_detail.edit.as_mut() {
-                                    failed.error = Some(message);
-                                }
-                            }
-                        }
-                    },
-                )),
-        );
+                        },
+                    )),
+            );
+        dialog = dialog
+            .child(hairline(rgb(222, 226, 230)).w_full())
+            .child(buttons);
+    }
 
     el().key("editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .modal(true, |s: &mut AppState| {
             if !s.pages.bucket_detail.edit_busy {
-                s.pages.bucket_detail.edit = None;
+                let state = &mut s.pages.bucket_detail;
+                state.edit = None;
+                state.edit_datetime_open = None;
+                state.edit_calendar_month = None;
             }
         })
         .fill(Color {
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: 0.45,
+            a: 0.5,
         })
         .center()
-        .child(
-            col()
-                .key("editor-dialog")
-                .role("dialog")
-                .label("Edit event")
-                .w(560.0)
-                .radius(6.0)
-                .fill(t.surface)
-                .border(1.0, t.border_light)
-                .child(
-                    row()
-                        .w_full()
-                        .px(16.0)
-                        .py(12.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                        .child(text("Edit event").font(type_::H5).color(t.text)),
-                )
-                .child(rows)
-                .child(hairline(t.border_light).w_full())
-                .child(buttons),
-        )
-}
-
-fn type_name(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Bool(_) => "boolean",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        _ => "json",
-    }
+        .child(dialog)
 }
 
 fn build_event(draft: &EditDraft) -> Result<Event, String> {
-    let start = parse_dt(&draft.start.text)?;
-    let end = parse_dt(&draft.end.text)?;
+    let start =
+        parse_dt(&draft.start.text).map_err(|_| "Start must be a valid datetime.".to_string())?;
+    let end = parse_dt(&draft.end.text).map_err(|_| "End must be a valid datetime.".to_string())?;
+    if end <= start {
+        return Err("End must be after start.".to_string());
+    }
     let duration = end - start;
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
@@ -1088,7 +1623,10 @@ fn build_event(draft: &EditDraft) -> Result<Event, String> {
                 }
             }
             serde_json::Value::String(_) => serde_json::Value::String(text),
-            _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+            // Non-scalar values have no upstream editor control; keep the
+            // authoritative server's value byte-for-byte instead of coercing
+            // editable JSON text into a string.
+            other => other.clone(),
         };
         data.insert(key.clone(), value);
     }
@@ -1103,29 +1641,43 @@ fn build_event(draft: &EditDraft) -> Result<Event, String> {
 fn editor_button(
     key: &'static str,
     label: String,
-    fill: Option<Color>,
-    t: AwTheme,
+    glyph: &'static Icon,
+    fill: Color,
+    hover: Color,
+    enabled: bool,
+    _t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    el().key(key)
+    let mut button = el()
+        .key(key)
         .role("button")
         .label(label.clone())
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
+        .focusable(enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
         .px(12.0)
         .py(6.0)
         .radius(4.0)
-        .fill(fill.unwrap_or(t.surface))
-        .hover_fill(t.surface_muted)
-        .border(1.0, t.border)
-        .child(text(label).font(type_::BODY).color(if fill.is_some() {
-            Color::WHITE
-        } else {
-            t.text
-        }))
-        .on_press(on_press)
+        .fill(fill)
+        .opacity(if enabled { 1.0 } else { 0.65 })
+        .child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(icon(glyph, 13.0).color(Color::WHITE))
+                .child(text(label).font(type_::BODY).color(Color::WHITE)),
+        );
+    if enabled {
+        button = button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(hover)
+            .on_press(on_press);
+    }
+    button
 }
 
 fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Utc>> {
@@ -1190,6 +1742,15 @@ fn emit_last_duration(state: &mut State) {
     state.last_update = Some(end);
 }
 
+fn refresh_interval_selection(state: &mut State) -> bool {
+    if state.last_duration_mode {
+        emit_last_duration(state);
+        true
+    } else {
+        apply_range(state)
+    }
+}
+
 fn apply_range(state: &mut State) -> bool {
     let (status, range) = parse_range_dates(state);
     if let Some((start, end)) = range {
@@ -1203,31 +1764,31 @@ fn apply_range(state: &mut State) -> bool {
     }
 }
 
-fn shift_range_inputs(state: &mut State, days: i64) {
+fn shift_range_inputs(state: &mut State, days: i64) -> bool {
     let Ok(start_date) = NaiveDate::parse_from_str(state.range_start_date.text.trim(), "%Y-%m-%d")
     else {
-        return;
+        return false;
     };
     let end_date = if state.range_end_date.text.trim().is_empty() {
         start_date
     } else {
         match NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d") {
             Ok(date) => date,
-            Err(_) => return,
+            Err(_) => return false,
         }
     };
     let shifted_start = start_date + Duration::days(days);
     let shifted_end = end_date + Duration::days(days);
     state.range_start_date = TextEdit::new(shifted_start.format("%Y-%m-%d").to_string());
     state.range_end_date = TextEdit::new(shifted_end.format("%Y-%m-%d").to_string());
-    apply_range(state);
+    apply_range(state)
 }
 
-fn set_range_today(state: &mut State) {
+fn set_range_today(state: &mut State) -> bool {
     let today = Local::now().date_naive();
     state.range_start_date = TextEdit::new(today.format("%Y-%m-%d").to_string());
     state.range_end_date = TextEdit::new(today.format("%Y-%m-%d").to_string());
-    apply_range(state);
+    apply_range(state)
 }
 
 fn input_shell(child: El, width: f32, t: AwTheme) -> El {
@@ -1248,14 +1809,31 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
     let state = &s.pages.bucket_detail;
     let Some(core) = s.core_ready() else {
-        return page_card("page-bucket_detail", t)
-            .child(page_title(id.clone(), t))
-            .child(
-                text("Loading bucket…")
+        let mut page = page_card("page-bucket_detail", t).child(page_title(id.clone(), t));
+        page = match &s.core {
+            Load::Error(error) => page.child(
+                row()
+                    .w_full()
+                    .mt(10.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(4.0)
+                    .fill(rgb(248, 215, 218))
+                    .border(1.0, rgb(245, 198, 203))
+                    .child(
+                        text(format!("Failed to load buckets: {error}"))
+                            .font(type_::BODY)
+                            .color(rgb(114, 28, 36)),
+                    ),
+            ),
+            _ => page.child(
+                text("Loading bucket...")
                     .font(type_::BODY)
                     .color(t.text_muted)
                     .mt(14.0),
-            );
+            ),
+        };
+        return page;
     };
 
     let bucket = core.buckets.get(&id);
@@ -1269,13 +1847,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .py(8.0)
                 .radius(4.0)
                 .fill(rgb(255, 243, 205))
+                .border(1.0, rgb(255, 238, 186))
                 .child(
                     row()
                         .gap(4.0)
                         .child(
                             text(format!("No bucket named \"{id}\" was found."))
                                 .font(type_::BODY)
-                                .color(rgb(102, 77, 3)),
+                                .color(rgb(133, 100, 4)),
                         )
                         .child(
                             text("See all buckets")
@@ -1302,11 +1881,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(page_title(id.clone(), t).mb(10.0));
 
     // Metadata table. Upstream's iso8601 filter renders second precision in
-    // the local offset; first/last event echoes the server's UTC Z form.
+    // the timestamp's original offset; first/last event echoes the server's UTC Z form.
     let created = bucket
         .created
         .map(|c| {
-            c.with_timezone(&Local)
+            // The Rust API model has already normalized the server's timestamp
+            // to UTC. Preserve that offset (`+00:00`), as moment.parseZone does,
+            // rather than silently rewriting it to the viewer's local zone.
+            c.with_timezone(&Utc)
                 .format("%Y-%m-%dT%H:%M:%S%:z")
                 .to_string()
         })
@@ -1323,7 +1905,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let data_str = if bucket.data.is_empty() {
         "{}".to_string()
     } else {
-        serde_json::to_string(&bucket.data).unwrap_or_else(|_| "{}".into())
+        serde_json::to_string_pretty(&bucket.data).unwrap_or_else(|_| "{}".into())
     };
     let mut meta = col().w_full().gap(1.0);
     meta = meta.child(meta_row("Type:", bucket._type.clone(), false, t));
@@ -1370,37 +1952,47 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .center_y()
         .mt(12.0)
-        .child(text("Mode").font(type_::LABEL).color(t.text).w(64.0))
+        .child(text("Mode").font(type_::LABEL).color(t.text).w(76.0))
         .child(
             row()
-                .child(seg_button(
-                    "mode-last".into(),
-                    "Last duration".into(),
-                    state.last_duration_mode,
-                    t,
-                    |s, _tx| {
-                        {
-                            let state = &mut s.pages.bucket_detail;
-                            state.last_duration_mode = true;
-                            emit_last_duration(state);
-                        }
-                        if let Route::Bucket { id } = s.route.clone() {
-                            load_range_events(s, &id);
-                        }
-                    },
-                ))
-                .child(el().ml(-1.0).child(seg_button(
-                    "mode-range".into(),
-                    "Date range".into(),
-                    !state.last_duration_mode,
-                    t,
-                    |s, _tx| {
-                        // Upstream starts range mode with empty date inputs; it does not
-                        // invent a 24h range. The prior emitted range remains active
-                        // until Apply or a shift control produces a valid one.
-                        s.pages.bucket_detail.last_duration_mode = false;
-                    },
-                ))),
+                .child(
+                    seg_button(
+                        "mode-last".into(),
+                        "Last duration".into(),
+                        state.last_duration_mode,
+                        t,
+                        |s, _tx| {
+                            {
+                                let state = &mut s.pages.bucket_detail;
+                                state.last_duration_mode = true;
+                                emit_last_duration(state);
+                            }
+                            if let Route::Bucket { id } = s.route.clone() {
+                                load_range_events(s, &id);
+                            }
+                        },
+                    )
+                    .w(181.0)
+                    .center(),
+                )
+                .child(
+                    el().ml(-1.0).child(
+                        seg_button(
+                            "mode-range".into(),
+                            "Date range".into(),
+                            !state.last_duration_mode,
+                            t,
+                            |s, _tx| {
+                                // Upstream starts range mode with empty date inputs; it does not
+                                // invent a 24h range. The prior emitted range remains active
+                                // until Apply or a shift control produces a valid one.
+                                s.pages.bucket_detail.last_duration_mode = false;
+                            },
+                        )
+                        .w(181.0)
+                        .center(),
+                    ),
+                ),
         )
         .child(spacer())
         .child(
@@ -1415,7 +2007,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .press_on_return()
                             .cursor(Cursor::Pointer)
                             .px(8.0)
-                            .py(2.0)
+                            .py(4.0)
                             .radius(4.0)
                             .fill(t.surface)
                             .hover_fill(t.surface_muted)
@@ -1430,12 +2022,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     ),
                             )
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                s.force_refresh = true;
-                                if s.pages.bucket_detail.last_duration_mode {
-                                    emit_last_duration(&mut s.pages.bucket_detail);
-                                } else {
-                                    s.pages.bucket_detail.last_update = Some(Utc::now());
+                                // InputTimeInterval.refresh() re-emits the control's current
+                                // value. In range mode that applies valid edited dates even
+                                // when Apply was not pressed; invalid/incomplete input emits
+                                // nothing and therefore does not reload or touch lastUpdate.
+                                if !refresh_interval_selection(&mut s.pages.bucket_detail) {
+                                    return;
                                 }
+                                s.force_refresh = true;
                                 if let Route::Bucket { id } = s.route.clone() {
                                     prefetch(s, &id);
                                 }
@@ -1448,7 +2042,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             state
                                 .last_update
                                 .map(|updated| {
-                                    format!("Last update: {}", util::friendly_time(updated))
+                                    format!("Last update: {}", upstream_friendly_time(updated))
                                 })
                                 .unwrap_or_default(),
                         )
@@ -1478,7 +2072,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .radius(4.0)
                     .fill(rgb(255, 243, 205))
                     .border(1.0, rgb(255, 238, 186))
-                    .child(text(warning).font(type_::BODY).color(rgb(102, 77, 3))),
+                    .child(text(warning).font(type_::BODY).color(rgb(133, 100, 4))),
             );
         }
     }
@@ -1488,7 +2082,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .center_y()
         .mt(8.0)
-        .child(text("Range").font(type_::LABEL).color(t.text).w(64.0));
+        .child(text("Range").font(type_::LABEL).color(t.text).w(76.0));
     if state.last_duration_mode {
         let mut first = true;
         for hours in DURATIONS {
@@ -1561,7 +2155,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .center_y()
             .mt(8.0)
-            .child(text("Shift").font(type_::LABEL).color(t.text).w(64.0));
+            .child(text("Shift").font(type_::LABEL).color(t.text).w(76.0));
         for (label, days) in [("-1w", -7), ("-1d", -1)] {
             shift_row = shift_row.child(small_button(
                 format!("shift-{label}"),
@@ -1569,8 +2163,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 true,
                 t,
                 move |s, _tx| {
-                    shift_range_inputs(&mut s.pages.bucket_detail, days);
-                    if let Route::Bucket { id } = s.route.clone() {
+                    if shift_range_inputs(&mut s.pages.bucket_detail, days)
+                        && let Route::Bucket { id } = s.route.clone()
+                    {
                         load_range_events(s, &id);
                     }
                 },
@@ -1582,8 +2177,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             true,
             t,
             |s, _tx| {
-                set_range_today(&mut s.pages.bucket_detail);
-                if let Route::Bucket { id } = s.route.clone() {
+                if set_range_today(&mut s.pages.bucket_detail)
+                    && let Route::Bucket { id } = s.route.clone()
+                {
                     load_range_events(s, &id);
                 }
             },
@@ -1595,8 +2191,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 true,
                 t,
                 move |s, _tx| {
-                    shift_range_inputs(&mut s.pages.bucket_detail, days);
-                    if let Route::Bucket { id } = s.route.clone() {
+                    if shift_range_inputs(&mut s.pages.bucket_detail, days)
+                        && let Route::Bucket { id } = s.route.clone()
+                    {
                         load_range_events(s, &id);
                     }
                 },
@@ -1615,9 +2212,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         state.range_events_key.as_ref() == Some(&exact_key) && !state.range_events_failed;
     let source_events = if exact_events_available {
         state.range_events.clone()
+    } else if state.range_loader.is_pending()
+        || state.range_events_failed
+        || state.loaded_for.as_deref() == Some(id.as_str())
+    {
+        // Bucket.vue clears `events` as soon as the date range changes. Rows
+        // from the prior interval (or the unrelated core day snapshot) must
+        // never remain visible while the exact range request is pending or
+        // after it fails.
+        Vec::new()
     } else {
-        // Fixture scenes cannot reach a server; retain the previous core-day
-        // approximation there instead of blanking the oracle scenes.
+        // Fixture scenes that never started the server-backed prefetch retain
+        // the previous core-day approximation rather than blanking.
         day_events.clone()
     };
     let in_range: Vec<Event> = source_events
@@ -1628,17 +2234,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         })
         .cloned()
         .collect();
-    let has_data =
-        bucket.metadata.end.is_some() || !source_events.is_empty() || !day_events.is_empty();
-    let showing_fallback = in_range.is_empty() && has_data;
+    // Upstream gates the recent-events fallback solely on the bucket metadata's
+    // last-event timestamp (`this.bucket.metadata && this.bucket.metadata.end`).
+    let has_data = bucket.metadata.end.is_some();
+    let showing_fallback = exact_events_available && in_range.is_empty() && has_data;
     let events: Vec<Event> = if showing_fallback {
         if !state.recent_events.is_empty() {
             state.recent_events.clone()
-        } else {
+        } else if !state.detail_loader.is_pending() {
             // Without a navigation prefetch (fixture scenes, deep links) the
             // day-range events are the best local approximation of the bucket's
             // most recent events.
             day_events.iter().take(100).cloned().collect()
+        } else {
+            // The exact range is empty, but the recent-events answer is still
+            // in flight. Upstream publishes only the complete fallback refresh;
+            // do not flash unrelated day rows in the meantime.
+            Vec::new()
         }
     } else {
         in_range
@@ -1652,11 +2264,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .px(12.0)
                     .py(8.0)
                     .radius(4.0)
-                    .fill(t.info)
+                    .fill(rgb(209, 236, 241))
+                    .border(1.0, rgb(190, 229, 235))
                     .child(
                         text(format!(
                             "There are no events in the selected range. The last event was recorded {}. Showing the {} most recent events instead.",
-                            util::friendly_time(first.timestamp),
+                            upstream_friendly_time(first.timestamp),
                             events.len()
                         ))
                         .font(type_::BODY)
@@ -1684,7 +2297,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .mt(14.0)
         .radius(6.0)
-        .border(1.0, t.border_light)
+        .border(1.0, rgb(223, 223, 223))
         .fill(t.surface)
         .child(
             row()
@@ -1715,14 +2328,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 )),
         );
 
-    let base_list = col().key("event-list").w_full().px(4.0);
+    let base_list = col().key("event-list").w_full();
     let mut list = if expanded {
         base_list
     } else {
         base_list.h(LIST_H).scroll(ScrollSpec::default())
     };
     for (index, event) in events.iter().take(shown).enumerate() {
-        list = list.child(event_row(event, index, true, t));
+        list = list.child(event_row(event, index, true, index + 1 == shown, t));
     }
     card = card.child(list);
 
@@ -1731,7 +2344,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         card = card.child(
             row()
                 .w_full()
-                .justify_end()
+                .justify_center()
                 .px(12.0)
                 .py(8.0)
                 .child(small_button(
@@ -1748,48 +2361,73 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page = page.child(card);
 
     if let Some(draft) = &state.edit {
-        page = page.child(editor_modal(&id, draft, state.edit_busy, t));
+        page = page.child(editor_modal(
+            &id,
+            draft,
+            state.edit_busy,
+            state.edit_datetime_open,
+            state.edit_calendar_month,
+            t,
+        ));
     } else if state.edit_loading {
-        page = page.child(
-            el().key("editor-loading-scrim")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.45,
-                })
-                .center()
-                .child(
-                    col()
-                        .key("editor-loading-dialog")
-                        .role("dialog")
-                        .label("Loading event")
-                        .w(320.0)
-                        .padding(16.0)
-                        .radius(6.0)
-                        .fill(t.surface)
-                        .border(1.0, t.border_light)
-                        .gap(10.0)
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(8.0)
-                                .child(text("◌").font(type_::BODY).color(t.text_muted))
-                                .child(text("Loading event…").font(type_::BODY).color(t.text)),
-                        )
-                        .child(row().w_full().justify_end().child(small_button(
-                            "editor-loading-cancel".into(),
-                            "Cancel".into(),
-                            true,
-                            t,
-                            |s, _tx| {
-                                s.pages.bucket_detail.edit_load_loader.cancel();
-                                s.pages.bucket_detail.edit_loading = false;
-                            },
-                        ))),
-                ),
-        );
+        let close_loading = |s: &mut AppState| {
+            s.pages.bucket_detail.edit_load_loader.cancel();
+            s.pages.bucket_detail.edit_loading = false;
+        };
+        page =
+            page.child(
+                el().key("editor-loading-scrim")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .modal(true, move |s: &mut AppState| close_loading(s))
+                    .fill(Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.5,
+                    })
+                    .center()
+                    .child(
+                        col()
+                            .key("editor-loading-dialog")
+                            .role("dialog")
+                            .label("Edit event")
+                            .w(500.0)
+                            .radius(6.0)
+                            .fill(t.surface)
+                            .border(1.0, rgb(204, 204, 204))
+                            .child(
+                                row()
+                                    .w_full()
+                                    .center_y()
+                                    .px(16.0)
+                                    .py(12.0)
+                                    .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+                                    .child(text("Edit event").font(type_::H5).color(t.text))
+                                    .child(spacer())
+                                    .child(
+                                        el().key("editor-loading-close")
+                                            .role("button")
+                                            .label("Close")
+                                            .focusable(true)
+                                            .focus_on_press()
+                                            .press_on_return()
+                                            .cursor(Cursor::Pointer)
+                                            .px(3.0)
+                                            .py(1.0)
+                                            .child(icon(&TIMES, 13.0).color(t.text))
+                                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                                s.pages.bucket_detail.edit_load_loader.cancel();
+                                                s.pages.bucket_detail.edit_loading = false;
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                row().w_full().px(16.0).py(16.0).child(
+                                    text("Loading event...").font(type_::BODY).color(t.text),
+                                ),
+                            ),
+                    ),
+            );
     }
 
     page.on_mount(|s: &mut AppState, _tx: &mut Tx| {
@@ -1801,12 +2439,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             prefetch(s, &bucket_id);
         }
     })
-}
-
-// Keep Load referenced: view uses core_ready but error/loading states share it.
-#[allow(dead_code)]
-fn _unused(load: &Load<()>) -> bool {
-    matches!(load, Load::Loading)
 }
 
 #[cfg(test)]
@@ -1848,6 +2480,7 @@ mod tests {
                 ),
             ],
             error: None,
+            ready: true,
         };
         let event = build_event(&draft).expect("event");
         assert_eq!(event.id, Some(7));
@@ -1855,5 +2488,144 @@ mod tests {
         assert_eq!(event.data.get("running"), Some(&serde_json::json!(true)));
         assert_eq!(event.data.get("count"), Some(&serde_json::json!(3)));
         assert_eq!(event.data.get("label"), Some(&serde_json::json!("work")));
+    }
+
+    #[test]
+    fn editor_preserves_nested_values_without_a_control() {
+        let nested = serde_json::json!({"inner": [1, 2]});
+        let draft = EditDraft {
+            event_id: 8,
+            start: TextEdit::new("2024-01-01T00:00:00+00:00"),
+            end: TextEdit::new("2024-01-01T00:00:02+00:00"),
+            data_fields: vec![("nested".into(), TextEdit::new("not json"), nested.clone())],
+            error: None,
+            ready: true,
+        };
+        let event = build_event(&draft).expect("event");
+        assert_eq!(event.data.get("nested"), Some(&nested));
+    }
+
+    #[test]
+    fn editor_validation_rejects_bad_and_nonpositive_ranges() {
+        let mut draft = EditDraft {
+            event_id: 9,
+            start: TextEdit::new("not a datetime"),
+            end: TextEdit::new("2024-01-01T00:00:02+00:00"),
+            data_fields: Vec::new(),
+            error: None,
+            ready: true,
+        };
+        assert_eq!(
+            build_event(&draft).unwrap_err(),
+            "Start must be a valid datetime."
+        );
+
+        draft.start.replace_text("2024-01-01T00:00:02+00:00");
+        assert_eq!(build_event(&draft).unwrap_err(), "End must be after start.");
+    }
+
+    #[test]
+    fn draft_editor_uses_local_offset_text_for_the_same_instant() {
+        let timestamp = DateTime::parse_from_rfc3339("2024-06-15T13:45:30+00:00")
+            .expect("timestamp")
+            .with_timezone(&Utc);
+        let event = Event {
+            id: Some(11),
+            timestamp,
+            duration: Duration::seconds(90),
+            data: serde_json::Map::new(),
+        };
+        let draft = draft_from_event(&event);
+        assert!(draft.ready);
+        assert!(!draft.start.text.ends_with('Z'));
+        assert_eq!(
+            parse_dt(&draft.start.text).expect("start parses"),
+            timestamp
+        );
+        assert_eq!(
+            parse_dt(&draft.end.text).expect("end parses"),
+            timestamp + Duration::seconds(90)
+        );
+    }
+
+    #[test]
+    fn range_request_state_resets_stale_rows_and_pagination() {
+        let mut state = State::default();
+        state.limit = 300;
+        state.range_events_key = Some(("bucket".into(), 1, 2));
+        state.range_events_failed = true;
+        begin_range_request(&mut state);
+        assert_eq!(state.limit, PAGE_SIZE);
+        assert_eq!(state.range_events_key, None);
+        assert!(!state.range_events_failed);
+    }
+
+    #[test]
+    fn calendar_date_choice_preserves_the_wall_time() {
+        let mut state = State::default();
+        state.edit = Some(EditDraft {
+            event_id: 12,
+            start: TextEdit::new("2024-06-15T13:45:30+00:00"),
+            end: TextEdit::new("2024-06-15T14:45:30+00:00"),
+            data_fields: Vec::new(),
+            error: None,
+            ready: true,
+        });
+        let original_time = parse_dt("2024-06-15T13:45:30+00:00")
+            .expect("original")
+            .with_timezone(&Local)
+            .time();
+        set_editor_date(
+            &mut state,
+            EditorDateTimeField::Start,
+            NaiveDate::from_ymd_opt(2024, 6, 20).expect("date"),
+        );
+        let draft = state.edit.as_ref().expect("draft");
+        let changed = parse_dt(&draft.start.text)
+            .expect("changed")
+            .with_timezone(&Local);
+        assert_eq!(
+            changed.date_naive(),
+            NaiveDate::from_ymd_opt(2024, 6, 20).unwrap()
+        );
+        assert_eq!(changed.time(), original_time);
+    }
+
+    #[test]
+    fn month_picker_navigation_crosses_year_boundaries() {
+        let jan = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let dec = NaiveDate::from_ymd_opt(2023, 12, 1).unwrap();
+        let feb = NaiveDate::from_ymd_opt(2024, 2, 1).unwrap();
+        assert_eq!(shift_month(jan, -1), dec);
+        assert_eq!(shift_month(jan, 1), feb);
+    }
+
+    #[test]
+    fn friendly_time_matches_upstream_future_fast_path() {
+        let rendered = upstream_friendly_time(Utc::now() + Duration::seconds(120));
+        assert_eq!(rendered, "-120s ago");
+    }
+
+    #[test]
+    fn refresh_applies_valid_range_input_but_not_invalid_input() {
+        let mut state = State::default();
+        state.last_duration_mode = false;
+        state.range_start_date.replace_text("2024-01-10");
+        state.range_end_date.replace_text("2024-01-10");
+        let prior_start = state.range_start;
+        assert!(refresh_interval_selection(&mut state));
+        assert_ne!(state.range_start, prior_start);
+        assert_eq!(
+            state.range_end.expect("end") - state.range_start.expect("start"),
+            Duration::hours(24)
+        );
+
+        let applied_start = state.range_start;
+        let applied_update = state.last_update;
+        state.range_start_date.replace_text("2024-01-12");
+        state.range_end_date.replace_text("2024-01-11");
+        assert!(!refresh_interval_selection(&mut state));
+        assert_eq!(state.range_start, applied_start);
+        assert_eq!(state.last_update, applied_update);
     }
 }
