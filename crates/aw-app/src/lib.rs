@@ -252,6 +252,31 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((_bucket_id, count, recent)) = s.pages.bucket_detail.detail_loader.take() {
+        let state = &mut s.pages.bucket_detail;
+        state.eventcount = count;
+        state.recent_events = recent;
+        tx.instant();
+        changed = true;
+    }
+    if let Some((bucket_id, start_ms, end_ms, result)) = s.pages.bucket_detail.range_loader.take()
+    {
+        let state = &mut s.pages.bucket_detail;
+        match result {
+            Ok(events) => {
+                state.range_events = events;
+                state.range_events_failed = false;
+            }
+            Err(err) => {
+                log::warn!("bucket range events for {bucket_id}: {err}");
+                state.range_events.clear();
+                state.range_events_failed = true;
+            }
+        }
+        state.range_events_key = Some((bucket_id, start_ms, end_ms));
+        tx.instant();
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -379,7 +404,9 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.graph.loader.set_waker(waker.clone());
             s.pages.query.query_loader.set_waker(waker.clone());
             s.pages.search.search_loader.set_waker(waker.clone());
-            s.pages.timespiral.loader.set_waker(waker);
+            s.pages.timespiral.loader.set_waker(waker.clone());
+            s.pages.bucket_detail.detail_loader.set_waker(waker.clone());
+            s.pages.bucket_detail.range_loader.set_waker(waker);
         }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)

@@ -1,10 +1,8 @@
-use std::cell::RefCell;
-
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use rune::{
-    Color, Cursor, Cx, El, Icon, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
+    Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
     hairline, icon, row, spacer, text, text_input,
 };
 
@@ -75,12 +73,13 @@ pub struct State {
     /// Most recent events fallback (upstream #136): used when the selected
     /// range has no events but the bucket has data.
     pub recent_events: Vec<Event>,
-    /// Server-fetched events for the exact selected interval. Kept behind
-    /// interior mutability because Rune page `view` receives immutable state;
-    /// a missing cache entry is filled once and then keyed by bucket/range.
-    pub range_events: RefCell<Vec<Event>>,
-    pub range_events_key: RefCell<Option<(String, i64, i64)>>,
-    pub range_events_failed: RefCell<bool>,
+    /// Server-fetched events for the exact selected interval, keyed by
+    /// bucket/range so stale answers cannot be applied to a newer selection.
+    pub range_events: Vec<Event>,
+    pub range_events_key: Option<(String, i64, i64)>,
+    pub range_events_failed: bool,
+    pub detail_loader: Latest<(String, Option<i64>, Vec<Event>)>,
+    pub range_loader: Latest<(String, i64, i64, Result<Vec<Event>, String>)>,
     pub edit: Option<EditDraft>,
     // input-timeinterval state: `last_duration` mode with quick durations is
     // the upstream default; `range` mode edits explicit start/end dates.
@@ -108,9 +107,11 @@ impl Default for State {
             eventcount: None,
             loaded_for: None,
             recent_events: Vec::new(),
-            range_events: RefCell::new(Vec::new()),
-            range_events_key: RefCell::new(None),
-            range_events_failed: RefCell::new(false),
+            range_events: Vec::new(),
+            range_events_key: None,
+            range_events_failed: false,
+            detail_loader: Latest::default(),
+            range_loader: Latest::default(),
             edit: None,
             duration_hours: 1.0,
             last_duration_mode: true,
@@ -136,17 +137,17 @@ impl Default for EditDraft {
 }
 
 impl State {
-    /// Blocking refresh of server-side data for the opened bucket. Called from
-    /// the navigation handler (and after mutations), never in `view`.
-    pub fn load_for(&mut self, server_url: &str, bucket_id: &str) {
-        self.eventcount = util::count_events(server_url, bucket_id).ok();
-        self.recent_events = util::recent_events(server_url, bucket_id).unwrap_or_default();
+    /// Reset server-side snapshots for a newly opened bucket. Network transfer
+    /// itself is owned by the `Latest` loaders started in `prefetch`.
+    pub fn load_for(&mut self, _server_url: &str, bucket_id: &str) {
+        self.eventcount = None;
+        self.recent_events.clear();
         self.loaded_for = Some(bucket_id.to_string());
         self.limit = PAGE_SIZE;
         self.edit = None;
-        self.range_events.borrow_mut().clear();
-        *self.range_events_key.borrow_mut() = None;
-        *self.range_events_failed.borrow_mut() = false;
+        self.range_events.clear();
+        self.range_events_key = None;
+        self.range_events_failed = false;
     }
 }
 
@@ -158,38 +159,51 @@ fn range_key(bucket_id: &str, selection: (DateTime<Utc>, DateTime<Utc>)) -> (Str
     )
 }
 
-/// Fill the exact-range event cache. Errors intentionally leave the cache
-/// untouched so fixture scenes and the core-day fallback remain usable; the
-/// failed key is still recorded to avoid a blocking retry in every frame.
-fn ensure_range_events(
-    state: &State,
-    server_url: &str,
-    bucket_id: &str,
-    selection: (DateTime<Utc>, DateTime<Utc>),
-) {
-    let key = range_key(bucket_id, selection);
-    if state.range_events_key.borrow().as_ref() == Some(&key) {
-        return;
+fn current_selection(state: &State) -> (DateTime<Utc>, DateTime<Utc>) {
+    if let (Some(start), Some(end)) = (state.range_start, state.range_end) {
+        (start, end)
+    } else {
+        let now = Utc::now();
+        (
+            now - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
+            now,
+        )
     }
-    match util::events_in_range(server_url, bucket_id, selection.0, selection.1) {
-        Ok(mut events) => {
-            events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
-            *state.range_events.borrow_mut() = events;
-            *state.range_events_failed.borrow_mut() = false;
-        }
-        Err(err) => {
-            log::warn!("bucket range events for {bucket_id}: {err}");
-            *state.range_events_failed.borrow_mut() = true;
-        }
-    }
-    *state.range_events_key.borrow_mut() = Some(key);
 }
 
-/// Triggered from the buckets page when navigating into a bucket, and from
-/// this page's own mutation handlers.
+fn load_range_events(s: &mut AppState, bucket_id: &str) {
+    let selection = current_selection(&s.pages.bucket_detail);
+    let key = range_key(bucket_id, selection);
+    s.pages.bucket_detail.range_events.clear();
+    s.pages.bucket_detail.range_events_key = None;
+    s.pages.bucket_detail.range_events_failed = false;
+    s.pages.bucket_detail.range_loader.request(
+        (s.server_url.clone(), bucket_id.to_string(), selection),
+        move |(server_url, bucket_id, selection)| {
+            let result = util::events_in_range(&server_url, &bucket_id, selection.0, selection.1)
+                .map(|mut events| {
+                    events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
+                    events
+                });
+            (key.0.clone(), key.1, key.2, result)
+        },
+    );
+}
+
+/// Triggered from the buckets page when navigating into a bucket, from this
+/// page's mount/mutation handlers, and after event edits.
 pub fn prefetch(s: &mut AppState, bucket_id: &str) {
     let server_url = s.server_url.clone();
     s.pages.bucket_detail.load_for(&server_url, bucket_id);
+    s.pages.bucket_detail.detail_loader.request(
+        (server_url.clone(), bucket_id.to_string()),
+        |(server_url, bucket_id)| {
+            let count = util::count_events(&server_url, &bucket_id).ok();
+            let recent = util::recent_events(&server_url, &bucket_id).unwrap_or_default();
+            (bucket_id, count, recent)
+        },
+    );
+    load_range_events(s, bucket_id);
 }
 
 fn field_chip(glyph: &'static Icon, label: String, t: AwTheme) -> El {
@@ -1305,17 +1319,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     // input-timeinterval port: the Mode radio group, quick durations or
     // explicit range inputs, and the refresh control with its last-update note.
-    let selection: (DateTime<Utc>, DateTime<Utc>) =
-        if let (Some(start), Some(end)) = (state.range_start, state.range_end) {
-            (start, end)
-        } else {
-            let now = Utc::now();
-            (
-                now - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
-                now,
-            )
-        };
-    ensure_range_events(state, &s.server_url, &id, selection);
+    let selection = current_selection(state);
     let (range_status, _) = parse_range_dates(state);
     let apply_enabled = !state.last_duration_mode && range_status == RangeStatus::Valid;
 
@@ -1332,9 +1336,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     state.last_duration_mode,
                     t,
                     |s, _tx| {
-                        let state = &mut s.pages.bucket_detail;
-                        state.last_duration_mode = true;
-                        emit_last_duration(state);
+                        {
+                            let state = &mut s.pages.bucket_detail;
+                            state.last_duration_mode = true;
+                            emit_last_duration(state);
+                        }
+                        if let Route::Bucket { id } = s.route.clone() {
+                            load_range_events(s, &id);
+                        }
                     },
                 ))
                 .child(el().ml(-1.0).child(seg_button(
@@ -1384,7 +1393,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 } else {
                                     s.pages.bucket_detail.last_update = Some(Utc::now());
                                 }
-                                *s.pages.bucket_detail.range_events_key.borrow_mut() = None;
                                 if let Route::Bucket { id } = s.route.clone() {
                                     prefetch(s, &id);
                                 }
@@ -1447,10 +1455,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 (state.duration_hours - hours).abs() < 0.001,
                 t,
                 move |s, _tx| {
-                    let state = &mut s.pages.bucket_detail;
-                    state.duration_hours = hours;
-                    state.last_duration_mode = true;
-                    emit_last_duration(state);
+                    {
+                        let state = &mut s.pages.bucket_detail;
+                        state.duration_hours = hours;
+                        state.last_duration_mode = true;
+                        emit_last_duration(state);
+                    }
+                    if let Route::Bucket { id } = s.route.clone() {
+                        load_range_events(s, &id);
+                    }
                 },
             );
             range_row = range_row.child(if first {
@@ -1490,7 +1503,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 apply_enabled,
                 t,
                 |s, _tx| {
-                    apply_range(&mut s.pages.bucket_detail);
+                    if apply_range(&mut s.pages.bucket_detail)
+                        && let Route::Bucket { id } = s.route.clone()
+                    {
+                        load_range_events(s, &id);
+                    }
                 },
             ));
     }
@@ -1508,7 +1525,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 label.to_string(),
                 true,
                 t,
-                move |s, _tx| shift_range_inputs(&mut s.pages.bucket_detail, days),
+                move |s, _tx| {
+                    shift_range_inputs(&mut s.pages.bucket_detail, days);
+                    if let Route::Bucket { id } = s.route.clone() {
+                        load_range_events(s, &id);
+                    }
+                },
             ));
         }
         shift_row = shift_row.child(small_button(
@@ -1516,7 +1538,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             "Today".into(),
             true,
             t,
-            |s, _tx| set_range_today(&mut s.pages.bucket_detail),
+            |s, _tx| {
+                set_range_today(&mut s.pages.bucket_detail);
+                if let Route::Bucket { id } = s.route.clone() {
+                    load_range_events(s, &id);
+                }
+            },
         ));
         for (label, days) in [("+1d", 1), ("+1w", 7)] {
             shift_row = shift_row.child(small_button(
@@ -1524,7 +1551,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 label.to_string(),
                 true,
                 t,
-                move |s, _tx| shift_range_inputs(&mut s.pages.bucket_detail, days),
+                move |s, _tx| {
+                    shift_range_inputs(&mut s.pages.bucket_detail, days);
+                    if let Route::Bucket { id } = s.route.clone() {
+                        load_range_events(s, &id);
+                    }
+                },
             ));
         }
         page = page.child(shift_row);
@@ -1536,10 +1568,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut day_events: Vec<Event> = core.bucket_events(&id).to_vec();
     day_events.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
     let exact_key = range_key(&id, selection);
-    let exact_events_available = state.range_events_key.borrow().as_ref() == Some(&exact_key)
-        && !*state.range_events_failed.borrow();
+    let exact_events_available =
+        state.range_events_key.as_ref() == Some(&exact_key) && !state.range_events_failed;
     let source_events = if exact_events_available {
-        state.range_events.borrow().clone()
+        state.range_events.clone()
     } else {
         // Fixture scenes cannot reach a server; retain the previous core-day
         // approximation there instead of blanking the oracle scenes.
