@@ -299,6 +299,78 @@ pub fn rgb_custom(r: u8, g: u8, b: u8) -> Color {
     crate::theme::rgb(r, g, b)
 }
 
+fn encoded_srgb_channels(color: Color) -> [f64; 3] {
+    [
+        f64::from(rune::color::srgb_encode(color.r).clamp(0.0, 1.0)),
+        f64::from(rune::color::srgb_encode(color.g).clamp(0.0, 1.0)),
+        f64::from(rune::color::srgb_encode(color.b).clamp(0.0, 1.0)),
+    ]
+}
+
+fn rgb_to_hsl_degrees(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let min = r.min(g).min(b);
+    let max = r.max(g).max(b);
+    let delta = max - min;
+    let mut hue = if delta == 0.0 {
+        0.0
+    } else if r == max {
+        (g - b) / delta
+    } else if g == max {
+        2.0 + (b - r) / delta
+    } else {
+        4.0 + (r - g) / delta
+    };
+    hue = (hue * 60.0).min(360.0);
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    let lightness = (min + max) / 2.0;
+    let saturation = if delta == 0.0 {
+        0.0
+    } else if lightness <= 0.5 {
+        delta / (max + min)
+    } else {
+        delta / (2.0 - max - min)
+    };
+    (hue, saturation * 100.0, lightness * 100.0)
+}
+
+/// The `color` package's `.darken(ratio)`: reduce HSL lightness by that
+/// proportion of its current value in encoded sRGB space, then convert back.
+fn upstream_darken(color: Color, ratio: f64) -> Color {
+    let [r, g, b] = encoded_srgb_channels(color);
+    let (h, s, l) = rgb_to_hsl_degrees(r, g, b);
+    let l = l - l * ratio;
+    let [r, g, b] = super::hsl_to_rgb_channels(h, s, l);
+    let mut darkened = super::color_from_srgb_channels(r, g, b, f64::from(color.a));
+    darkened.a = color.a;
+    darkened
+}
+
+fn luminosity(color: Color) -> f32 {
+    // Rune channels are already linear-light, which is exactly what the WCAG
+    // luminosity coefficients used by upstream's Color.contrast expect.
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+}
+
+fn color_contrast(a: Color, b: Color) -> f32 {
+    let la = luminosity(a);
+    let lb = luminosity(b);
+    if la > lb {
+        (la + 0.05) / (lb + 0.05)
+    } else {
+        (lb + 0.05) / (la + 0.05)
+    }
+}
+
+fn contrasting_ink(bar: Color, t: AwTheme) -> Color {
+    if color_contrast(bar, t.text) >= color_contrast(bar, Color::WHITE) {
+        t.text
+    } else {
+        Color::WHITE
+    }
+}
+
 /// Simple absolute-fraction timeline rows. Entries are
 /// `(label, tooltip, start_fraction, width_fraction, color)`.
 pub fn timeline_chart(
@@ -324,12 +396,7 @@ pub fn timeline_chart(
         );
     }
     for (index, (label, tooltip, start, width, color)) in entries.into_iter().enumerate() {
-        let luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-        let ink = if luminance > 0.58 {
-            t.text
-        } else {
-            Color::WHITE
-        };
+        let ink = contrasting_ink(color, t);
         out = out.child(
             row()
                 .key(format!("timeline-row-{index}"))
@@ -344,7 +411,7 @@ pub fn timeline_chart(
                         .center_y()
                         .radius(2.0)
                         .fill(color)
-                        .hover_fill(shade(color, 0.90))
+                        .hover_fill(upstream_darken(color, 0.1))
                         .help(tooltip)
                         .clip_rounded(2.0)
                         .child(text(label).font(type_::LABEL).color(ink)),
@@ -381,8 +448,8 @@ pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>,
         );
     };
     for (index, (label, duration, color)) in rows.into_iter().enumerate() {
-        let display_label = if label.chars().count() > 80 {
-            format!("{}…", label.chars().take(79).collect::<String>())
+        let display_label = if label.encode_utf16().count() > 80 {
+            format!("{}…", super::js_utf16_prefix(&label, 79))
         } else {
             label.clone()
         };
@@ -391,12 +458,7 @@ pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>,
             crate::pages::buckets::util::friendly_duration(duration)
         );
         let frac = (duration / longest).clamp(0.0, 1.0) as f32;
-        let luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-        let ink = if luminance > 0.58 {
-            t.text
-        } else {
-            Color::WHITE
-        };
+        let ink = contrasting_ink(color, t);
         out = out.child(
             el().key(format!("summary-bar-{index}"))
                 .w_frac(frac)
@@ -406,7 +468,7 @@ pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>,
                 .py(3.0)
                 .radius(5.0)
                 .fill(color)
-                .hover_fill(shade(color, 0.90))
+                .hover_fill(upstream_darken(color, 0.1))
                 .help(tooltip)
                 .clip_rounded(5.0)
                 .child(
@@ -434,5 +496,24 @@ fn shade(c: Color, factor: f32) -> Color {
         g: c.g * factor,
         b: c.b * factor,
         a: c.a,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_hover_darkens_hsl_lightness_like_upstream_color() {
+        let darkened = upstream_darken(crate::theme::rgb(255, 0, 0), 0.1);
+        let [r, g, b] = encoded_srgb_channels(darkened);
+        assert!((r - 229.5 / 255.0).abs() < 0.0001, "r={r}");
+        assert!(g.abs() < 0.0001, "g={g}");
+        assert!(b.abs() < 0.0001, "b={b}");
+    }
+
+    #[test]
+    fn contrast_uses_wcag_linear_luminosity_ratio() {
+        assert!((color_contrast(Color::WHITE, Color::BLACK) - 21.0).abs() < 0.001);
     }
 }

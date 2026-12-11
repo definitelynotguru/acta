@@ -182,9 +182,85 @@ pub fn parse_day(value: &str) -> Result<chrono::DateTime<Utc>, String> {
         .ok_or_else(|| format!("The date '{value}' cannot be resolved in local time."))
 }
 
+/// Small root-locale approximation of JavaScript's default `localeCompare`.
+/// Rust has no ICU collator in the standard library, but comparing folded base
+/// letters before accents and case already matches the common Latin ordering
+/// that raw Unicode scalar ordering gets wrong (notably ASCII uppercase sorting
+/// before lowercase, and accented Latin letters sorting after all ASCII letters).
+fn locale_compare_approx(a: &str, b: &str) -> std::cmp::Ordering {
+    fn folded(ch: char) -> (String, u32) {
+        let lower = ch.to_lowercase().collect::<String>();
+        let (base, accented) = match lower.as_str() {
+            "à" | "á" | "â" | "ã" | "ä" | "å" | "ā" | "ă" | "ą" => ("a", true),
+            "ç" | "ć" | "ĉ" | "ċ" | "č" => ("c", true),
+            "ď" | "đ" => ("d", true),
+            "è" | "é" | "ê" | "ë" | "ē" | "ĕ" | "ė" | "ę" | "ě" => ("e", true),
+            "ĝ" | "ğ" | "ġ" | "ģ" => ("g", true),
+            "ĥ" | "ħ" => ("h", true),
+            "ì" | "í" | "î" | "ï" | "ĩ" | "ī" | "ĭ" | "į" | "ı" => ("i", true),
+            "ĵ" => ("j", true),
+            "ķ" => ("k", true),
+            "ĺ" | "ļ" | "ľ" | "ŀ" | "ł" => ("l", true),
+            "ñ" | "ń" | "ņ" | "ň" => ("n", true),
+            "ò" | "ó" | "ô" | "õ" | "ö" | "ø" | "ō" | "ŏ" | "ő" => ("o", true),
+            "ŕ" | "ŗ" | "ř" => ("r", true),
+            "ś" | "ŝ" | "ş" | "š" => ("s", true),
+            "ţ" | "ť" | "ŧ" => ("t", true),
+            "ù" | "ú" | "û" | "ü" | "ũ" | "ū" | "ŭ" | "ů" | "ű" | "ų" => ("u", true),
+            "ŵ" => ("w", true),
+            "ý" | "ÿ" | "ŷ" => ("y", true),
+            "ź" | "ż" | "ž" => ("z", true),
+            "æ" => ("ae", true),
+            "œ" => ("oe", true),
+            "ß" => ("ss", true),
+            _ => (lower.as_str(), false),
+        };
+        let weight = if accented {
+            lower.chars().next().map_or(0, |lower| lower as u32)
+        } else {
+            0
+        };
+        (base.into(), weight)
+    }
+
+    let key = |value: &str| {
+        value
+            .chars()
+            .map(|ch| {
+                let (base, accent) = folded(ch);
+                let case = if ch.is_lowercase() { 0 } else { 1 };
+                (base, accent, case)
+            })
+            .collect::<Vec<_>>()
+    };
+    let akey = key(a);
+    let bkey = key(b);
+    let a_primary = akey.iter().map(|part| part.0.as_str()).collect::<String>();
+    let b_primary = bkey.iter().map(|part| part.0.as_str()).collect::<String>();
+    a_primary
+        .cmp(&b_primary)
+        .then_with(|| {
+            akey.iter()
+                .map(|part| part.1)
+                .cmp(bkey.iter().map(|part| part.1))
+        })
+        .then_with(|| {
+            akey.iter()
+                .map(|part| part.2)
+                .cmp(bkey.iter().map(|part| part.2))
+        })
+        // ICU has many further punctuation/weighting rules. Keep a stable total
+        // order for otherwise-equivalent strings instead of depending on input order.
+        .then_with(|| a.cmp(b))
+}
+
+fn compare_saved_queries(a: &SavedQuery, b: &SavedQuery) -> std::cmp::Ordering {
+    locale_compare_approx(&a.name, &b.name).then_with(|| locale_compare_approx(&a.id, &b.id))
+}
+
 fn sorted_saved_queries(state: &State) -> Vec<SavedQuery> {
     let mut queries = state.saved_queries.borrow().clone();
-    queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    queries.sort_by(compare_saved_queries);
     queries
 }
 
@@ -204,14 +280,14 @@ fn load_saved_queries_if_needed(s: &AppState) {
     }
     if let Some(value) = core.settings.get("saved_queries") {
         if let Ok(mut queries) = serde_json::from_value::<Vec<SavedQuery>>(value.clone()) {
-            queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+            queries.sort_by(compare_saved_queries);
             *state.saved_queries.borrow_mut() = queries;
         }
     }
 }
 
 fn sort_saved_query_list(mut queries: Vec<SavedQuery>) -> Vec<SavedQuery> {
-    queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    queries.sort_by(compare_saved_queries);
     queries
 }
 
@@ -600,7 +676,7 @@ pub fn search_timeline_title(event: &Value) -> String {
     };
     if data.len() == 1 {
         if let Some(value) = data.values().next().and_then(Value::as_str) {
-            return value.chars().take(50).collect();
+            return js_utf16_prefix(value, 50);
         }
     }
     String::new()
@@ -682,6 +758,25 @@ fn collapse_json_whitespace(json: &str) -> String {
             }
             out.push(ch);
         }
+    }
+    out
+}
+
+/// JavaScript string indexing counts UTF-16 code units. Rust strings cannot
+/// represent the lone surrogate produced when a slice cuts through a non-BMP
+/// character, so keep only complete scalar values within the same unit limit;
+/// this is exact for BMP text and the closest representable behavior at a
+/// surrogate boundary.
+fn js_utf16_prefix(value: &str, max_units: usize) -> String {
+    let mut units = 0;
+    let mut out = String::new();
+    for ch in value.chars() {
+        let len = ch.len_utf16();
+        if units + len > max_units {
+            break;
+        }
+        units += len;
+        out.push(ch);
     }
     out
 }
@@ -846,7 +941,7 @@ fn parse_summary_categories(values: &[Value]) -> Vec<SummaryCategory> {
                     .get("data")
                     .and_then(|data| data.get("color"))
                     .and_then(Value::as_str)
-                    .and_then(query_hex_color),
+                    .and_then(query_css_color),
             })
         })
         .collect::<Vec<_>>()
@@ -1039,20 +1134,470 @@ pub fn query_color_from_string(value: &str) -> rune::Color {
     scale[(hash % 20).unsigned_abs() as usize % scale.len()]
 }
 
+fn color_from_srgb_channels(r: f64, g: f64, b: f64, a: f64) -> rune::Color {
+    let channel = |value: f64| rune::color::srgb_decode((value.clamp(0.0, 255.0) / 255.0) as f32);
+    rune::Color {
+        r: channel(r),
+        g: channel(g),
+        b: channel(b),
+        a: a.clamp(0.0, 1.0) as f32,
+    }
+}
+
 fn query_hex_color(value: &str) -> Option<rune::Color> {
     // The upstream Color library accepts CSS shorthand hex as well as long
     // hex. Expand 3/4 digit forms before using the shared six-digit parser.
     let raw = value.trim().strip_prefix('#')?;
+    if !raw.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
     let expanded = match raw.len() {
         3 | 4 => raw.chars().flat_map(|ch| [ch, ch]).collect::<String>(),
         6 | 8 => raw.to_string(),
         _ => return None,
     };
-    let mut color = crate::pages::timeline::viz::hex_color(&format!("#{}", &expanded[..6]))?;
-    if expanded.len() == 8 {
-        color.a = u8::from_str_radix(&expanded[6..8], 16).ok()? as f32 / 255.0;
+    let channel = |index: usize| {
+        u8::from_str_radix(&expanded[index..index + 2], 16)
+            .ok()
+            .map(f64::from)
+    };
+    let alpha = if expanded.len() == 8 {
+        channel(6)? / 255.0
+    } else {
+        1.0
+    };
+    Some(color_from_srgb_channels(
+        channel(0)?,
+        channel(2)?,
+        channel(4)?,
+        alpha,
+    ))
+}
+
+// The keyword table used by upstream's `color-string` dependency. Keep the
+// exact gray/grey aliases and rebeccapurple entries rather than approximating
+// them with a small ad-hoc subset.
+const CSS_NAMED_COLORS: &[(&str, [u8; 3])] = &[
+    ("aliceblue", [240, 248, 255]),
+    ("antiquewhite", [250, 235, 215]),
+    ("aqua", [0, 255, 255]),
+    ("aquamarine", [127, 255, 212]),
+    ("azure", [240, 255, 255]),
+    ("beige", [245, 245, 220]),
+    ("bisque", [255, 228, 196]),
+    ("black", [0, 0, 0]),
+    ("blanchedalmond", [255, 235, 205]),
+    ("blue", [0, 0, 255]),
+    ("blueviolet", [138, 43, 226]),
+    ("brown", [165, 42, 42]),
+    ("burlywood", [222, 184, 135]),
+    ("cadetblue", [95, 158, 160]),
+    ("chartreuse", [127, 255, 0]),
+    ("chocolate", [210, 105, 30]),
+    ("coral", [255, 127, 80]),
+    ("cornflowerblue", [100, 149, 237]),
+    ("cornsilk", [255, 248, 220]),
+    ("crimson", [220, 20, 60]),
+    ("cyan", [0, 255, 255]),
+    ("darkblue", [0, 0, 139]),
+    ("darkcyan", [0, 139, 139]),
+    ("darkgoldenrod", [184, 134, 11]),
+    ("darkgray", [169, 169, 169]),
+    ("darkgreen", [0, 100, 0]),
+    ("darkgrey", [169, 169, 169]),
+    ("darkkhaki", [189, 183, 107]),
+    ("darkmagenta", [139, 0, 139]),
+    ("darkolivegreen", [85, 107, 47]),
+    ("darkorange", [255, 140, 0]),
+    ("darkorchid", [153, 50, 204]),
+    ("darkred", [139, 0, 0]),
+    ("darksalmon", [233, 150, 122]),
+    ("darkseagreen", [143, 188, 143]),
+    ("darkslateblue", [72, 61, 139]),
+    ("darkslategray", [47, 79, 79]),
+    ("darkslategrey", [47, 79, 79]),
+    ("darkturquoise", [0, 206, 209]),
+    ("darkviolet", [148, 0, 211]),
+    ("deeppink", [255, 20, 147]),
+    ("deepskyblue", [0, 191, 255]),
+    ("dimgray", [105, 105, 105]),
+    ("dimgrey", [105, 105, 105]),
+    ("dodgerblue", [30, 144, 255]),
+    ("firebrick", [178, 34, 34]),
+    ("floralwhite", [255, 250, 240]),
+    ("forestgreen", [34, 139, 34]),
+    ("fuchsia", [255, 0, 255]),
+    ("gainsboro", [220, 220, 220]),
+    ("ghostwhite", [248, 248, 255]),
+    ("gold", [255, 215, 0]),
+    ("goldenrod", [218, 165, 32]),
+    ("gray", [128, 128, 128]),
+    ("green", [0, 128, 0]),
+    ("greenyellow", [173, 255, 47]),
+    ("grey", [128, 128, 128]),
+    ("honeydew", [240, 255, 240]),
+    ("hotpink", [255, 105, 180]),
+    ("indianred", [205, 92, 92]),
+    ("indigo", [75, 0, 130]),
+    ("ivory", [255, 255, 240]),
+    ("khaki", [240, 230, 140]),
+    ("lavender", [230, 230, 250]),
+    ("lavenderblush", [255, 240, 245]),
+    ("lawngreen", [124, 252, 0]),
+    ("lemonchiffon", [255, 250, 205]),
+    ("lightblue", [173, 216, 230]),
+    ("lightcoral", [240, 128, 128]),
+    ("lightcyan", [224, 255, 255]),
+    ("lightgoldenrodyellow", [250, 250, 210]),
+    ("lightgray", [211, 211, 211]),
+    ("lightgreen", [144, 238, 144]),
+    ("lightgrey", [211, 211, 211]),
+    ("lightpink", [255, 182, 193]),
+    ("lightsalmon", [255, 160, 122]),
+    ("lightseagreen", [32, 178, 170]),
+    ("lightskyblue", [135, 206, 250]),
+    ("lightslategray", [119, 136, 153]),
+    ("lightslategrey", [119, 136, 153]),
+    ("lightsteelblue", [176, 196, 222]),
+    ("lightyellow", [255, 255, 224]),
+    ("lime", [0, 255, 0]),
+    ("limegreen", [50, 205, 50]),
+    ("linen", [250, 240, 230]),
+    ("magenta", [255, 0, 255]),
+    ("maroon", [128, 0, 0]),
+    ("mediumaquamarine", [102, 205, 170]),
+    ("mediumblue", [0, 0, 205]),
+    ("mediumorchid", [186, 85, 211]),
+    ("mediumpurple", [147, 112, 219]),
+    ("mediumseagreen", [60, 179, 113]),
+    ("mediumslateblue", [123, 104, 238]),
+    ("mediumspringgreen", [0, 250, 154]),
+    ("mediumturquoise", [72, 209, 204]),
+    ("mediumvioletred", [199, 21, 133]),
+    ("midnightblue", [25, 25, 112]),
+    ("mintcream", [245, 255, 250]),
+    ("mistyrose", [255, 228, 225]),
+    ("moccasin", [255, 228, 181]),
+    ("navajowhite", [255, 222, 173]),
+    ("navy", [0, 0, 128]),
+    ("oldlace", [253, 245, 230]),
+    ("olive", [128, 128, 0]),
+    ("olivedrab", [107, 142, 35]),
+    ("orange", [255, 165, 0]),
+    ("orangered", [255, 69, 0]),
+    ("orchid", [218, 112, 214]),
+    ("palegoldenrod", [238, 232, 170]),
+    ("palegreen", [152, 251, 152]),
+    ("paleturquoise", [175, 238, 238]),
+    ("palevioletred", [219, 112, 147]),
+    ("papayawhip", [255, 239, 213]),
+    ("peachpuff", [255, 218, 185]),
+    ("peru", [205, 133, 63]),
+    ("pink", [255, 192, 203]),
+    ("plum", [221, 160, 221]),
+    ("powderblue", [176, 224, 230]),
+    ("purple", [128, 0, 128]),
+    ("rebeccapurple", [102, 51, 153]),
+    ("red", [255, 0, 0]),
+    ("rosybrown", [188, 143, 143]),
+    ("royalblue", [65, 105, 225]),
+    ("saddlebrown", [139, 69, 19]),
+    ("salmon", [250, 128, 114]),
+    ("sandybrown", [244, 164, 96]),
+    ("seagreen", [46, 139, 87]),
+    ("seashell", [255, 245, 238]),
+    ("sienna", [160, 82, 45]),
+    ("silver", [192, 192, 192]),
+    ("skyblue", [135, 206, 235]),
+    ("slateblue", [106, 90, 205]),
+    ("slategray", [112, 128, 144]),
+    ("slategrey", [112, 128, 144]),
+    ("snow", [255, 250, 250]),
+    ("springgreen", [0, 255, 127]),
+    ("steelblue", [70, 130, 180]),
+    ("tan", [210, 180, 140]),
+    ("teal", [0, 128, 128]),
+    ("thistle", [216, 191, 216]),
+    ("tomato", [255, 99, 71]),
+    ("turquoise", [64, 224, 208]),
+    ("violet", [238, 130, 238]),
+    ("wheat", [245, 222, 179]),
+    ("white", [255, 255, 255]),
+    ("whitesmoke", [245, 245, 245]),
+    ("yellow", [255, 255, 0]),
+    ("yellowgreen", [154, 205, 50]),
+];
+
+fn split_css_function_args(inner: &str) -> Option<Vec<String>> {
+    // color-string accepts both comma-separated and whitespace-separated
+    // channels, including the legacy grammar's mixtures of the two. A slash
+    // (or the pipe accepted by its separator character class) introduces the
+    // alpha channel even when earlier channels used commas.
+    let (channels, slash_alpha) = match inner.find(['/', '|']) {
+        Some(index) => {
+            let (channels, rest) = inner.split_at(index);
+            let alpha = rest[1..].trim();
+            if alpha.contains(['/', '|']) {
+                return None;
+            }
+            (channels, Some(alpha))
+        }
+        None => (inner, None),
+    };
+    let mut parts = Vec::new();
+    if channels.contains(',') {
+        for segment in channels.split(',') {
+            let segment = segment.trim();
+            if segment.is_empty() {
+                return None;
+            }
+            parts.extend(segment.split_whitespace().map(str::to_string));
+        }
+    } else {
+        parts.extend(channels.split_whitespace().map(str::to_string));
     }
-    Some(color)
+    if let Some(alpha) = slash_alpha {
+        if alpha.is_empty() || alpha.split_whitespace().count() != 1 {
+            return None;
+        }
+        parts.push(alpha.into());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts)
+}
+
+fn css_alpha(part: Option<&str>, percent_allowed: bool) -> Option<f64> {
+    let Some(part) = part else {
+        return Some(1.0);
+    };
+    if let Some(percent) = part.strip_suffix('%') {
+        if !percent_allowed {
+            return None;
+        }
+        return percent.parse::<f64>().ok().map(|alpha| alpha * 0.01);
+    }
+    part.parse::<f64>().ok()
+}
+
+fn parse_rgb_function(inner: &str) -> Option<rune::Color> {
+    let parts = split_css_function_args(inner)?;
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let percent = parts[0].ends_with('%');
+    if parts[..3].iter().any(|part| part.ends_with('%') != percent) {
+        return None;
+    }
+    let mut channels = [0.0; 3];
+    for (index, part) in parts[..3].iter().enumerate() {
+        channels[index] = if percent {
+            part.strip_suffix('%')?
+                .parse::<f64>()
+                .ok()
+                .map(|value| (value * 2.55).round())?
+        } else {
+            // color-string's integer rgb() grammar does not accept decimal
+            // channels, even though its percentage form does.
+            part.parse::<i64>().ok().map(|value| value as f64)?
+        };
+    }
+    let alpha = css_alpha(parts.get(3).map(String::as_str), true)?;
+    Some(color_from_srgb_channels(
+        channels[0],
+        channels[1],
+        channels[2],
+        alpha,
+    ))
+}
+
+fn css_hue(part: &str) -> Option<f64> {
+    let hue = part
+        .strip_suffix("deg")
+        .unwrap_or(part)
+        .parse::<f64>()
+        .ok()?;
+    Some(hue.rem_euclid(360.0))
+}
+
+fn css_percent_channel(part: &str) -> Option<f64> {
+    part.strip_suffix('%')?.parse::<f64>().ok()
+}
+
+fn parse_hsl_function(inner: &str) -> Option<(f64, f64, f64, f64)> {
+    let parts = split_css_function_args(inner)?;
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    Some((
+        css_hue(&parts[0])?,
+        css_percent_channel(&parts[1])?.clamp(0.0, 100.0),
+        css_percent_channel(&parts[2])?.clamp(0.0, 100.0),
+        css_alpha(parts.get(3).map(String::as_str), false)?.clamp(0.0, 1.0),
+    ))
+}
+
+fn hsl_to_rgb_channels(h: f64, s: f64, l: f64) -> [f64; 3] {
+    let h = h / 360.0;
+    let s = s / 100.0;
+    let l = l / 100.0;
+    if s == 0.0 {
+        let value = l * 255.0;
+        return [value, value, value];
+    }
+    let t2 = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let t1 = 2.0 * l - t2;
+    let mut rgb = [0.0; 3];
+    for (index, value) in rgb.iter_mut().enumerate() {
+        let mut t3 = h + (1.0 - index as f64) / 3.0;
+        if t3 < 0.0 {
+            t3 += 1.0;
+        }
+        if t3 > 1.0 {
+            t3 -= 1.0;
+        }
+        let channel = if 6.0 * t3 < 1.0 {
+            t1 + (t2 - t1) * 6.0 * t3
+        } else if 2.0 * t3 < 1.0 {
+            t2
+        } else if 3.0 * t3 < 2.0 {
+            t1 + (t2 - t1) * (2.0 / 3.0 - t3) * 6.0
+        } else {
+            t1
+        };
+        *value = channel * 255.0;
+    }
+    rgb
+}
+
+fn hwb_to_rgb_channels(h: f64, wh: f64, bl: f64) -> [f64; 3] {
+    let h = h / 360.0;
+    let mut wh = wh / 100.0;
+    let mut bl = bl / 100.0;
+    let ratio = wh + bl;
+    if ratio > 1.0 {
+        wh /= ratio;
+        bl /= ratio;
+    }
+    let index = (6.0 * h).floor() as i32;
+    let v = 1.0 - bl;
+    let mut f = 6.0 * h - index as f64;
+    if index & 1 != 0 {
+        f = 1.0 - f;
+    }
+    let n = wh + f * (v - wh);
+    let (r, g, b) = match index {
+        1 => (n, v, wh),
+        2 => (wh, v, n),
+        3 => (wh, n, v),
+        4 => (n, wh, v),
+        5 => (v, wh, n),
+        _ => (v, n, wh),
+    };
+    [r * 255.0, g * 255.0, b * 255.0]
+}
+
+fn parse_hsl_color(inner: &str) -> Option<rune::Color> {
+    let (h, s, l, alpha) = parse_hsl_function(inner)?;
+    let [r, g, b] = hsl_to_rgb_channels(h, s, l);
+    Some(color_from_srgb_channels(r, g, b, alpha))
+}
+
+fn parse_hwb_color(inner: &str) -> Option<rune::Color> {
+    // Unlike hsl(), upstream color-string v1's hwb grammar requires commas.
+    let parts = inner.split(',').map(str::trim).collect::<Vec<_>>();
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let h = css_hue(parts[0])?;
+    let wh = css_percent_channel(parts[1])?.clamp(0.0, 100.0);
+    let bl = css_percent_channel(parts[2])?.clamp(0.0, 100.0);
+    let alpha = css_alpha(parts.get(3).copied(), false)?.clamp(0.0, 1.0);
+    let [r, g, b] = hwb_to_rgb_channels(h, wh, bl);
+    Some(color_from_srgb_channels(r, g, b, alpha))
+}
+
+fn query_css_color(value: &str) -> Option<rune::Color> {
+    let input = value.trim();
+    if input.starts_with('#') {
+        return query_hex_color(input);
+    }
+    if input == "transparent" {
+        return Some(color_from_srgb_channels(0.0, 0.0, 0.0, 0.0));
+    }
+    if let Some(rgb) = CSS_NAMED_COLORS.iter().find(|(name, _)| *name == input) {
+        return Some(color_from_srgb_channels(
+            f64::from(rgb.1[0]),
+            f64::from(rgb.1[1]),
+            f64::from(rgb.1[2]),
+            1.0,
+        ));
+    }
+    let (function, inner) = input.split_once('(')?;
+    let inner = inner.strip_suffix(')')?;
+    match function {
+        "rgb" | "rgba" => parse_rgb_function(inner),
+        "hsl" | "hsla" => parse_hsl_color(inner),
+        "hwb" => parse_hwb_color(inner),
+        _ => None,
+    }
+}
+
+/// Upstream `decodeURIComponent` with its URIError fallback: decode a complete
+/// UTF-8 percent-encoded byte sequence, otherwise keep the original segment.
+fn decode_uri_component(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return segment.into();
+            }
+            let hex = |byte: u8| -> Option<u8> {
+                match byte {
+                    b'0'..=b'9' => Some(byte - b'0'),
+                    b'a'..=b'f' => Some(byte - b'a' + 10),
+                    b'A'..=b'F' => Some(byte - b'A' + 10),
+                    _ => None,
+                }
+            };
+            let Some(high) = hex(bytes[index + 1]) else {
+                return segment.into();
+            };
+            let Some(low) = hex(bytes[index + 2]) else {
+                return segment.into();
+            };
+            decoded.push(high * 16 + low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| segment.into())
+}
+
+fn js_regex_text(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                // JavaScript's Array.prototype.toString renders null and
+                // undefined elements as empty fields, unlike scalar null.
+                Value::Null => String::new(),
+                other => js_regex_text(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        other => js_to_string(other),
+    }
 }
 
 fn color_eq_hex(color: rune::Color, hex: &str) -> bool {
@@ -1122,8 +1667,7 @@ pub fn summary_event_color(event: &Value, key: &str, settings: Option<&Value>) -
     if let Some(array) = color_key.and_then(Value::as_array) {
         let path = array
             .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
+            .map(|value| decode_uri_component(&js_regex_text(value)))
             .collect::<Vec<_>>();
         return summary_category_color(&path, &cats);
     }
@@ -1131,7 +1675,7 @@ pub fn summary_event_color(event: &Value, key: &str, settings: Option<&Value>) -
         .get("data")
         .and_then(|data| data.get("$color"))
         .and_then(Value::as_str)
-        .and_then(query_hex_color)
+        .and_then(query_css_color)
     {
         return color;
     }
@@ -1139,7 +1683,12 @@ pub fn summary_event_color(event: &Value, key: &str, settings: Option<&Value>) -
         .and_then(|settings| settings.get("useColorFallback"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let subject = color_key.map(summary_event_data_text).unwrap_or_default();
+    // JavaScript RegExp.test coerces even pathological non-string values with
+    // ToString. A missing key is the upstream `undefined` value, which is
+    // distinct from both an empty string and JSON null.
+    let subject = color_key
+        .map(js_regex_text)
+        .unwrap_or_else(|| "undefined".into());
     summary_fallback_color(&subject, &cats, use_fallback)
 }
 
@@ -1976,6 +2525,128 @@ mod tests {
         })
     }
 
+    fn assert_color_close(actual: rune::Color, expected: rune::Color) {
+        for (actual, expected) in [
+            (actual.r, expected.r),
+            (actual.g, expected.g),
+            (actual.b, expected.b),
+            (actual.a, expected.a),
+        ] {
+            assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn css_color_parser_matches_upstream_color_string_forms() {
+        let red = query_hex_color("#ff0000").unwrap();
+        for input in [
+            "red",
+            "#f00",
+            "rgb(255, 0, 0)",
+            "rgb(255 0 0)",
+            "rgb(100%, 0%, 0%)",
+            "hsl(0, 100%, 50%)",
+            "hsl(360deg 100% 50%)",
+            "hwb(0, 0%, 0%)",
+        ] {
+            assert_color_close(query_css_color(input).unwrap(), red);
+        }
+        assert_color_close(
+            query_css_color("rebeccapurple").unwrap(),
+            query_hex_color("#663399").unwrap(),
+        );
+        let translucent = query_css_color("rgba(255, 0, 0, 50%)").unwrap();
+        assert!((translucent.a - 0.5).abs() < 0.0001);
+        assert_eq!(query_css_color("transparent").unwrap().a, 0.0);
+        assert!(query_css_color("not-a-css-color").is_none());
+
+        let explicit = json!({"data": {"title": "x", "$color": "hsl(0, 100%, 50%)"}});
+        assert_color_close(summary_event_color(&explicit, "title", None), red);
+    }
+
+    #[test]
+    fn category_array_segments_are_percent_decoded_with_uri_error_fallback() {
+        assert_eq!(decode_uri_component("Work%20Project"), "Work Project");
+        assert_eq!(decode_uri_component("caf%C3%A9"), "café");
+        assert_eq!(decode_uri_component("bad%zz"), "bad%zz");
+        assert_eq!(decode_uri_component("bad%ff"), "bad%ff");
+
+        let settings = json!({"classes": [
+            {
+                "name": ["Work Project"],
+                "rule": {"type": "none"},
+                "data": {"color": "red"}
+            }
+        ]});
+        let event = json!({"data": {"cat": ["Work%20Project"]}});
+        assert_color_close(
+            summary_event_color(&event, "cat", Some(&settings)),
+            query_hex_color("#ff0000").unwrap(),
+        );
+
+        let numeric_settings = json!({"classes": [
+            {"name": ["42"], "rule": {"type": "none"}, "data": {"color": "red"}}
+        ]});
+        assert_color_close(
+            summary_event_color(
+                &json!({"data": {"cat": [42]}}),
+                "cat",
+                Some(&numeric_settings),
+            ),
+            query_hex_color("#ff0000").unwrap(),
+        );
+    }
+
+    #[test]
+    fn summary_regex_matching_uses_javascript_tostring_coercion() {
+        fn matched_color(value: Value, regex: &str) -> rune::Color {
+            let settings = json!({"classes": [
+                {
+                    "name": ["Matched"],
+                    "rule": {"type": "regex", "regex": regex},
+                    "data": {"color": "red"}
+                }
+            ]});
+            summary_event_color(&json!({"data": {"title": value}}), "title", Some(&settings))
+        }
+        let red = query_hex_color("#ff0000").unwrap();
+        assert_color_close(matched_color(Value::Null, "^null$"), red);
+        assert_color_close(matched_color(json!(42), "^42$"), red);
+        assert_color_close(matched_color(json!(true), "^true$"), red);
+        assert_color_close(matched_color(json!({"x": 1}), "^\\[object Object\\]$"), red);
+
+        let settings = json!({"classes": [
+            {
+                "name": ["Matched"],
+                "rule": {"type": "regex", "regex": "^undefined$"},
+                "data": {"color": "red"}
+            }
+        ]});
+        assert_color_close(
+            summary_event_color(&json!({"data": {}}), "missing", Some(&settings)),
+            red,
+        );
+    }
+
+    #[test]
+    fn saved_query_ordering_follows_common_localecompare_latin_rules() {
+        let mut values = ["Z", "a", "A", "é", "e", "ä", "z"];
+        values.sort_by(|a, b| locale_compare_approx(a, b));
+        assert_eq!(values, ["a", "A", "ä", "e", "é", "z", "Z"]);
+        assert_eq!(
+            locale_compare_approx("az", "æ"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            locale_compare_approx("æ", "ae"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            locale_compare_approx("ß", "ss"),
+            std::cmp::Ordering::Greater
+        );
+    }
+
     #[test]
     fn querystr_splits_semicolons_only_outside_double_quoted_strings() {
         let statements = querystr_to_array(
@@ -2106,6 +2777,17 @@ mod tests {
         assert_eq!(
             search_timeline_title(&json!({"data": {"only": long}})).len(),
             50
+        );
+        let non_bmp = format!("{}😀{}", "x".repeat(48), "y".repeat(20));
+        assert_eq!(
+            search_timeline_title(&json!({"data": {"only": non_bmp}}))
+                .encode_utf16()
+                .count(),
+            50
+        );
+        assert_eq!(
+            js_utf16_prefix(&format!("{}😀", "x".repeat(49)), 50),
+            "x".repeat(49)
         );
     }
 
