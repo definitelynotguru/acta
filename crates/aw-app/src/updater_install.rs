@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::updater::{InstallMethod, VerifiedDownload};
+use crate::updater::{ArtifactKind, InstallMethod, VerifiedDownload};
 
 #[derive(Debug)]
 pub enum InstallError {
@@ -63,6 +63,165 @@ fn command_output(action: &'static str, output: std::process::Output) -> Result<
     })
 }
 
+pub fn is_deb_package(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"!<arch>\n")
+}
+
+pub fn is_rpm_package(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\xed\xab\xee\xdb")
+}
+
+/// Install a verified deb/rpm using tauri-plugin-updater's privilege chain:
+/// graphical `pkexec`, then zenity/kdialog password plus `sudo -S`, then a
+/// terminal `sudo` fallback. The package is first written to the first usable
+/// temporary location.
+pub fn install_linux_package(
+    bytes: &[u8],
+    artifact_kind: ArtifactKind,
+    current_executable: &Path,
+) -> Result<(), InstallError> {
+    let (command, argument, extension) = match artifact_kind {
+        ArtifactKind::LinuxDeb if is_deb_package(bytes) => ("dpkg", "-i", "deb"),
+        ArtifactKind::LinuxRpm if is_rpm_package(bytes) => ("rpm", "-U", "rpm"),
+        ArtifactKind::LinuxDeb | ArtifactKind::LinuxRpm => {
+            return Err(InstallError::InvalidArtifact(
+                "package bytes do not match the manifest artifact type",
+            ));
+        }
+        _ => return Err(InstallError::InvalidArtifact("not a Linux system package")),
+    };
+
+    let mut locations = vec![std::env::temp_dir()];
+    if let Some(cache) = dirs::cache_dir() {
+        locations.push(cache);
+    }
+    if let Some(parent) = current_executable.parent() {
+        locations.push(parent.to_path_buf());
+    }
+
+    for location in locations {
+        let Ok(tempdir) = tempfile::Builder::new()
+            .prefix(&format!("acta_{extension}_update"))
+            .tempdir_in(&location)
+        else {
+            continue;
+        };
+        let package_path = tempdir.path().join(format!("package.{extension}"));
+        if io("write", &package_path, fs::write(&package_path, bytes)).is_err() {
+            continue;
+        }
+        return install_package_with_privileges(&package_path, command, argument);
+    }
+
+    Err(InstallError::CommandFailed {
+        action: "find writable update package directory",
+        message: "all temporary locations failed".into(),
+    })
+}
+
+fn install_package_with_privileges(
+    package_path: &Path,
+    command: &str,
+    argument: &str,
+) -> Result<(), InstallError> {
+    if let Ok(status) = Command::new("pkexec")
+        .arg(command)
+        .arg(argument)
+        .arg(package_path)
+        .status()
+    {
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    if let Ok(password) = graphical_sudo_password() {
+        if install_with_sudo_password(package_path, &password, command, argument)? {
+            return Ok(());
+        }
+    }
+
+    let status = Command::new("sudo")
+        .arg(command)
+        .arg(argument)
+        .arg(package_path)
+        .status()
+        .map_err(|err| InstallError::CommandFailed {
+            action: "run sudo package installer",
+            message: err.to_string(),
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(InstallError::CommandFailed {
+            action: "install system package",
+            message: format!("package installer exited with {status}"),
+        })
+    }
+}
+
+fn graphical_sudo_password() -> Result<String, InstallError> {
+    for (program, args) in [
+        (
+            "zenity",
+            vec![
+                "--password",
+                "--title=Authentication Required",
+                "--text=Enter your password to install the update:",
+            ],
+        ),
+        (
+            "kdialog",
+            vec!["--password", "Enter your password to install the update:"],
+        ),
+    ] {
+        if let Ok(output) = Command::new(program).args(args).output() {
+            if output.status.success() {
+                return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+            }
+        }
+    }
+    Err(InstallError::CommandFailed {
+        action: "request graphical sudo password",
+        message: "no graphical password prompt succeeded".into(),
+    })
+}
+
+fn install_with_sudo_password(
+    package_path: &Path,
+    password: &str,
+    command: &str,
+    argument: &str,
+) -> Result<bool, InstallError> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = Command::new("sudo")
+        .arg("-S")
+        .arg(command)
+        .arg(argument)
+        .arg(package_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| InstallError::CommandFailed {
+            action: "spawn sudo package installer",
+            message: err.to_string(),
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "{password}").map_err(|err| InstallError::CommandFailed {
+            action: "pass sudo password",
+            message: err.to_string(),
+        })?;
+    }
+    let status = child.wait().map_err(|err| InstallError::CommandFailed {
+        action: "wait for sudo package installer",
+        message: err.to_string(),
+    })?;
+    Ok(status.success())
+}
+
 pub fn install_verified_download(
     download: &VerifiedDownload,
     current_executable: &Path,
@@ -83,9 +242,11 @@ pub fn install_verified_download(
         InstallMethod::RunMsiInstaller => Err(InstallError::Unsupported(
             "Windows MSI installer execution is not implemented",
         )),
-        InstallMethod::SystemPackageManager => Err(InstallError::Unsupported(
-            "Linux system package installation is not implemented",
-        )),
+        InstallMethod::SystemPackageManager => install_linux_package(
+            &download.bytes,
+            download.install_plan.artifact_kind,
+            current_executable,
+        ),
         InstallMethod::ManualOnly => Err(InstallError::Unsupported(
             "this artifact requires manual installation",
         )),
@@ -310,10 +471,14 @@ pub fn replace_appimage(bytes: &[u8], target: &Path) -> Result<(), InstallError>
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(target)
+            .map(|metadata| metadata.permissions().mode() & 0o777)
+            .unwrap_or(0o755);
+        let mode = if mode & 0o111 == 0 { 0o755 } else { mode };
         io(
             "mark executable",
             &temporary,
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755)),
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)),
         )?;
     }
     if let Err(error) = io("replace", target, fs::rename(&temporary, target)) {
@@ -353,6 +518,21 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn appimage_replacement_preserves_executable_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let tempdir = tempfile::tempdir().unwrap();
+        let target = tempdir.path().join("Acta.AppImage");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
+        replace_appimage(b"new-appimage", &target).unwrap();
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+    }
+
+    #[test]
     fn macos_replacement_swaps_verified_bundle_contents() {
         let tempdir = tempfile::tempdir().unwrap();
         let install_root = tempdir.path().join("install");
@@ -389,6 +569,25 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn linux_package_magic_matches_tauri_validation() {
+        assert!(is_deb_package(b"!<arch>\ndebian-binary"));
+        assert!(!is_deb_package(b"not-a-deb"));
+        assert!(is_rpm_package(b"\xed\xab\xee\xdbrest"));
+        assert!(!is_rpm_package(b"not-an-rpm"));
+    }
+
+    #[test]
+    fn linux_package_rejects_mismatched_bytes_before_installing() {
+        let error = install_linux_package(
+            b"not-a-deb",
+            ArtifactKind::LinuxDeb,
+            Path::new("/tmp/aw-app"),
+        )
+        .unwrap_err();
+        assert!(matches!(error, InstallError::InvalidArtifact(_)));
     }
 
     #[test]
