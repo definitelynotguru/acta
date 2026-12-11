@@ -133,12 +133,52 @@ pub struct CatEdit {
 }
 
 impl CatEdit {
+    /// Explicit rule rank, mirroring upstream `categoryRank`'s
+    /// `rule.priority ?? rule.weight` read (integer only).
+    pub fn priority(&self) -> Option<i64> {
+        self.extra_rule
+            .get("priority")
+            .or_else(|| self.extra_rule.get("weight"))
+            .and_then(Value::as_i64)
+    }
+
+    /// The rule's `select_keys` in upstream normalized form: non-empty unique
+    /// strings, or `None` (meaning all string event fields are matched).
+    pub fn select_keys(&self) -> Option<Vec<String>> {
+        let keys = self.extra_rule.get("select_keys")?.as_array()?;
+        let mut unique: Vec<String> = Vec::new();
+        for key in keys {
+            if let Some(key) = key.as_str() {
+                if !key.is_empty() && !unique.iter().any(|k| k == key) {
+                    unique.push(key.to_string());
+                }
+            }
+        }
+        if unique.is_empty() {
+            None
+        } else {
+            Some(unique)
+        }
+    }
+
+    /// Productivity score stored in `data.score`, if any.
+    pub fn score(&self) -> Option<&Value> {
+        self.extra_data.get("score")
+    }
+
     pub fn key(&self) -> String {
         self.name.join("\u{1}")
     }
 
     pub fn to_json(&self) -> Value {
-        let mut rule = self.extra_rule.clone();
+        // Upstream `cleanCategory`: a `none` rule is exactly `{type: "none"}`;
+        // every other rule field is stripped on save. Regex rules keep their
+        // advanced fields (priority, select_keys, ...) round-tripping.
+        let mut rule = if self.rule_none {
+            serde_json::Map::new()
+        } else {
+            self.extra_rule.clone()
+        };
         if self.rule_none {
             rule.insert("type".into(), json!("none"));
         } else {
@@ -148,6 +188,18 @@ impl CatEdit {
                 rule.insert("ignore_case".into(), json!(true));
             } else {
                 rule.remove("ignore_case");
+            }
+            // `normalizeSelectKeys`: empty/blank select_keys never reach the wire.
+            let keys_ok = rule
+                .get("select_keys")
+                .and_then(Value::as_array)
+                .map(|keys| {
+                    keys.iter()
+                        .any(|k| k.as_str().is_some_and(|s| !s.is_empty()))
+                })
+                .unwrap_or(false);
+            if !keys_ok {
+                rule.remove("select_keys");
             }
         }
         let mut data = self.extra_data.clone();
@@ -287,14 +339,21 @@ pub fn default_classes() -> Vec<CatEdit> {
         (&["Uncategorized"], None, false, Some("#CCC")),
     ];
     spec.iter()
-        .map(|(path, regex, ignore_case, color)| CatEdit {
-            name: path.iter().map(|part| part.to_string()).collect(),
-            rule_none: regex.is_none(),
-            regex: regex.unwrap_or("").to_string(),
-            ignore_case: *ignore_case,
-            color: color.map(str::to_string),
-            extra_rule: serde_json::Map::new(),
-            extra_data: serde_json::Map::new(),
+        .map(|(path, regex, ignore_case, color)| {
+            let mut extra_data = serde_json::Map::new();
+            // Upstream ships a productivity score of 10 on Work.
+            if *path == ["Work"] {
+                extra_data.insert("score".into(), json!(10));
+            }
+            CatEdit {
+                name: path.iter().map(|part| part.to_string()).collect(),
+                rule_none: regex.is_none(),
+                regex: regex.unwrap_or("").to_string(),
+                ignore_case: *ignore_case,
+                color: color.map(str::to_string),
+                extra_rule: serde_json::Map::new(),
+                extra_data,
+            }
         })
         .collect()
 }
@@ -605,6 +664,358 @@ pub fn regex_is_broad(pattern: &str) -> bool {
     re.is_match(&probe)
 }
 
+// ── Category sets ───────────────────────────────────────────────────────────
+//
+// Port of the multi-set model in upstream `util/classes.ts` and
+// `stores/categories.ts`: named sets in the server setting `category_sets`,
+// the priority-ordered selection in `active_set_ids`, and the merged legacy
+// `classes` key kept for every other reader. Acta ships no preset sets, so the
+// preset branches of upstream `loadCategories` are empty by definition here.
+
+/// A named category set, the wire shape of one `category_sets` entry.
+/// `tombstones` are JSON-encoded category paths hidden from secondary sets
+/// when this set is primary.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CategorySet {
+    pub id: String,
+    pub categories: Vec<CatEdit>,
+    pub tombstones: Vec<String>,
+}
+
+/// Upstream keys categories by `JSON.stringify(name)` everywhere.
+pub fn name_key(name: &[String]) -> String {
+    json!(name).to_string()
+}
+
+/// Port of `mergeCategorySets`: first set wins per name; the primary set's
+/// tombstones hide matching names from every secondary set.
+pub fn merge_category_sets(sets: &[&CategorySet]) -> Vec<CatEdit> {
+    let mut seen = std::collections::HashSet::new();
+    let hidden: std::collections::HashSet<&String> = sets
+        .first()
+        .map(|set| set.tombstones.iter().collect())
+        .unwrap_or_default();
+    let mut merged = Vec::new();
+    for (index, set) in sets.iter().enumerate() {
+        for cat in &set.categories {
+            let key = name_key(&cat.name);
+            if !seen.contains(&key) && (index == 0 || !hidden.contains(&key)) {
+                seen.insert(key);
+                merged.push(cat.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// Port of `createMissingParents`: synthesize rule-less parent categories for
+/// any path whose ancestor is missing, recursively.
+pub fn create_missing_parents(classes: &[CatEdit]) -> Vec<CatEdit> {
+    let mut out = classes.to_vec();
+    let mut names: std::collections::HashSet<String> =
+        out.iter().map(|cat| name_key(&cat.name)).collect();
+    let mut index = 0;
+    while index < out.len() {
+        let name = out[index].name.clone();
+        for depth in 1..name.len() {
+            let parent = &name[..depth];
+            let key = name_key(parent);
+            if !names.contains(&key) {
+                names.insert(key);
+                out.push(CatEdit {
+                    name: parent.to_vec(),
+                    rule_none: true,
+                    regex: String::new(),
+                    ignore_case: false,
+                    color: None,
+                    extra_rule: serde_json::Map::new(),
+                    extra_data: serde_json::Map::new(),
+                });
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Active sets in priority order: `active_ids[0]` is primary. The order of the
+/// stored `category_sets` array is unrelated to priority.
+pub fn ordered_active_sets<'a>(
+    sets: &'a [CategorySet],
+    active_ids: &[String],
+) -> Vec<&'a CategorySet> {
+    active_ids
+        .iter()
+        .filter_map(|id| sets.iter().find(|set| &set.id == id))
+        .collect()
+}
+
+/// The effective class list: active sets merged in priority order with
+/// implicit parents synthesized.
+pub fn compute_effective_classes(sets: &[CategorySet], active_ids: &[String]) -> Vec<CatEdit> {
+    create_missing_parents(&merge_category_sets(&ordered_active_sets(sets, active_ids)))
+}
+
+/// Port of `syncToPrimarySet`: copy the current effective classes back into
+/// the primary active set, splitting merged views by provenance. Secondary
+/// sets are never written; names removed from them are masked by tombstones
+/// on the primary set. Returns the recomputed effective classes.
+pub fn sync_to_primary_set(
+    classes: &[CatEdit],
+    sets: &mut [CategorySet],
+    active_ids: &[String],
+) -> Vec<CatEdit> {
+    if active_ids.is_empty() || sets.is_empty() {
+        return classes.to_vec();
+    }
+    let primary_id = active_ids[0].clone();
+    let Some(primary_index) = sets.iter().position(|set| set.id == primary_id) else {
+        return classes.to_vec();
+    };
+    let current = classes.to_vec();
+    if active_ids.len() == 1 {
+        sets[primary_index].categories = current;
+        return compute_effective_classes(sets, active_ids);
+    }
+
+    let primary_names: std::collections::HashSet<String> = sets[primary_index]
+        .categories
+        .iter()
+        .map(|cat| name_key(&cat.name))
+        .collect();
+    let mut secondary: std::collections::HashMap<String, CatEdit> =
+        std::collections::HashMap::new();
+    for id in &active_ids[1..] {
+        if let Some(set) = sets.iter().find(|set| &set.id == id) {
+            for cat in &set.categories {
+                secondary
+                    .entry(name_key(&cat.name))
+                    .or_insert_with(|| cat.clone());
+            }
+        }
+    }
+    let merged = merge_category_sets(&ordered_active_sets(sets, active_ids));
+    let merged_names: std::collections::HashSet<String> =
+        merged.iter().map(|cat| name_key(&cat.name)).collect();
+    let current_names: std::collections::HashSet<String> =
+        current.iter().map(|cat| name_key(&cat.name)).collect();
+    let mut tombstones: std::collections::HashSet<String> =
+        sets[primary_index].tombstones.iter().cloned().collect();
+    for name in secondary.keys() {
+        if merged_names.contains(name) && !current_names.contains(name) {
+            tombstones.insert(name.clone());
+        }
+    }
+    // Explicitly re-adding a hidden name restores it.
+    for name in &current_names {
+        tombstones.remove(name);
+    }
+    sets[primary_index].tombstones = tombstones.into_iter().collect();
+    sets[primary_index].tombstones.sort();
+
+    let mut synthesized: std::collections::HashMap<String, CatEdit> =
+        std::collections::HashMap::new();
+    for cat in create_missing_parents(&merged) {
+        let key = name_key(&cat.name);
+        if !merged_names.contains(&key) {
+            synthesized.insert(key, cat);
+        }
+    }
+
+    sets[primary_index].categories = current
+        .into_iter()
+        .filter(|cat| {
+            let key = name_key(&cat.name);
+            if primary_names.contains(&key) {
+                return true;
+            }
+            let inherited = secondary.get(&key).or_else(|| synthesized.get(&key));
+            // Unchanged inherited copies (and untouched synthesized parents)
+            // stay out of the primary set; everything else becomes an override.
+            inherited != Some(cat)
+        })
+        .collect();
+    compute_effective_classes(sets, active_ids)
+}
+
+pub fn sets_to_json(sets: &[CategorySet]) -> Value {
+    Value::Array(
+        sets.iter()
+            .map(|set| {
+                let mut object = json!({
+                    "id": set.id,
+                    "categories": set.categories.iter().map(CatEdit::to_json).collect::<Vec<_>>(),
+                });
+                if !set.tombstones.is_empty() {
+                    object["tombstones"] = json!(set.tombstones);
+                }
+                object
+            })
+            .collect(),
+    )
+}
+
+pub fn set_from_json(value: &Value) -> Option<CategorySet> {
+    let id = value.get("id")?.as_str()?.to_string();
+    let categories = value
+        .get("categories")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(CatEdit::from_json).collect())
+        .unwrap_or_default();
+    let tombstones = value
+        .get("tombstones")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(CategorySet {
+        id,
+        categories,
+        tombstones,
+    })
+}
+
+pub fn sets_from_json(value: &Value) -> Vec<CategorySet> {
+    value
+        .as_array()
+        .map(|items| items.iter().filter_map(set_from_json).collect())
+        .unwrap_or_default()
+}
+
+// Colors the default categories had before the palette was softened (#1058).
+// Stored installs carry these; they still count as install defaults and are
+// shown in the current default color.
+pub fn legacy_default_color(name: &[String]) -> Option<&'static str> {
+    match name.join(">").as_str() {
+        "Work" => Some("#0F0"),
+        "Media" => Some("#F33"),
+        "Media>Games" => Some("#F80"),
+        "Media>Video" => Some("#F33"),
+        "Media>Social Media" => Some("#FCC400"),
+        "Media>Music" => Some("#A8FC00"),
+        "Comms" => Some("#9FF"),
+        _ => None,
+    }
+}
+
+/// Port of `migrateLegacyDefaultColors`: show stored legacy default colors in
+/// the current default color; keep every color the user picked themselves.
+pub fn migrate_legacy_default_colors(classes: &[CatEdit]) -> Vec<CatEdit> {
+    let defaults = default_classes();
+    classes
+        .iter()
+        .map(|cat| {
+            let Some(legacy) = legacy_default_color(&cat.name) else {
+                return cat.clone();
+            };
+            let matches_legacy = cat
+                .color
+                .as_deref()
+                .is_some_and(|color| color.eq_ignore_ascii_case(legacy));
+            if !matches_legacy {
+                return cat.clone();
+            }
+            let current = defaults
+                .iter()
+                .find(|reference| reference.name == cat.name)
+                .and_then(|reference| reference.color.clone());
+            match current {
+                Some(color) => CatEdit {
+                    color: Some(color),
+                    ..cat.clone()
+                },
+                None => cat.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Port of `loadCategories` minus the preset branches (Acta ships no presets,
+/// so upstream's preset list is empty by definition): stored sets win, the
+/// legacy flat `classes` setting is wrapped into the `default` set, and the
+/// selection never dangles.
+pub fn load_category_sets(
+    sets_value: &Value,
+    active_ids_value: &Value,
+    classes_value: &Value,
+) -> (Vec<CategorySet>, Vec<String>) {
+    let stored = sets_from_json(sets_value);
+    let (mut sets, mut active_ids) = if !stored.is_empty() {
+        let sets = stored
+            .into_iter()
+            .map(|set| CategorySet {
+                categories: migrate_legacy_default_colors(&set.categories),
+                ..set
+            })
+            .collect::<Vec<_>>();
+        let ids: Vec<String> = active_ids_value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let first = sets.first().map(|set| set.id.clone()).unwrap_or_default();
+        let ids = if ids.is_empty() { vec![first] } else { ids };
+        (sets, ids)
+    } else {
+        // In JS an empty stored array is truthy, so a deliberately empty
+        // `classes` list stays empty; only a missing key yields the defaults.
+        let legacy = if classes_value.is_array() {
+            parse_classes(classes_value)
+        } else {
+            default_classes()
+        };
+        let set = CategorySet {
+            id: "default".into(),
+            categories: migrate_legacy_default_colors(&legacy),
+            tombstones: Vec::new(),
+        };
+        (vec![set], vec!["default".to_string()])
+    };
+    if sets.is_empty() {
+        sets.push(CategorySet {
+            id: "default".into(),
+            categories: default_classes(),
+            tombstones: Vec::new(),
+        });
+    }
+    active_ids.retain(|id| sets.iter().any(|set| &set.id == id));
+    if active_ids.is_empty() {
+        active_ids = vec![sets[0].id.clone()];
+    }
+    (sets, active_ids)
+}
+
+/// Category-set state loaded from server settings, ready for the editor.
+pub struct LoadedCategories {
+    pub sets: Vec<CategorySet>,
+    pub active_ids: Vec<String>,
+    pub classes: Vec<CatEdit>,
+}
+
+/// Load the effective editing state from server settings the way upstream's
+/// store `load()` does: sets plus the merged, parent-completed class list.
+pub fn load_editor_state(s: &AppState) -> LoadedCategories {
+    let (sets, active_ids) = load_category_sets(
+        &effective(s, "category_sets"),
+        &effective(s, "active_set_ids"),
+        &effective(s, "classes"),
+    );
+    let classes = compute_effective_classes(&sets, &active_ids);
+    LoadedCategories {
+        sets,
+        active_ids,
+        classes,
+    }
+}
+
 fn small_button(
     key: impl Into<String>,
     label: impl Into<String>,
@@ -763,7 +1174,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     let editor = &mut s.pages.category_builder.editor;
                     if let Some(classes) = &mut editor.classes {
                         let mut name = cat_name_for_child.clone();
-                        name.push("New category".into());
+                        name.push("New class".into());
                         // Unique default name, as upstream (#702)
                         let mut counter = 2;
                         while classes.iter().any(|c| c.name == name) {
@@ -775,7 +1186,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         classes.push(CatEdit {
                             name: name.clone(),
                             rule_none: false,
-                            regex: "unregexed-rule".into(),
+                            regex: "FILL ME".into(),
                             ignore_case: false,
                             color: None,
                             extra_rule: serde_json::Map::new(),
@@ -784,7 +1195,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         editor.dirty = true;
                         let new_key = name.join("\u{1}");
                         editor.edit_name = TextEdit::new(name.join(" ➤ "));
-                        editor.edit_regex = TextEdit::new("unregexed-rule");
+                        editor.edit_regex = TextEdit::new("FILL ME");
                         editor.edit_ignore_case = false;
                         editor.edit_color = None;
                         editor.editing = Some(new_key);
@@ -945,15 +1356,37 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             }
                             editor.status.clear();
                             if let Some(classes) = &mut editor.classes {
+                                let old_name = classes
+                                    .iter()
+                                    .find(|c| c.key() == key_for_apply)
+                                    .map(|c| c.name.clone());
                                 if let Some(cat) =
                                     classes.iter_mut().find(|c| c.key() == key_for_apply)
                                 {
-                                    cat.name = new_name;
+                                    cat.name = new_name.clone();
                                     cat.regex = editor.edit_regex.text.clone();
                                     cat.rule_none = editor.edit_regex.text.trim().is_empty();
                                     cat.ignore_case = editor.edit_ignore_case;
                                     cat.color = editor.edit_color.clone();
                                     editor.dirty = true;
+                                }
+                                // Upstream `updateClass`: renaming a parent renames its
+                                // children too, matching only strictly deeper paths with
+                                // the exact old prefix (never same-length siblings, #702).
+                                if let Some(old_name) = old_name {
+                                    let depth = old_name.len();
+                                    if old_name != new_name {
+                                        for child in classes.iter_mut() {
+                                            if child.name.len() > depth
+                                                && child.name[..depth] == old_name[..]
+                                            {
+                                                let tail: Vec<String> =
+                                                    child.name[depth..].to_vec();
+                                                child.name =
+                                                    new_name.iter().cloned().chain(tail).collect();
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             editor.editing = None;
@@ -981,13 +1414,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .ensure_loaded(server_classes);
                             let editor = &mut s.pages.category_builder.editor;
                             if let Some(classes) = &mut editor.classes {
-                                let prefix: Vec<String> =
-                                    key_for_delete2.split('\u{1}').map(str::to_string).collect();
-                                classes.retain(|c| {
-                                    !(c.key() == key_for_delete2
-                                        || (c.name.len() > prefix.len()
-                                            && c.name[..prefix.len()] == prefix[..]))
-                                });
+                                // Upstream `removeClass` deletes only the category
+                                // itself; orphaned children keep their path and the
+                                // missing parent is synthesized again implicitly.
+                                classes.retain(|c| c.key() != key_for_delete2);
                                 editor.dirty = true;
                             }
                             editor.editing = None;
@@ -1038,7 +1468,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     .ensure_loaded(server_classes);
                 let editor = &mut s.pages.category_builder.editor;
                 if let Some(classes) = &mut editor.classes {
-                    let mut name = vec!["New category".to_string()];
+                    let mut name = vec!["New class".to_string()];
                     let mut counter = 2;
                     while classes.iter().any(|c| c.name == name) {
                         name = vec![format!("New category ({counter})")];
@@ -1047,7 +1477,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     classes.push(CatEdit {
                         name: name.clone(),
                         rule_none: false,
-                        regex: "unregexed-rule".into(),
+                        regex: "FILL ME".into(),
                         ignore_case: false,
                         color: None,
                         extra_rule: serde_json::Map::new(),
@@ -1056,7 +1486,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     editor.dirty = true;
                     let key = name.join("\u{1}");
                     editor.edit_name = TextEdit::new(name.join(" ➤ "));
-                    editor.edit_regex = TextEdit::new("unregexed-rule");
+                    editor.edit_regex = TextEdit::new("FILL ME");
                     editor.edit_ignore_case = false;
                     editor.edit_color = None;
                     editor.editing = Some(key);
@@ -1415,5 +1845,221 @@ mod tests {
         assert!(editor.dirty);
         assert!(editor.classes.is_some());
         assert_eq!(editor.status, "Failed to save categories: offline");
+    }
+
+    fn catpath(path: &[&str]) -> super::CatEdit {
+        super::CatEdit {
+            name: path.iter().map(|s| s.to_string()).collect(),
+            rule_none: true,
+            regex: String::new(),
+            ignore_case: false,
+            color: None,
+            extra_rule: serde_json::Map::new(),
+            extra_data: serde_json::Map::new(),
+        }
+    }
+
+    fn set(id: &str, cats: Vec<super::CatEdit>) -> super::CategorySet {
+        super::CategorySet {
+            id: id.into(),
+            categories: cats,
+            tombstones: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn merge_first_set_wins_per_name() {
+        let a = set("a", vec![catpath(&["Work"]), catpath(&["Media"])]);
+        let b = set("b", vec![catpath(&["Work"]), catpath(&["Play"])]);
+        let merged = super::merge_category_sets(&[&a, &b]);
+        let names: Vec<_> = merged.iter().map(|c| c.name.join(">")).collect();
+        assert_eq!(names, vec!["Work", "Media", "Play"]);
+    }
+
+    #[test]
+    fn tombstones_hide_secondary_names() {
+        let mut a = set("a", vec![catpath(&["Work"])]);
+        a.tombstones = vec![super::name_key(&["Media".to_string()])];
+        let b = set("b", vec![catpath(&["Media"])]);
+        let merged = super::merge_category_sets(&[&a, &b]);
+        assert!(merged.iter().all(|c| c.name != ["Media"]));
+    }
+
+    #[test]
+    fn missing_parents_are_synthesized_recursively() {
+        let classes = vec![catpath(&["A", "B", "C"])];
+        let out = super::create_missing_parents(&classes);
+        assert!(out.iter().any(|c| c.name == ["A"]));
+        assert!(out.iter().any(|c| c.name == ["A", "B"]));
+        assert!(out.iter().all(|c| c.rule_none || c.name == ["A", "B", "C"]));
+    }
+
+    #[test]
+    fn single_set_sync_copies_all_classes() {
+        let mut sets = vec![set("default", vec![])];
+        let ids = vec!["default".to_string()];
+        let classes = vec![catpath(&["Work"]), catpath(&["Work", "Programming"])];
+        super::sync_to_primary_set(&classes, &mut sets, &ids);
+        assert_eq!(sets[0].categories.len(), 2);
+    }
+
+    #[test]
+    fn multi_set_sync_keeps_unchanged_inherited_out_of_primary() {
+        let shared = catpath(&["Media"]);
+        let mut sets = vec![
+            set("primary", vec![catpath(&["Work"])]),
+            set("secondary", vec![shared.clone()]),
+        ];
+        let ids = vec!["primary".to_string(), "secondary".to_string()];
+        let mut classes = vec![catpath(&["Work"]), shared.clone()];
+        // An edit to the secondary's category becomes a primary override.
+        let mut edited = shared.clone();
+        edited.color = Some("#123456".into());
+        classes.push(edited.clone());
+        classes.retain(|c| c.name != ["Media"] || c.color.is_some());
+        super::sync_to_primary_set(&classes, &mut sets, &ids);
+        assert!(
+            sets[0]
+                .categories
+                .iter()
+                .any(|c| c.name == ["Media"] && c.color.as_deref() == Some("#123456"))
+        );
+        assert!(sets[1].categories.iter().any(|c| c.name == ["Media"]));
+    }
+
+    #[test]
+    fn multi_set_sync_drops_unchanged_inherited_from_primary() {
+        let shared = catpath(&["Media"]);
+        let mut sets = vec![
+            set("primary", vec![catpath(&["Work"])]),
+            set("secondary", vec![shared.clone()]),
+        ];
+        let ids = vec!["primary".to_string(), "secondary".to_string()];
+        let classes = vec![catpath(&["Work"]), shared];
+        super::sync_to_primary_set(&classes, &mut sets, &ids);
+        assert!(sets[0].categories.iter().all(|c| c.name != ["Media"]));
+    }
+
+    #[test]
+    fn deleting_secondary_name_writes_tombstone() {
+        let shared = catpath(&["Media"]);
+        let mut sets = vec![
+            set("primary", vec![catpath(&["Work"])]),
+            set("secondary", vec![shared]),
+        ];
+        let ids = vec!["primary".to_string(), "secondary".to_string()];
+        // The merged view no longer contains Media: it was deleted locally.
+        let classes = vec![catpath(&["Work"])];
+        super::sync_to_primary_set(&classes, &mut sets, &ids);
+        assert_eq!(
+            sets[0].tombstones,
+            vec![super::name_key(&["Media".to_string()])]
+        );
+        // And the merged view keeps it hidden.
+        let merged = super::merge_category_sets(&super::ordered_active_sets(&sets, &ids));
+        assert!(merged.iter().all(|c| c.name != ["Media"]));
+    }
+
+    #[test]
+    fn readding_tombstoned_name_clears_mask() {
+        let mut primary = set("primary", vec![catpath(&["Work"])]);
+        primary.tombstones = vec![super::name_key(&["Media".to_string()])];
+        let mut sets = vec![primary, set("secondary", vec![catpath(&["Media"])])];
+        let ids = vec!["primary".to_string(), "secondary".to_string()];
+        let classes = vec![catpath(&["Work"]), catpath(&["Media"])];
+        super::sync_to_primary_set(&classes, &mut sets, &ids);
+        assert!(sets[0].tombstones.is_empty());
+    }
+
+    #[test]
+    fn load_wraps_legacy_classes_into_default_set() {
+        let legacy = json!([{"name":["Work"],"rule":{"type":"regex","regex":"x"}}]);
+        let (sets, ids) = super::load_category_sets(&json!(null), &json!(null), &legacy);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].id, "default");
+        assert_eq!(ids, vec!["default"]);
+        assert_eq!(sets[0].categories[0].regex, "x");
+    }
+
+    #[test]
+    fn load_without_anything_yields_defaults() {
+        let (sets, ids) = super::load_category_sets(&json!(null), &json!(null), &json!(null));
+        assert_eq!(sets[0].id, "default");
+        assert!(!sets[0].categories.is_empty());
+        assert_eq!(ids, vec!["default"]);
+    }
+
+    #[test]
+    fn stored_empty_classes_stay_empty() {
+        let (sets, _) = super::load_category_sets(&json!(null), &json!(null), &json!([]));
+        assert!(sets[0].categories.is_empty());
+    }
+
+    #[test]
+    fn stored_sets_win_and_dangling_ids_are_filtered() {
+        let stored = json!([
+            {"id":"mine","categories":[{"name":["X"],"rule":{"type":"none"}}]},
+        ]);
+        let (sets, ids) = super::load_category_sets(&stored, &json!(["gone"]), &json!(null));
+        assert_eq!(sets[0].id, "mine");
+        assert_eq!(ids, vec!["mine"]);
+    }
+
+    #[test]
+    fn legacy_default_colors_migrate_to_current_palette() {
+        let mut work = catpath(&["Work"]);
+        work.color = Some("#0F0".into());
+        let migrated = super::migrate_legacy_default_colors(&[work]);
+        assert_eq!(migrated[0].color.as_deref(), Some("#4ADE80"));
+        // A user-picked color is kept.
+        let mut custom = catpath(&["Work"]);
+        custom.color = Some("#010203".into());
+        let migrated = super::migrate_legacy_default_colors(&[custom]);
+        assert_eq!(migrated[0].color.as_deref(), Some("#010203"));
+    }
+
+    #[test]
+    fn sets_wire_round_trip_preserves_tombstones() {
+        let mut s = set("a", vec![catpath(&["Work"])]);
+        s.tombstones = vec![super::name_key(&["Media".to_string()])];
+        let value = super::sets_to_json(&[s.clone()]);
+        let back = super::sets_from_json(&value);
+        assert_eq!(back, vec![s]);
+    }
+
+    #[test]
+    fn none_rule_strips_extras_on_serialize() {
+        let mut c = cat("code");
+        c.rule_none = true;
+        c.extra_rule.insert("priority".into(), json!(5));
+        let out = c.to_json();
+        assert_eq!(out["rule"], json!({"type":"none"}));
+    }
+
+    #[test]
+    fn empty_select_keys_never_reach_the_wire() {
+        let mut c = cat("code");
+        c.extra_rule.insert("select_keys".into(), json!([]));
+        let out = c.to_json();
+        assert!(out["rule"].get("select_keys").is_none());
+    }
+
+    #[test]
+    fn priority_and_select_keys_accessors_normalize() {
+        let mut c = cat("code");
+        c.extra_rule.insert("weight".into(), json!(3));
+        c.extra_rule
+            .insert("select_keys".into(), json!(["app", "app", ""]));
+        assert_eq!(c.priority(), Some(3));
+        assert_eq!(c.select_keys(), Some(vec!["app".to_string()]));
+    }
+
+    #[test]
+    fn work_default_carries_productivity_score() {
+        let work = super::default_classes()
+            .into_iter()
+            .find(|c| c.name == ["Work"])
+            .unwrap();
+        assert_eq!(work.score(), Some(&json!(10)));
     }
 }
