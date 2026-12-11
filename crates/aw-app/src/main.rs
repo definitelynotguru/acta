@@ -914,7 +914,9 @@ fn main() {
     }
 
     let update_auto_download = config.updates.auto_download;
-    let updates_enabled = !headless;
+    // Upstream installs its one-shot updater check in full GUI setup; daemon
+    // and mini modes bypass that setup entirely.
+    let updates_enabled = !headless && !mini;
     let app = App::new(spec())
         .args(rune_args)
         .settle_ready(std::time::Duration::from_secs(5), |s| {
