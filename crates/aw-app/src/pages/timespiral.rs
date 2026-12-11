@@ -1,7 +1,7 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Duration, Local, Timelike, Utc};
-use rune::{Cx, El, LineCap, Shape, canvas, el, row, text};
+use rune::{Cx, El, Latest, LineCap, Shape, canvas, el, row, text};
 
 use crate::AppState;
 use crate::model::{Load, data_string};
@@ -16,6 +16,7 @@ pub struct State {
     pub events: Vec<Event>,
     pub error: Option<String>,
     pub width: f32,
+    pub loader: Latest<(String, Vec<Event>, Option<String>)>,
 }
 
 fn local_start_of_day(ts: DateTime<Utc>) -> DateTime<Utc> {
@@ -317,28 +318,31 @@ pub fn refresh_timespiral(s: &mut AppState) {
         })
     };
     let Some(bucket_id) = bucket_id else {
+        s.pages.timespiral.loader.cancel();
         s.pages.timespiral.events_bucket = None;
         s.pages.timespiral.events.clear();
         return;
     };
+    s.pages.timespiral.events_bucket = None;
+    s.pages.timespiral.events.clear();
+    s.pages.timespiral.error = None;
     let start = Utc::now() - Duration::days(7);
-    match crate::api::client_for(&s.server_url).and_then(|client| {
-        client
-            .get_events(&bucket_id, Some(start), None, None)
-            .map_err(|err| err.to_string())
-    }) {
-        Ok(mut events) => {
-            events.sort_by_key(|event| event.timestamp);
-            s.pages.timespiral.events = events;
-            s.pages.timespiral.events_bucket = Some(bucket_id);
-            s.pages.timespiral.error = None;
-        }
-        Err(err) => {
-            s.pages.timespiral.events.clear();
-            s.pages.timespiral.events_bucket = Some(bucket_id);
-            s.pages.timespiral.error = Some(err);
-        }
-    }
+    s.pages.timespiral.loader.request(
+        (s.server_url.clone(), bucket_id, start),
+        |(server_url, bucket_id, start)| match crate::api::client_for(&server_url).and_then(
+            |client| {
+                client
+                    .get_events(&bucket_id, Some(start), None, None)
+                    .map_err(|err| err.to_string())
+            },
+        ) {
+            Ok(mut events) => {
+                events.sort_by_key(|event| event.timestamp);
+                (bucket_id, events, None)
+            }
+            Err(err) => (bucket_id, Vec::new(), Some(err)),
+        },
+    );
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -400,6 +404,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if let Some(error) = &s.pages.timespiral.error {
             root = root.child(
                 warning_alert(format!("Could not load timespiral events: {error}"), t).mt(8.0),
+            );
+        }
+        if s.pages.timespiral.loader.is_pending() {
+            root = root.child(
+                row()
+                    .center_y()
+                    .gap(8.0)
+                    .mt(8.0)
+                    .child(text("◌").font(type_::BODY).color(t.text_muted))
+                    .child(
+                        text("Loading timespiral events…")
+                            .font(type_::LABEL)
+                            .color(t.text_muted),
+                    ),
             );
         }
         // Timespiral.vue's svg is max-width:600px but otherwise left-aligned in
