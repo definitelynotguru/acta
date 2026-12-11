@@ -9,6 +9,9 @@ pub struct EmbeddedServerOptions<'a> {
     pub host: &'a str,
     pub port: u16,
     pub database_path: Option<std::path::PathBuf>,
+    /// Test/embedding override for `[auth] api_key`. `Some("")` disables a
+    /// key loaded from the user config, matching upstream's empty-key rule.
+    pub api_key: Option<String>,
 }
 
 impl<'a> EmbeddedServerOptions<'a> {
@@ -18,6 +21,7 @@ impl<'a> EmbeddedServerOptions<'a> {
             host,
             port,
             database_path: None,
+            api_key: None,
         }
     }
 }
@@ -98,12 +102,16 @@ pub fn spawn_embedded_controlled(
         host,
         port,
         database_path,
+        api_key: api_key_override,
     } = options;
     if host != "127.0.0.1" && host != "localhost" {
         return Err("embedded server currently supports loopback hosts only".into());
     }
 
     let mut server_config = config::create_config(profile, None);
+    if let Some(api_key) = api_key_override {
+        server_config.auth.api_key = Some(api_key);
+    }
     let api_key = server_config
         .auth
         .api_key

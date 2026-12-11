@@ -1167,3 +1167,58 @@ fn matrix_cors_host_header_and_default_authentication_surface() {
 
     server.shutdown();
 }
+
+
+#[test]
+fn matrix_api_key_authentication_surface() {
+    let _guard = test_lock();
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("matrix-auth.db"));
+    options.api_key = Some("matrix-secret".to_string());
+    let embedded = spawn_embedded_controlled(options).expect("spawn authenticated server");
+    let server = MatrixServer {
+        server: Some(embedded),
+        base: format!("http://127.0.0.1:{port}"),
+        port,
+        client: Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("reqwest client"),
+        _tempdir: tempdir,
+    };
+
+    // `/api/0/info` is intentionally public so clients can discover the server.
+    assert_status(&server.get("/api/0/info"), 200);
+
+    for request in [
+        server.client.get(server.url("/api/0/buckets/")),
+        server
+            .client
+            .get(server.url("/api/0/buckets/"))
+            .header(reqwest::header::AUTHORIZATION, "Bearer definitely-wrong"),
+        server
+            .client
+            .get(server.url("/api/0/buckets/"))
+            .header(reqwest::header::AUTHORIZATION, "Basic matrix-secret"),
+    ] {
+        let response = request.send().expect("auth probe");
+        assert_error(
+            response,
+            401,
+            "Missing or invalid API key. Set 'Authorization: Bearer <key>' header.",
+        );
+    }
+
+    let response = server
+        .client
+        .get(server.url("/api/0/buckets/"))
+        .header(reqwest::header::AUTHORIZATION, "Bearer matrix-secret")
+        .send()
+        .expect("correct auth probe");
+    assert_status(&response, 200);
+
+    server.shutdown();
+}
