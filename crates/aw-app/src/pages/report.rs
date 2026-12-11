@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
+use rune::tok::TextStyle;
 use rune::{
     Color, Cursor, Cx, El, Key, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, row, spacer,
     text,
@@ -13,9 +14,7 @@ use serde_json::json;
 use crate::AppState;
 use crate::api::{client_for, local_day_range};
 use crate::model::{data_string, event_seconds};
-use crate::pages::query::controls::{
-    AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, localized_summary_chart, small_button,
-};
+use crate::pages::query::controls::{AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, small_button};
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
 
@@ -301,11 +300,10 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
 }
 
 fn generate_report(s: &mut AppState) {
-    {
-        let state = &s.pages.report;
-        state.error.borrow_mut().clear();
-        state.query_ms.borrow_mut().take();
-    }
+    // Upstream does not clear a prior error when generation starts: the error
+    // is replaced by a failure and cleared only by a successful result. The
+    // previous successful result and query time likewise remain visible while
+    // the new request is in flight.
     let prepared = match prepare_report(s) {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -363,16 +361,21 @@ pub(crate) fn apply_result(
     }
     match result {
         Ok((events, query_ms, period_start, period_end)) => {
+            let primary_window = report_timeline_window_extent(&events, 500);
+            let secondary_window = report_timeline_window_extent(&events, usize::MAX);
             *state.result.borrow_mut() = events;
             *state.result_period.borrow_mut() = Some((period_start, period_end));
             *state.query_ms.borrow_mut() = Some(query_ms);
-            state.timeline_view_start = Some(period_start);
-            state.timeline_view_end = Some(period_end);
+            let (primary_start, primary_end) = primary_window.unwrap_or((period_start, period_end));
+            state.timeline_view_start = Some(primary_start);
+            state.timeline_view_end = Some(primary_end);
             state.timeline_selected_event = None;
             state.timeline_selected_key = None;
             state.timeline_drag_origin = None;
-            state.secondary_timeline_view_start = Some(period_start);
-            state.secondary_timeline_view_end = Some(period_end);
+            let (secondary_start, secondary_end) =
+                secondary_window.unwrap_or((period_start, period_end));
+            state.secondary_timeline_view_start = Some(secondary_start);
+            state.secondary_timeline_view_end = Some(secondary_end);
             state.secondary_timeline_selected_event = None;
             state.secondary_timeline_selected_key = None;
             state.secondary_timeline_drag_origin = None;
@@ -380,18 +383,10 @@ pub(crate) fn apply_result(
             state.error.borrow_mut().clear();
         }
         Err(err) => {
-            state.result.borrow_mut().clear();
-            state.result_period.borrow_mut().take();
-            state.timeline_view_start = None;
-            state.timeline_view_end = None;
-            state.timeline_selected_event = None;
-            state.timeline_selected_key = None;
-            state.timeline_drag_origin = None;
-            state.secondary_timeline_view_start = None;
-            state.secondary_timeline_view_end = None;
-            state.secondary_timeline_selected_event = None;
-            state.secondary_timeline_selected_key = None;
-            state.secondary_timeline_drag_origin = None;
+            // Report.vue assigns `this.result` only after a successful query. A
+            // failed regeneration therefore leaves the previous events, chart,
+            // timeline windows and selections on screen while the error alert is
+            // shown above the controls.
             *state.error.borrow_mut() = err;
         }
     }
@@ -411,7 +406,36 @@ fn csv_cell(value: &str) -> String {
     } else {
         value.to_string()
     };
-    format!("\"{}\"", neutral.replace('"', "\"\""))
+    let escaped = neutral.replace('"', "\"\"");
+    // PapaParse quotes formula-neutralized values, delimiters, CR/LF/quotes,
+    // a byte-order mark, and cells whose first or last character is a literal
+    // space. Otherwise ordinary text remains unquoted.
+    let needs_quotes = formula_like
+        || escaped.contains(',')
+        || escaped.contains('\r')
+        || escaped.contains('\n')
+        || escaped.contains('"')
+        || escaped.contains('\u{feff}')
+        || escaped.starts_with(' ')
+        || escaped.ends_with(' ');
+    if needs_quotes {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
+}
+
+fn js_csv_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(value) => value.clone(),
+        serde_json::Value::Array(items) => {
+            items.iter().map(js_csv_value).collect::<Vec<_>>().join(",")
+        }
+        serde_json::Value::Object(_) => "[object Object]".into(),
+        serde_json::Value::Bool(value) => value.to_string(),
+        serde_json::Value::Number(value) => js_json_number(value),
+    }
 }
 
 fn category_csv_value(event: &Event) -> String {
@@ -421,42 +445,133 @@ fn category_csv_value(event: &Event) -> String {
         .data
         .get("$category")
         .and_then(|value| value.as_array())
-        .map(|parts| {
-            parts
-                .iter()
-                .filter_map(|part| part.as_str())
-                .collect::<Vec<_>>()
-                .join(",")
-        })
+        .map(|parts| parts.iter().map(js_csv_value).collect::<Vec<_>>().join(","))
         .unwrap_or_default()
 }
 
 fn report_csv(events: &[Event]) -> String {
-    let mut out = String::from("timestamp,duration,category,app,title\n");
+    let mut rows = vec!["timestamp,duration,category,app,title".to_string()];
     for event in events {
         let category = category_csv_value(event);
-        out.push_str(
-            &[
+        rows.push(
+            [
                 event.timestamp.to_rfc3339(),
                 event_seconds(event).to_string(),
                 csv_cell(&category),
-                csv_cell(data_string(event, "app").unwrap_or("")),
-                csv_cell(data_string(event, "title").unwrap_or("")),
+                csv_cell(&event.data.get("app").map(js_csv_value).unwrap_or_default()),
+                csv_cell(
+                    &event
+                        .data
+                        .get("title")
+                        .map(js_csv_value)
+                        .unwrap_or_default(),
+                ),
             ]
             .join(","),
         );
-        out.push('\n');
     }
-    out
+    // PapaParse's default newline is CRLF and it does not append a trailing
+    // newline after the final record. Its object-with-fields empty-data edge
+    // does leave one CRLF after the header.
+    if events.is_empty() {
+        rows[0].push_str("\r\n");
+    }
+    rows.join("\r\n")
 }
 
-fn shade(color: Color, factor: f32) -> Color {
+fn encoded_srgb_channels(color: Color) -> [f64; 3] {
+    [
+        f64::from(rune::color::srgb_encode(color.r).clamp(0.0, 1.0)),
+        f64::from(rune::color::srgb_encode(color.g).clamp(0.0, 1.0)),
+        f64::from(rune::color::srgb_encode(color.b).clamp(0.0, 1.0)),
+    ]
+}
+
+fn color_from_srgb_channels(r: f64, g: f64, b: f64, a: f64) -> Color {
+    let channel = |value: f64| rune::color::srgb_decode((value.clamp(0.0, 255.0) / 255.0) as f32);
     Color {
-        r: color.r * factor,
-        g: color.g * factor,
-        b: color.b * factor,
-        a: color.a,
+        r: channel(r),
+        g: channel(g),
+        b: channel(b),
+        a: a.clamp(0.0, 1.0) as f32,
     }
+}
+
+fn rgb_to_hsl_degrees(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let min = r.min(g).min(b);
+    let max = r.max(g).max(b);
+    let delta = max - min;
+    let mut hue = if delta == 0.0 {
+        0.0
+    } else if r == max {
+        (g - b) / delta
+    } else if g == max {
+        2.0 + (b - r) / delta
+    } else {
+        4.0 + (r - g) / delta
+    };
+    hue = (hue * 60.0).min(360.0);
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    let lightness = (min + max) / 2.0;
+    let saturation = if delta == 0.0 {
+        0.0
+    } else if lightness <= 0.5 {
+        delta / (max + min)
+    } else {
+        delta / (2.0 - max - min)
+    };
+    (hue, saturation * 100.0, lightness * 100.0)
+}
+
+fn hsl_to_rgb_channels(h: f64, s: f64, l: f64) -> [f64; 3] {
+    let h = h / 360.0;
+    let s = s / 100.0;
+    let l = l / 100.0;
+    if s == 0.0 {
+        let value = l * 255.0;
+        return [value, value, value];
+    }
+    let t2 = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let t1 = 2.0 * l - t2;
+    let mut rgb = [0.0; 3];
+    for (index, value) in rgb.iter_mut().enumerate() {
+        let mut t3 = h + (1.0 - index as f64) / 3.0;
+        if t3 < 0.0 {
+            t3 += 1.0;
+        }
+        if t3 > 1.0 {
+            t3 -= 1.0;
+        }
+        let channel = if 6.0 * t3 < 1.0 {
+            t1 + (t2 - t1) * 6.0 * t3
+        } else if 2.0 * t3 < 1.0 {
+            t2
+        } else if 3.0 * t3 < 2.0 {
+            t1 + (t2 - t1) * (2.0 / 3.0 - t3) * 6.0
+        } else {
+            t1
+        };
+        *value = channel * 255.0;
+    }
+    rgb
+}
+
+/// The `color` package's `.darken(ratio)` used for vis item borders: reduce
+/// HSL lightness by that proportion in encoded sRGB space, then convert back.
+fn upstream_darken(color: Color, ratio: f64) -> Color {
+    let [r, g, b] = encoded_srgb_channels(color);
+    let (h, s, l) = rgb_to_hsl_degrees(r, g, b);
+    let l = l - l * ratio;
+    let [r, g, b] = hsl_to_rgb_channels(h, s, l);
+    let mut darkened = color_from_srgb_channels(r, g, b, f64::from(color.a));
+    darkened.a = color.a;
+    darkened
 }
 
 /// JavaScript's `hashcode` from `util/color.ts`, including UTF-16 code units
@@ -488,9 +603,9 @@ fn upstream_color_from_string(value: &str) -> Color {
         "javascript" => return rgb(255, 102, 187),
         "localhost" | "uncategorized" => return rgb(204, 204, 204),
         "github.com" => return rgb(238, 187, 255),
-        "stackoverflow.com" => return rgb(248, 169, 100),
+        "stackoverflow.com" => return rgb(248, 174, 116),
         "google.com" | "google.se" => return rgb(0, 170, 255),
-        "messenger.com" | "facebook.com" => return rgb(137, 154, 196),
+        "messenger.com" | "facebook.com" => return rgb(116, 143, 201),
         _ => {}
     }
     const PALETTE: [(u8, u8, u8); 4] = [
@@ -504,6 +619,30 @@ fn upstream_color_from_string(value: &str) -> Color {
     rgb(r, g, b)
 }
 
+/// JavaScript string slicing counts UTF-16 code units. When a slice ends after
+/// the first half of a surrogate pair, browsers expose that unrepresentable
+/// half-surrogate as U+FFFD; mirror that closest representable behavior.
+fn js_utf16_prefix(value: &str, max_units: usize) -> String {
+    let mut units = 0;
+    let mut out = String::new();
+    for ch in value.chars() {
+        let len = ch.len_utf16();
+        if units + len <= max_units {
+            units += len;
+            out.push(ch);
+        } else {
+            // JavaScript can keep the first half of a surrogate pair in the
+            // sliced string. HTML/SVG text rendering exposes that lone
+            // surrogate as U+FFFD, the closest representable Rust scalar.
+            if len == 2 && units < max_units {
+                out.push('\u{fffd}');
+            }
+            break;
+        }
+    }
+    out
+}
+
 /// `getTitleAttr` for the placeholder `{type: 'search'}` bucket upstream
 /// creates when Report passes bare events to VisTimeline.
 fn report_title_attr(event: &Event) -> String {
@@ -513,7 +652,7 @@ fn report_title_attr(event: &Event) -> String {
     if event.data.len() == 1
         && let Some(value) = event.data.values().next().and_then(|value| value.as_str())
     {
-        return value.chars().take(50).collect();
+        return js_utf16_prefix(value, 50);
     }
     String::new()
 }
@@ -561,24 +700,32 @@ struct ReportTimelineItem {
     event: Event,
     start_ms: i64,
     end_ms: i64,
+    /// Index in the caller's event array before chronological sorting. This is
+    /// the fallback component vis-timeline uses in item ids for events without
+    /// a datastore id.
+    source_index: usize,
     lane: usize,
 }
 
-/// Index report events for drawing. This mirrors upstream's first-500 slice,
-/// chronological ordering, invalid/short-event filtering, and adds the lane
-/// assignment vis-timeline effectively needs in Rune: overlapping events get
-/// the first lane whose previous event has ended, while touching events share.
-fn report_timeline_items(events: &[Event]) -> (Vec<ReportTimelineItem>, usize) {
+/// Index report events for drawing. This mirrors upstream's caller-visible
+/// slice, chronological ordering, invalid/short-event filtering and stable item
+/// identity. The provisional temporal lane assigned here is refined for the
+/// actual viewport by `assign_visible_timeline_lanes` before painting.
+fn report_timeline_items_limited(
+    events: &[Event],
+    limit: usize,
+) -> (Vec<ReportTimelineItem>, usize) {
     let mut ordered = events
         .iter()
-        .take(500)
-        .filter(|event| event_seconds(event) > 1.0)
-        .cloned()
+        .take(limit)
+        .enumerate()
+        .filter(|(_, event)| event_seconds(event) > 1.0)
+        .map(|(index, event)| (index, event.clone()))
         .collect::<Vec<_>>();
-    ordered.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    ordered.sort_by(|(_, a), (_, b)| a.timestamp.cmp(&b.timestamp));
     let mut lane_ends = Vec::<i64>::new();
     let mut items = Vec::new();
-    for event in ordered {
+    for (source_index, event) in ordered {
         let start_ms = event.timestamp.timestamp_millis();
         let end_ms = start_ms + (event_seconds(&event) * 1000.0).round() as i64;
         if end_ms <= start_ms {
@@ -596,10 +743,100 @@ fn report_timeline_items(events: &[Event]) -> (Vec<ReportTimelineItem>, usize) {
             event,
             start_ms,
             end_ms,
+            source_index,
             lane,
         });
     }
     (items, lane_ends.len().max(1))
+}
+
+fn report_timeline_items(events: &[Event]) -> (Vec<ReportTimelineItem>, usize) {
+    report_timeline_items_limited(events, 500)
+}
+
+fn report_timeline_item_key(instance_key: &str, item: &ReportTimelineItem) -> String {
+    if let Some(id) = item.event.id {
+        format!("report-timeline-item-{instance_key}-id-{id}")
+    } else {
+        format!(
+            "report-timeline-item-{instance_key}-{}-{}",
+            item.event.timestamp.timestamp_millis(),
+            item.source_index
+        )
+    }
+}
+
+/// Assign lanes for the currently visible window using vis-timeline's spatial
+/// collision rule. Horizontal collision is measured in pixels and includes the
+/// default ten-pixel item margin, so chronologically touching events can still
+/// require separate lanes when zoomed out, while the same events can collapse
+/// back onto one lane when zooming in creates a wide enough gap. Items outside
+/// the window do not participate in the group's height or lane placement.
+fn assign_visible_timeline_lanes(
+    items: &mut [ReportTimelineItem],
+    view_start: DateTime<Utc>,
+    view_end: DateTime<Utc>,
+    plot_w: f32,
+) -> usize {
+    let range_ms = (view_end - view_start).num_milliseconds().max(1) as f64;
+    let x_for =
+        |ms: i64| (ms - view_start.timestamp_millis()) as f64 / range_ms * f64::from(plot_w);
+    let mut lane_right_edges = Vec::<f64>::new();
+    for item in items.iter_mut() {
+        item.lane = 0;
+        if item.end_ms <= view_start.timestamp_millis()
+            || item.start_ms >= view_end.timestamp_millis()
+        {
+            continue;
+        }
+        let left = x_for(item.start_ms);
+        let right = x_for(item.end_ms);
+        let width = (((right - left) * 1000.0).round() / 1000.0).max(1.0);
+        let right_with_margin = left + width + 10.0;
+        let lane = lane_right_edges
+            .iter()
+            .position(|edge| left >= *edge - 0.001)
+            .unwrap_or_else(|| {
+                lane_right_edges.push(f64::MIN);
+                lane_right_edges.len() - 1
+            });
+        lane_right_edges[lane] = right_with_margin;
+        item.lane = lane;
+    }
+    lane_right_edges.len().max(1)
+}
+
+/// Initial vis-timeline window for a report result. Neither Report's first
+/// timeline nor SelectableEventView's second one passes `queriedInterval`, so
+/// upstream fits the filtered event extent (`index.entries[0].start` through
+/// the maximum indexed end), not the requested report period. The input slice
+/// matters: the first timeline receives at most 500 events, while the second
+/// receives the whole result.
+fn report_timeline_window_extent(
+    events: &[Event],
+    limit: usize,
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let mut start_ms = i64::MAX;
+    let mut end_ms = i64::MIN;
+    for event in events.iter().take(limit) {
+        if event_seconds(event) <= 1.0 {
+            continue;
+        }
+        let start = event.timestamp.timestamp_millis();
+        let end = start + (event_seconds(event) * 1000.0).round() as i64;
+        if end <= start {
+            continue;
+        }
+        start_ms = start_ms.min(start);
+        end_ms = end_ms.max(end);
+    }
+    match (
+        DateTime::<Utc>::from_timestamp_millis(start_ms),
+        DateTime::<Utc>::from_timestamp_millis(end_ms),
+    ) {
+        (Some(start), Some(end)) if end_ms > start_ms => Some((start, end)),
+        _ => None,
+    }
 }
 
 fn report_axis_step(seconds: f64) -> f64 {
@@ -621,30 +858,17 @@ fn report_axis_step(seconds: f64) -> f64 {
 }
 
 fn pan_window(
-    query_start: DateTime<Utc>,
-    query_end: DateTime<Utc>,
+    _query_start: DateTime<Utc>,
+    _query_end: DateTime<Utc>,
     view_start: DateTime<Utc>,
     view_end: DateTime<Utc>,
     seconds: f64,
 ) -> (DateTime<Utc>, DateTime<Utc>) {
+    // Report's VisTimeline instances do not pass `queriedInterval`, so upstream
+    // sets no min/max scroll bounds. Horizontal panning is a pure translation
+    // even when it leaves the report period or the event extent.
     let shift = chrono::Duration::milliseconds((seconds * 1000.0).round() as i64);
-    let mut new_start = view_start + shift;
-    let mut new_end = view_end + shift;
-    let width = view_end - view_start;
-    if width < query_end - query_start {
-        if new_start < query_start {
-            new_start = query_start;
-            new_end = new_start + width;
-        }
-        if new_end > query_end {
-            new_end = query_end;
-            new_start = new_end - width;
-        }
-    } else {
-        new_start = query_start;
-        new_end = query_end;
-    }
-    (new_start, new_end)
+    (view_start + shift, view_end + shift)
 }
 
 fn zoom_window(
@@ -655,28 +879,19 @@ fn zoom_window(
     factor: f64,
     pointer_fraction: f64,
 ) -> (DateTime<Utc>, DateTime<Utc>) {
-    // vis-timeline options in Report.vue: ten minutes to about three months.
-    let min_seconds = 10.0 * 60.0;
+    // vis-timeline options in VisTimeline.vue. The upstream source labels the
+    // first value "10min" but actually writes `1000 * 60` (one minute); the
+    // written value is what the widget enforces. No report-period min/max bound
+    // is installed because Report does not pass `queriedInterval`.
+    let _ = (query_start, query_end);
+    let min_seconds = 60.0;
     let max_seconds = 24.0 * 31.0 * 3.0 * 3600.0;
     let old_seconds = (view_end - view_start).num_milliseconds().max(1) as f64 / 1000.0;
-    let query_seconds = (query_end - query_start).num_milliseconds().max(1) as f64 / 1000.0;
-    let new_seconds = (old_seconds * factor)
-        .clamp(min_seconds, max_seconds)
-        .min(query_seconds);
-    if (new_seconds - query_seconds).abs() < 0.001 {
-        return (query_start, query_end);
-    }
+    let new_seconds = (old_seconds * factor).clamp(min_seconds, max_seconds);
     let anchor_seconds =
         view_start.timestamp_millis() as f64 / 1000.0 + old_seconds * pointer_fraction;
     let width_ms = (new_seconds * 1000.0).round() as i64;
-    if width_ms >= query_end.timestamp_millis() - query_start.timestamp_millis() {
-        return (query_start, query_end);
-    }
     let new_start_ms = ((anchor_seconds - new_seconds * pointer_fraction) * 1000.0).round() as i64;
-    let new_start_ms = new_start_ms.clamp(
-        query_start.timestamp_millis(),
-        query_end.timestamp_millis() - width_ms,
-    );
     let new_end_ms = new_start_ms + width_ms;
     match (
         DateTime::<Utc>::from_timestamp_millis(new_start_ms),
@@ -722,11 +937,137 @@ fn report_tooltip(locale: &str, event: &Event) -> String {
             stop.format("%Y-%m-%d %H:%M:%S").to_string(),
         )
     };
-    let data = serde_json::to_string(&event.data).unwrap_or_else(|_| "{}".into());
+    let data = js_json_compact(&serde_json::Value::Object(event.data.clone()));
     format!(
         "Start: {start_text}\nStop: {stop_text}\nDuration: {}\nData: {data}",
         localized_duration(locale, event_seconds(event))
     )
+}
+
+fn color_luminosity(color: Color) -> f32 {
+    // Rune channels are linear-light, matching the WCAG luminosity calculation
+    // used by the upstream `color` package's contrast comparison.
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+}
+
+fn color_contrast(a: Color, b: Color) -> f32 {
+    let la = color_luminosity(a);
+    let lb = color_luminosity(b);
+    if la > lb {
+        (la + 0.05) / (lb + 0.05)
+    } else {
+        (lb + 0.05) / (la + 0.05)
+    }
+}
+
+fn summary_in_bar_ink(bar: Color) -> (Color, Color) {
+    let dark = crate::theme::rgb(51, 51, 51);
+    if color_contrast(bar, dark) >= color_contrast(bar, Color::WHITE) {
+        (dark, dark)
+    } else {
+        (Color::WHITE, crate::theme::rgb(238, 238, 238))
+    }
+}
+
+/// Report's key-based `aw-summary`. Upstream draws the first five events in
+/// input order (it does not aggregate them), scales every positive-duration bar
+/// to the first positive entry, truncates labels at 80 UTF-16 units, and paints
+/// the label twice: dark outside the bar and a contrast colour only inside it.
+fn report_summary_chart(
+    entries: Vec<(String, f64, Color)>,
+    no_data_label: &str,
+    width: f32,
+    locale: &str,
+    _t: AwTheme,
+) -> El {
+    let rows = entries
+        .into_iter()
+        .take(5)
+        .filter(|(_, duration, _)| *duration > 0.0)
+        .collect::<Vec<_>>();
+    let out = col()
+        .key("report-summary-chart")
+        .w_full()
+        .radius(8.0)
+        .border(1.0, crate::theme::rgb(153, 153, 153));
+    let Some(longest) = rows.first().map(|(_, duration, _)| *duration) else {
+        return out.h(100.0).child(
+            text(no_data_label.to_string())
+                .font(TextStyle::new(20.0, 400.0))
+                .color(crate::theme::rgb(153, 153, 153))
+                .absolute(0.0, 10.0),
+        );
+    };
+
+    let chart_w = (width - 2.0).max(20.0);
+    let chart_h = rows.len() as f32 * 51.0 - 5.0;
+    let mut body = col().w_full().h(chart_h);
+    for (index, (label, duration, color)) in rows.into_iter().enumerate() {
+        let frac = (duration / longest).clamp(0.0, 1.0) as f32;
+        let bar_w = (chart_w * frac).max(1.0);
+        let y = index as f32 * 51.0;
+        let display_label = if label.encode_utf16().count() > 80 {
+            format!("{}…", js_utf16_prefix(&label, 79))
+        } else {
+            label.clone()
+        };
+        let duration_text = localized_duration(locale, duration);
+        let (name_ink, duration_ink) = summary_in_bar_ink(color);
+        let tooltip = format!("{label}\n{duration_text}");
+        let mut row_el = el()
+            .key(format!("report-summary-row-{index}"))
+            .w_full()
+            .h(46.0)
+            .absolute(0.0, y)
+            .clip_x()
+            .help(tooltip)
+            .child(
+                el().absolute(0.0, 0.0)
+                    .size(bar_w, 46.0)
+                    .radius(5.0)
+                    .fill(color)
+                    .hover_fill(upstream_darken(color, 0.1)),
+            )
+            // The outside copies are clipped to the region after the bar; the
+            // negative x offsets keep them glyph-aligned with the in-bar copies.
+            // This is Rune's equivalent of upstream's pair of SVG clipPaths.
+            .child(
+                el().absolute(bar_w, 0.0)
+                    .size((chart_w - bar_w).max(0.0), 46.0)
+                    .clip_x()
+                    .child(
+                        text(display_label.clone())
+                            .font(TextStyle::new(14.0, 400.0).lh(21.0))
+                            .color(crate::theme::rgb(51, 51, 51))
+                            .absolute(5.0 - bar_w, 4.0),
+                    )
+                    .child(
+                        text(duration_text.clone())
+                            .font(TextStyle::new(11.0, 400.0).lh(13.0))
+                            .color(crate::theme::rgb(68, 68, 68))
+                            .absolute(5.0 - bar_w, 26.0),
+                    ),
+            );
+        let inside = el()
+            .absolute(0.0, 0.0)
+            .size(bar_w, 46.0)
+            .clip_x()
+            .child(
+                text(display_label)
+                    .font(TextStyle::new(14.0, 400.0).lh(21.0))
+                    .color(name_ink)
+                    .absolute(5.0, 4.0),
+            )
+            .child(
+                text(duration_text)
+                    .font(TextStyle::new(11.0, 400.0).lh(13.0))
+                    .color(duration_ink)
+                    .absolute(5.0, 26.0),
+            );
+        row_el = row_el.child(inside);
+        body = body.child(row_el);
+    }
+    out.h(chart_h).child(body)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -812,19 +1153,19 @@ fn report_timeline_canvas(
     };
     let plot_x = 1.0;
     let plot_w = width - 2.0;
-    let (items, lane_count) = report_timeline_items(events);
-    let lane_h = if lane_count <= 2 {
-        34.0
-    } else if lane_count <= 5 {
-        25.0
-    } else if lane_count <= 10 {
-        18.0
-    } else {
-        13.0
+    let (mut items, _) = match instance {
+        ReportTimelineInstance::Primary => report_timeline_items(events),
+        ReportTimelineInstance::Secondary => report_timeline_items_limited(events, usize::MAX),
     };
-    let lane_gap = if lane_count <= 5 { 4.0 } else { 2.0 };
-    let lanes_h = lane_count as f32 * (lane_h + lane_gap) - lane_gap;
-    let plot_h = lanes_h.max(36.0);
+    let lane_count = assign_visible_timeline_lanes(&mut items, view_start, view_end, plot_w);
+    // A vis range item is content (about 24 px line height) plus 5 px vertical
+    // padding and borders, and vis-timeline's default margins leave 10 px at
+    // the top, 10 px between colliding lanes and half the vertical margin at
+    // the bottom. Keep those metrics fixed instead of squeezing lanes when a
+    // dense window needs more of them.
+    let lane_h = 36.0;
+    let lane_gap = 10.0;
+    let plot_h = 10.0 + lane_count as f32 * lane_h + (lane_count - 1) as f32 * lane_gap + 5.0;
     let axis_h = 54.0;
     let height = plot_h + axis_h + 2.0;
     let range_ms = (view_end - view_start).num_milliseconds().max(1) as f64;
@@ -896,19 +1237,23 @@ fn report_timeline_canvas(
         let x = x_for(item_start).max(plot_x);
         let x2 = x_for(item_end).min(plot_x + plot_w);
         let bar_w = (x2 - x).max(2.0);
-        let y = 2.0 + item.lane as f32 * (lane_h + lane_gap);
+        let y = 10.0 + item.lane as f32 * (lane_h + lane_gap);
         let color = report_event_color(&item.event);
-        let key = format!(
-            "report-timeline-item-{instance_key}-{}-{}-{}",
-            item.lane, item.start_ms, item.end_ms
-        );
+        let key = report_timeline_item_key(instance_key, item);
         let selected = selected_key.as_deref() == Some(key.as_str());
-        let border = if selected {
-            t.active_highlight
+        // vis-timeline's `.vis-selected` class replaces both the fill and the
+        // border rather than merely outlining the existing colour.
+        let fill = if selected {
+            crate::theme::rgb(255, 247, 133)
         } else {
-            shade(color, 0.55)
+            color
         };
-        let border_pad = if selected { 1.7 } else { 0.8 };
+        let border = if selected {
+            crate::theme::rgb(255, 194, 0)
+        } else {
+            upstream_darken(color, 0.3)
+        };
+        let border_pad = 0.8;
         shape = shape.rounded_rect(
             [
                 (x - border_pad + 0.8).max(0.0),
@@ -919,13 +1264,16 @@ fn report_timeline_canvas(
             2.0,
             border,
         );
-        shape = shape.rounded_rect([x, y, bar_w, lane_h], 2.0, color);
+        shape = shape.rounded_rect([x, y, bar_w, lane_h], 2.0, fill);
     }
 
     let mut overlay = el()
         .w_full()
         .h(height)
-        .key("report-vis-timeline")
+        .key(match instance {
+            ReportTimelineInstance::Primary => "report-vis-timeline-primary",
+            ReportTimelineInstance::Secondary => "report-vis-timeline-secondary",
+        })
         .focusable(true)
         .focus_on_press()
         .label("Timeline visualization")
@@ -947,15 +1295,11 @@ fn report_timeline_canvas(
         let x = x_for(item_start).max(plot_x);
         let x2 = x_for(item_end).min(plot_x + plot_w);
         let bar_w = (x2 - x).max(2.0);
-        let y = 2.0 + item.lane as f32 * (lane_h + lane_gap);
+        let y = 10.0 + item.lane as f32 * (lane_h + lane_gap);
         let label = report_title_attr(&item.event);
-        let color = report_event_color(&item.event);
-        let luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-        let ink = if luminance > 0.30 {
-            t.text
-        } else {
-            Color::WHITE
-        };
+        // `.vis-item` has a fixed dark foreground upstream; it does not choose
+        // a contrasting colour per bar.
+        let ink = crate::theme::rgb(26, 26, 26);
         if bar_w > 44.0 && !label.is_empty() {
             overlay = overlay.child(
                 text(label.clone())
@@ -967,11 +1311,7 @@ fn report_timeline_canvas(
             );
         }
         let detail = report_tooltip(locale, &item.event);
-        let key = format!(
-            "report-timeline-item-{instance_key}-{}-{}-{}",
-            item.lane, item.start_ms, item.end_ms
-        );
-        let hover_detail = detail.clone();
+        let key = report_timeline_item_key(instance_key, item);
         let press_detail = detail.clone();
         let press_key = key.clone();
         overlay = overlay.child(
@@ -985,14 +1325,6 @@ fn report_timeline_canvas(
                 .absolute(x, y)
                 .size(bar_w, lane_h)
                 .help(detail)
-                .on_hover_change(move |s: &mut AppState, inside, _tx: &mut Tx| {
-                    let detail = inside.then(|| hover_detail.clone());
-                    if instance == ReportTimelineInstance::Secondary {
-                        s.pages.report.secondary_timeline_selected_event = detail;
-                    } else {
-                        s.pages.report.timeline_selected_event = detail;
-                    }
-                })
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     if instance == ReportTimelineInstance::Secondary {
                         s.pages.report.secondary_timeline_selected_event =
@@ -1119,7 +1451,9 @@ fn report_timeline_canvas(
                 );
                 set_instance_window(state, instance, start, end);
             } else {
-                let factor = if ev.dy < 0.0 { 0.82 } else { 1.22 };
+                // With vis-timeline's default `zoomFriction: 5`, one discrete
+                // wheel step scales by 1/(1+1/5) in and 1+1/5 out.
+                let factor = if ev.dy < 0.0 { 5.0 / 6.0 } else { 1.2 };
                 let frac = ((ev.x - plot_x) / plot_w.max(1.0)).clamp(0.0, 1.0) as f64;
                 let (start, end) =
                     zoom_window(query_start, query_end, view_start, view_end, factor, frac);
@@ -1195,7 +1529,7 @@ fn report_timeline_canvas(
                     query_end,
                     view_start,
                     view_end,
-                    0.82,
+                    5.0 / 6.0,
                     0.5,
                 )),
                 Key::Down => Some(zoom_window(
@@ -1203,7 +1537,7 @@ fn report_timeline_canvas(
                     query_end,
                     view_start,
                     view_end,
-                    1.22,
+                    1.2,
                     0.5,
                 )),
                 _ => None,
@@ -1266,10 +1600,10 @@ fn report_chart_datasets(
     let mut datasets = Vec::<ReportChartDataset>::new();
     for event in events {
         let path = category_path(event);
-        let label = if path.is_empty() {
-            "Uncategorized".to_string()
-        } else {
+        let label = if event.data.get("$category").is_some() {
             path.join(" > ")
+        } else {
+            "Uncategorized".to_string()
         };
         let index = match datasets.iter().position(|dataset| dataset.path == path) {
             Some(index) => index,
@@ -1282,13 +1616,13 @@ fn report_chart_datasets(
                 datasets.len() - 1
             }
         };
-        let event_start = event.timestamp.timestamp_millis();
-        let event_end = event_start + (event_seconds(event) * 1000.0).round() as i64;
+        let event_start = event.timestamp.timestamp_millis() as f64;
+        let event_end = event_start + event_seconds(event) * 1000.0;
         for (bucket_index, (bucket_start, bucket_end)) in buckets.iter().enumerate() {
-            let overlap = (event_end.min(bucket_end.timestamp_millis())
-                - event_start.max(bucket_start.timestamp_millis()))
-            .max(0);
-            datasets[index].data[bucket_index] += overlap as f64 / 3_600_000.0;
+            let overlap = (event_end.min(bucket_end.timestamp_millis() as f64)
+                - event_start.max(bucket_start.timestamp_millis() as f64))
+            .max(0.0);
+            datasets[index].data[bucket_index] += overlap / 3_600_000.0;
         }
     }
     datasets
@@ -1532,6 +1866,152 @@ fn report_event_values(events: &[Event]) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn js_json_number(number: &serde_json::Number) -> String {
+    if let Some(float) = number.as_f64() {
+        if float == 0.0 {
+            return "0".into();
+        }
+        if float.is_finite() && float.fract() == 0.0 && float.abs() < 1e21 {
+            return format!("{float:.0}");
+        }
+    }
+    number.to_string()
+}
+
+/// Serialize like Vue/JavaScript's interpolation of the event array. That is
+/// `JSON.stringify(value, null, 2)` semantically; most importantly integral
+/// numbers such as a 42-second duration print as `42`, not serde_json's typed
+/// float spelling `42.0`.
+fn js_json_pretty(value: &serde_json::Value, indent: usize) -> String {
+    let pad = " ".repeat(indent);
+    let child_pad = " ".repeat(indent + 2);
+    match value {
+        serde_json::Value::Null => "null".into(),
+        serde_json::Value::Bool(value) => value.to_string(),
+        serde_json::Value::Number(number) => js_json_number(number),
+        serde_json::Value::String(value) => serde_json::to_string(value).unwrap_or_default(),
+        serde_json::Value::Array(items) => {
+            if items.is_empty() {
+                return "[]".into();
+            }
+            let body = items
+                .iter()
+                .map(|item| format!("{child_pad}{}", js_json_pretty(item, indent + 2)))
+                .collect::<Vec<_>>()
+                .join(",\n");
+            format!("[\n{body}\n{pad}]")
+        }
+        serde_json::Value::Object(entries) => {
+            if entries.is_empty() {
+                return "{}".into();
+            }
+            let body = entries
+                .iter()
+                .map(|(key, item)| {
+                    format!(
+                        "{child_pad}{}: {}",
+                        serde_json::to_string(key).unwrap_or_default(),
+                        js_json_pretty(item, indent + 2)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",\n");
+            format!("{{\n{body}\n{pad}}}")
+        }
+    }
+}
+
+fn js_json_compact(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "null".into(),
+        serde_json::Value::Bool(value) => value.to_string(),
+        serde_json::Value::Number(number) => js_json_number(number),
+        serde_json::Value::String(value) => serde_json::to_string(value).unwrap_or_default(),
+        serde_json::Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(js_json_compact)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        serde_json::Value::Object(entries) => format!(
+            "{{{}}}",
+            entries
+                .iter()
+                .map(|(key, item)| format!(
+                    "{}:{}",
+                    serde_json::to_string(key).unwrap_or_default(),
+                    js_json_compact(item)
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+fn report_events_json(events: &[Event]) -> String {
+    let value = serde_json::to_value(events).unwrap_or_else(|_| serde_json::json!([]));
+    js_json_pretty(&value, 0)
+}
+
+fn report_summary_data_text(value: &serde_json::Value) -> String {
+    if let serde_json::Value::Number(number) = value {
+        js_json_number(number)
+    } else {
+        crate::pages::query::summary_event_data_text(value)
+    }
+}
+
+fn moment_style_humanize(seconds: f64) -> String {
+    let past = seconds >= 0.0;
+    let s = seconds.abs();
+    let phrase = if s < 45.0 {
+        "a few seconds".to_string()
+    } else if s < 90.0 {
+        "a minute".to_string()
+    } else if s < 45.0 * 60.0 {
+        format!("{} minutes", (s / 60.0).round() as i64)
+    } else if s < 90.0 * 60.0 {
+        "an hour".to_string()
+    } else if s < 22.0 * 3600.0 {
+        format!("{} hours", (s / 3600.0).round() as i64)
+    } else if s < 36.0 * 3600.0 {
+        "a day".to_string()
+    } else if s < 26.0 * 86400.0 {
+        format!("{} days", (s / 86400.0).round() as i64)
+    } else if s < 45.0 * 86400.0 {
+        "a month".to_string()
+    } else if s < 320.0 * 86400.0 {
+        format!("{} months", (s / (30.0 * 86400.0)).round() as i64)
+    } else if s < 548.0 * 86400.0 {
+        "a year".to_string()
+    } else {
+        format!("{} years", (s / (365.0 * 86400.0)).round() as i64)
+    };
+    if past {
+        format!("{phrase} ago")
+    } else {
+        format!("in {phrase}")
+    }
+}
+
+/// Upstream `friendlydate`, including its observable future-date quirk: every
+/// timestamp at most sixty seconds in the future also takes the literal
+/// `"Ns ago"` branch with a negative N, because the comparison has no lower
+/// bound.
+fn report_friendly_event_time(timestamp: &str) -> String {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(timestamp) else {
+        return timestamp.to_string();
+    };
+    let seconds = (Utc::now() - parsed.with_timezone(&Utc)).num_milliseconds() as f64 / 1000.0;
+    if seconds <= 60.0 {
+        format!("{}s ago", seconds.round() as i64)
+    } else {
+        moment_style_humanize(seconds)
+    }
+}
+
 /// Upstream `EventList.vue`: a bordered card of compact icon-tagged event
 /// fields, initially 100 rows in a 25em viewport, with Show-more/Expand
 /// controls. Report's synthetic search events are not editable upstream, so
@@ -1551,15 +2031,13 @@ fn report_event_list(events: &[serde_json::Value], state: &State, locale: &str, 
             .w_full()
             .gap(4.0)
             .px(4.0)
-            .py(4.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+            .py(4.0);
+        if index + 1 < shown {
+            row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
+        }
+        row_el = row_el
             .child(
-                icon_chip(
-                    &AW_CALENDAR,
-                    crate::pages::query::friendly_event_time(timestamp),
-                    t,
-                )
-                .help(timestamp),
+                icon_chip(&AW_CALENDAR, report_friendly_event_time(timestamp), t).help(timestamp),
             )
             .child(icon_chip(
                 &AW_CLOCK,
@@ -1654,7 +2132,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let event_values = report_event_values(&events);
     let error = state.error.borrow().clone();
     let query_ms = *state.query_ms.borrow();
-    let export_json = serde_json::to_string_pretty(&events).unwrap_or_else(|_| "[]".into());
+    let export_json = report_events_json(&events);
     let export_csv = report_csv(&events);
     let settings_json = s.core_ready().map(|core| core.settings.clone());
     let mut category_specs = crate::pages::settings::categories::default_classes();
@@ -1961,7 +2439,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
 
-    if !events.is_empty() {
+    // Vue uses `v-if="events != null"`: a successful empty array is still a
+    // result. It shows the zero-count header, export controls, empty timeline,
+    // selectable visualization and the extend-by-week row; only the barchart is
+    // absent because it has no datasets.
+    if query_ms.is_some() {
         let seconds = query_ms
             .map(|ms| format!("{:.2}", ms as f64 / 1000.0))
             .unwrap_or_else(|| "0.00".into());
@@ -2137,25 +2619,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 }
             }
             2 => {
-                page = page.child(
-                    row()
-                        .center_y()
-                        .gap(8.0)
-                        .mt(8.0)
-                        .child(
-                            text(crate::i18n::tr(&locale, "ui.eventView.dataKey"))
-                                .font(type_::LABEL)
-                                .color(t.text_muted),
-                        )
-                        .child(input(
-                            "report-summary-key",
-                            &state.summary_key,
-                            crate::i18n::tr(&locale, "ui.eventView.dataKey"),
-                            260.0,
-                            t,
-                            |s: &mut AppState| &mut s.pages.report.summary_key,
-                        )),
-                );
+                page = page.child(row().center_y().mt(8.0).mb(16.0).child(input(
+                    "report-summary-key",
+                    &state.summary_key,
+                    crate::i18n::tr(&locale, "ui.eventView.dataKey"),
+                    (visual_width - 16.0).max(260.0),
+                    t,
+                    |s: &mut AppState| &mut s.pages.report.summary_key,
+                )));
                 let key = state.summary_key.text.trim().to_string();
                 let entries = event_values
                     .iter()
@@ -2163,7 +2634,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         let label = event
                             .get("data")
                             .and_then(|data| data.get(&key))
-                            .map(crate::pages::query::summary_event_data_text)
+                            .map(report_summary_data_text)
                             .unwrap_or_default();
                         let color = crate::pages::query::summary_event_color(
                             &event,
@@ -2182,10 +2653,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .collect::<Vec<_>>();
                 // Upstream SelectableEventView uses aw-summary here: horizontal
                 // proportional bars for the first five result events, not a table.
-                page = page.child(localized_summary_chart(
-                    "report-summary-chart",
+                page = page.child(report_summary_chart(
                     entries,
                     crate::i18n::tr(&locale, "visualizations.noData"),
+                    visual_width,
+                    &locale,
                     t,
                 ));
             }
@@ -2197,14 +2669,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .fill(t.surface_muted)
                         .radius(4.0)
                         .child(
-                            text(
-                                serde_json::to_string_pretty(&events)
-                                    .unwrap_or_else(|_| "[]".into()),
-                            )
-                            .font(type_::MONO_CAPTION)
-                            .color(t.text)
-                            .w_full()
-                            .wrap(),
+                            text(report_events_json(&events))
+                                .font(type_::MONO_CAPTION)
+                                .color(t.text)
+                                .w_full(),
                         ),
                 );
             }
@@ -2213,71 +2681,44 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             }
         }
         page = page.child(hairline_el(t)).child(
-            row()
-                .gap(5.0)
-                .center_y()
+            col()
+                .gap(2.0)
                 .child(
-                    text(format!(
-                        "{} {}",
-                        crate::i18n::tr(&locale, "search.notFound"),
-                        crate::i18n::tr(&locale, "search.addWeek")
-                    ))
-                    .font(type_::BODY)
-                    .color(t.text),
+                    text(crate::i18n::tr(&locale, "search.notFound"))
+                        .font(type_::BODY)
+                        .color(t.text),
                 )
-                .child(outline_button(
-                    "report-add-week",
-                    crate::i18n::tr(&locale, "search.addWeekBtn"),
-                    true,
-                    t,
-                    |s: &mut AppState, _tx| {
-                        if let Some(date) =
-                            NaiveDate::parse_from_str(s.pages.report.start.text.trim(), "%Y-%m-%d")
-                                .ok()
-                        {
-                            s.pages.report.start.replace_text(
-                                (date - chrono::Duration::days(7))
-                                    .format("%Y-%m-%d")
-                                    .to_string(),
-                            );
-                            generate_report(s);
-                        }
-                    },
-                )),
-        );
-    } else if query_ms.is_some() {
-        page = page.child(hairline_el(t)).child(
-            row()
-                .gap(5.0)
-                .center_y()
                 .child(
-                    text(format!(
-                        "{} {}",
-                        crate::i18n::tr(&locale, "search.notFound"),
-                        crate::i18n::tr(&locale, "search.addWeek")
-                    ))
-                    .font(type_::BODY)
-                    .color(t.text),
-                )
-                .child(outline_button(
-                    "report-add-week-empty",
-                    crate::i18n::tr(&locale, "search.addWeekBtn"),
-                    true,
-                    t,
-                    |s: &mut AppState, _tx| {
-                        if let Some(date) =
-                            NaiveDate::parse_from_str(s.pages.report.start.text.trim(), "%Y-%m-%d")
+                    row()
+                        .gap(5.0)
+                        .center_y()
+                        .child(
+                            text(crate::i18n::tr(&locale, "search.addWeek"))
+                                .font(type_::BODY)
+                                .color(t.text),
+                        )
+                        .child(outline_button(
+                            "report-add-week",
+                            crate::i18n::tr(&locale, "search.addWeekBtn"),
+                            true,
+                            t,
+                            |s: &mut AppState, _tx| {
+                                if let Some(date) = NaiveDate::parse_from_str(
+                                    s.pages.report.start.text.trim(),
+                                    "%Y-%m-%d",
+                                )
                                 .ok()
-                        {
-                            s.pages.report.start.replace_text(
-                                (date - chrono::Duration::days(7))
-                                    .format("%Y-%m-%d")
-                                    .to_string(),
-                            );
-                            generate_report(s);
-                        }
-                    },
-                )),
+                                {
+                                    s.pages.report.start.replace_text(
+                                        (date - chrono::Duration::days(7))
+                                            .format("%Y-%m-%d")
+                                            .to_string(),
+                                    );
+                                    generate_report(s);
+                                }
+                            },
+                        )),
+                ),
         );
     }
 
@@ -2287,8 +2728,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_result, category_csv_value, csv_cell, current_input_key, pan_window, prepare_report,
-        report_chart_buckets, report_chart_datasets, report_csv, report_timeline_items,
+        apply_result, assign_visible_timeline_lanes, category_csv_value, csv_cell,
+        current_input_key, pan_window, prepare_report, report_chart_buckets, report_chart_datasets,
+        report_csv, report_event_color, report_events_json, report_friendly_event_time,
+        report_timeline_items, report_timeline_window_extent, report_title_attr, upstream_darken,
         zoom_window,
     };
     use aw_models::Event;
@@ -2304,7 +2747,7 @@ mod tests {
     fn csv_formula_neutralization_includes_leading_spreadsheet_whitespace() {
         assert_eq!(csv_cell("=cmd"), "\"'=cmd\"");
         assert_eq!(csv_cell(" \t+cmd"), "\"' \t+cmd\"");
-        assert_eq!(csv_cell("ordinary"), "\"ordinary\"");
+        assert_eq!(csv_cell("ordinary"), "ordinary");
     }
 
     #[test]
@@ -2320,6 +2763,18 @@ mod tests {
         assert_eq!(category_csv_value(&event), "Work,Programming");
         let csv = report_csv(&[event]);
         assert!(csv.contains("\"Work,Programming\""));
+        assert!(csv.contains(",\"Work,Programming\",code,x"), "{csv:?}");
+        assert!(csv.starts_with("timestamp,duration,category,app,title\r\n"));
+        assert!(!csv.ends_with('\n'));
+        assert_eq!(report_csv(&[]), "timestamp,duration,category,app,title\r\n");
+    }
+
+    #[test]
+    fn raw_json_uses_javascript_integral_number_spelling() {
+        let event = fixture_event(120, 42, json!({"title":"x"}));
+        let rendered = report_events_json(&[event]);
+        assert!(rendered.contains("\"duration\": 42"), "{rendered}");
+        assert!(!rendered.contains("\"duration\": 42.0"), "{rendered}");
     }
 
     #[test]
@@ -2375,8 +2830,52 @@ mod tests {
             *app.pages.report.result_period.borrow(),
             Some((period_start, period_end))
         );
-        assert_eq!(app.pages.report.timeline_view_start, Some(period_start));
-        assert_eq!(app.pages.report.timeline_view_end, Some(period_end));
+        let event_start = chrono::DateTime::from_timestamp_millis(
+            app.pages.report.result.borrow()[0]
+                .timestamp
+                .timestamp_millis(),
+        )
+        .unwrap();
+        assert_eq!(app.pages.report.timeline_view_start, Some(event_start));
+        assert_eq!(
+            app.pages.report.timeline_view_end,
+            Some(event_start + chrono::Duration::seconds(42))
+        );
+    }
+
+    #[test]
+    fn failed_regeneration_retains_previous_result_like_upstream() {
+        let mut app = fixture_app();
+        let key = current_input_key(&app).unwrap();
+        let event = fixture_event(120, 42, json!({"app":"code","title":"x"}));
+        let period_start = chrono::DateTime::from_timestamp(1_704_067_200, 0).unwrap();
+        let period_end = chrono::DateTime::from_timestamp(1_704_153_599, 0).unwrap();
+        apply_result(
+            &mut app,
+            key.clone(),
+            Ok((vec![event], 12, period_start, period_end)),
+        );
+        let original_window = (
+            app.pages.report.timeline_view_start,
+            app.pages.report.timeline_view_end,
+        );
+
+        apply_result(&mut app, key, Err("offline".into()));
+
+        assert_eq!(app.pages.report.error.borrow().as_str(), "offline");
+        assert_eq!(app.pages.report.result.borrow().len(), 1);
+        assert_eq!(*app.pages.report.query_ms.borrow(), Some(12));
+        assert_eq!(
+            *app.pages.report.result_period.borrow(),
+            Some((period_start, period_end))
+        );
+        assert_eq!(
+            (
+                app.pages.report.timeline_view_start,
+                app.pages.report.timeline_view_end,
+            ),
+            original_window
+        );
     }
 
     #[test]
@@ -2494,17 +2993,26 @@ mod tests {
     }
 
     #[test]
-    fn report_window_pan_and_zoom_are_clamped_and_pointer_anchored() {
+    fn report_window_pan_is_unbounded_and_zoom_uses_written_upstream_limits() {
         let query_start = chrono::DateTime::from_timestamp(1_704_067_200, 0).unwrap();
         let query_end = query_start + chrono::Duration::hours(24);
         let full = pan_window(query_start, query_end, query_start, query_end, -600.0);
-        assert_eq!(full, (query_start, query_end));
+        assert_eq!(
+            full,
+            (
+                query_start - chrono::Duration::seconds(600),
+                query_end - chrono::Duration::seconds(600)
+            )
+        );
 
         let view_start = query_start + chrono::Duration::hours(1);
         let view_end = query_start + chrono::Duration::hours(2);
         assert_eq!(
-            pan_window(query_start, query_end, view_start, view_end, -3_600.0),
-            (query_start, query_start + chrono::Duration::hours(1))
+            pan_window(query_start, query_end, view_start, view_end, -7_200.0),
+            (
+                view_start - chrono::Duration::hours(2),
+                view_end - chrono::Duration::hours(2)
+            )
         );
 
         let wide_start = query_start + chrono::Duration::hours(4);
@@ -2517,9 +3025,101 @@ mod tests {
                 query_start + chrono::Duration::minutes(390)
             )
         );
+
+        // `zoomMin` is written as `1000 * 60` upstream despite its stale
+        // "10min" comment: a two-hour window cannot zoom below one minute.
+        let tiny = zoom_window(query_start, query_end, wide_start, wide_end, 0.001, 0.5);
+        assert_eq!(tiny.1 - tiny.0, chrono::Duration::seconds(60));
+
+        // No report-period bound is installed. Zooming out stops only at the
+        // written 93-day vis-timeline maximum and remains pointer-anchored.
+        let huge = zoom_window(query_start, query_end, wide_start, wide_end, 1000.0, 0.5);
         assert_eq!(
-            zoom_window(query_start, query_end, wide_start, wide_end, 100.0, 0.5),
-            (query_start, query_end)
+            huge.1 - huge.0,
+            chrono::Duration::seconds(24 * 31 * 3 * 3600)
         );
+        assert_eq!(
+            huge.0 + (huge.1 - huge.0) / 2,
+            wide_start + (wide_end - wide_start) / 2
+        );
+    }
+
+    #[test]
+    fn visible_timeline_lanes_use_pixel_margin_and_ignore_offscreen_events() {
+        let a = fixture_event(0, 10, json!({"title":"a"}));
+        let b = fixture_event(15, 10, json!({"title":"b"}));
+        let offscreen = fixture_event(2_000, 500, json!({"title":"offscreen"}));
+        let (mut items, _) = report_timeline_items(&[b.clone(), a.clone(), offscreen]);
+        let view_start = chrono::DateTime::from_timestamp(1_704_067_200, 0).unwrap();
+
+        let zoomed_out_end = view_start + chrono::Duration::seconds(1_000);
+        let lanes = assign_visible_timeline_lanes(&mut items, view_start, zoomed_out_end, 1_000.0);
+        assert_eq!(lanes, 2);
+        assert_eq!(items[0].lane, 0);
+        assert_eq!(items[1].lane, 1);
+
+        let zoomed_in_end = view_start + chrono::Duration::seconds(100);
+        let lanes = assign_visible_timeline_lanes(&mut items, view_start, zoomed_in_end, 1_000.0);
+        assert_eq!(lanes, 1);
+        assert_eq!(items[0].lane, 0);
+        assert_eq!(items[1].lane, 0);
+    }
+
+    #[test]
+    fn timeline_window_extent_uses_filtered_events_and_caller_slice() {
+        let newest = fixture_event(3_600, 60, json!({"title":"newest"}));
+        let older = fixture_event(0, 120, json!({"title":"older"}));
+        let short = fixture_event(7_200, 1, json!({"title":"short"}));
+        // Newest-first input is what Report passes to both timelines. A limit
+        // of one represents the first timeline's `events.slice(0, 500)` seam;
+        // the unlimited second timeline sees the older event too.
+        let events = vec![newest.clone(), short, older.clone()];
+        let base = chrono::DateTime::from_timestamp(1_704_067_200, 0).unwrap();
+        assert_eq!(
+            report_timeline_window_extent(&events, 1),
+            Some((
+                base + chrono::Duration::seconds(3_600),
+                base + chrono::Duration::seconds(3_660),
+            ))
+        );
+        assert_eq!(
+            report_timeline_window_extent(&events, usize::MAX),
+            Some((base, base + chrono::Duration::seconds(3_660),))
+        );
+    }
+
+    #[test]
+    fn timeline_title_slice_counts_utf16_units_without_half_surrogates() {
+        let title = format!("{}😀tail", "x".repeat(49));
+        let event = fixture_event(0, 60, json!({"only": title}));
+        assert_eq!(
+            report_title_attr(&event),
+            format!("{}\u{fffd}", "x".repeat(49))
+        );
+    }
+
+    #[test]
+    fn timeline_custom_colors_include_upstream_lightened_values() {
+        let event = fixture_event(0, 60, json!({"title":"stackoverflow.com"}));
+        assert_eq!(report_event_color(&event), crate::theme::rgb(248, 174, 116));
+        let event = fixture_event(0, 60, json!({"title":"messenger.com"}));
+        assert_eq!(report_event_color(&event), crate::theme::rgb(116, 143, 201));
+    }
+
+    #[test]
+    fn event_list_friendly_time_keeps_upstream_future_quirk() {
+        let future = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc3339();
+        let rendered = report_friendly_event_time(&future);
+        assert!(rendered.ends_with("s ago"), "{rendered}");
+        assert!(rendered.starts_with('-'), "{rendered}");
+    }
+
+    #[test]
+    fn timeline_border_uses_color_package_darken_ratio() {
+        let darkened = upstream_darken(crate::theme::rgb(255, 0, 0), 0.3);
+        let red = f64::from(rune::color::srgb_encode(darkened.r));
+        assert!((red - 178.5 / 255.0).abs() < 0.0001, "red={red}");
+        assert!(rune::color::srgb_encode(darkened.g).abs() < 0.0001);
+        assert!(rune::color::srgb_encode(darkened.b).abs() < 0.0001);
     }
 }
