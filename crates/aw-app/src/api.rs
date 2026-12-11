@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use aw_client_rust::blocking::AwClient;
 use chrono::{DateTime, Duration, Local, TimeZone, Timelike, Utc};
@@ -1584,11 +1585,10 @@ fn earliest_event_in_bucket(
     Ok(Some(lo))
 }
 
-fn earliest_relevant_event(
-    client: &AwClient,
+fn relevant_activity_bucket_ids(
     buckets: &HashMap<String, aw_models::Bucket>,
     hosts: &[String],
-) -> Result<Option<DateTime<Utc>>, reqwest::Error> {
+) -> Vec<String> {
     let mut ids = Vec::new();
     for host in hosts {
         ids.extend(crate::model::buckets_window(buckets, host));
@@ -1600,9 +1600,17 @@ fn earliest_relevant_event(
     }
     ids.sort();
     ids.dedup();
+    ids
+}
+
+fn earliest_relevant_event(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    ids: &[String],
+) -> Result<Option<DateTime<Utc>>, reqwest::Error> {
     let mut earliest = None;
     for id in ids {
-        let Some(bucket) = buckets.get(&id) else {
+        let Some(bucket) = buckets.get(id) else {
             continue;
         };
         if let Some(start) = earliest_event_in_bucket(client, bucket)? {
@@ -1612,12 +1620,95 @@ fn earliest_relevant_event(
     Ok(earliest)
 }
 
+fn earliest_date_cache() -> &'static Mutex<HashMap<String, Option<chrono::NaiveDate>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<chrono::NaiveDate>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Upstream keys earliest-date lookup by the effective hosts, startOfDay and
+/// sorted bucket IDs. Acta additionally keys the server URL because one native
+/// process can technically be pointed at a different server while the worker
+/// cache lives in static memory.
+fn earliest_date_cache_key(
+    server_url: &str,
+    hosts: &[String],
+    start_of_day: &str,
+    ids: &[String],
+) -> String {
+    let mut sorted_ids = ids.to_vec();
+    sorted_ids.sort();
+    serde_json::to_string(&(server_url, hosts, start_of_day, &sorted_ids))
+        .unwrap_or_else(|_| format!("{server_url}:{hosts:?}:{start_of_day}:{sorted_ids:?}"))
+}
+
+fn creation_date_fallback(
+    buckets: &HashMap<String, aw_models::Bucket>,
+    ids: &[String],
+    start_of_day: &str,
+) -> Option<chrono::NaiveDate> {
+    ids.iter()
+        .filter_map(|id| {
+            buckets
+                .get(id)
+                .and_then(|bucket| bucket.metadata.start.or(bucket.created))
+        })
+        .min()
+        .map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day))
+}
+
+fn earliest_date_for_activity(
+    client: &AwClient,
+    server_url: &str,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    hosts: &[String],
+    start_of_day: &str,
+    force: bool,
+) -> Option<chrono::NaiveDate> {
+    let ids = relevant_activity_bucket_ids(buckets, hosts);
+    let key = earliest_date_cache_key(server_url, hosts, start_of_day, &ids);
+    let cached = earliest_date_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&key)
+        .cloned();
+    if !force {
+        if let Some(cached) = cached {
+            return cached;
+        }
+    }
+
+    match earliest_relevant_event(client, buckets, &ids) {
+        Ok(earliest) => {
+            let date = earliest.map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day));
+            earliest_date_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .insert(key, date);
+            date
+        }
+        Err(_) => {
+            // Upstream falls back to bucket creation dates only when the event
+            // lookup itself fails. An exact empty result is not replaced by
+            // creation metadata. Approximate results are not cached, and an
+            // approximate fallback never moves a previously known exact start
+            // later (`nextEarliestDate`).
+            let approximate = creation_date_fallback(buckets, &ids, start_of_day);
+            match (cached.flatten(), approximate) {
+                (Some(previous), Some(found)) if previous < found => Some(previous),
+                (_, found) => found,
+            }
+        }
+    }
+}
+
 fn effective_period_range_with_data(
     client: &AwClient,
+    server_url: &str,
     buckets: &HashMap<String, aw_models::Bucket>,
     hosts: &[String],
     request: &CoreRequest,
     settings: &serde_json::Value,
+    force: bool,
 ) -> (DateTime<Utc>, DateTime<Utc>) {
     if request.period_length.as_deref() != Some("all") {
         return effective_period_range(request, settings);
@@ -1625,29 +1716,15 @@ fn effective_period_range_with_data(
     let start_of_day = settings_string(settings, "startOfDay", "04:00");
     let start_of_week = settings_string(settings, "startOfWeek", "Monday");
     let today = crate::model::today_with_offset(start_of_day);
-    let earliest = earliest_relevant_event(client, buckets, hosts)
-        .ok()
-        .flatten()
-        .map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day))
-        .or_else(|| {
-            // Upstream falls back to bucket creation/first-seen dates if the
-            // event lookup fails. Rust bucket metadata uses `created` for that
-            // conservative boundary.
-            let mut ids = Vec::new();
-            for host in hosts {
-                ids.extend(crate::model::buckets_window(buckets, host));
-                ids.extend(crate::model::buckets_afk(buckets, host));
-                ids.extend(crate::model::buckets_android(buckets, host));
-                ids.extend(crate::model::buckets_editor(buckets, host));
-                ids.extend(crate::model::buckets_browser(buckets, host));
-                ids.extend(crate::model::buckets_stopwatch(buckets, host));
-            }
-            ids.iter()
-                .filter_map(|id| buckets.get(id).and_then(|bucket| bucket.created))
-                .min()
-                .map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day))
-        })
-        .unwrap_or(today);
+    let earliest = earliest_date_for_activity(
+        client,
+        server_url,
+        buckets,
+        hosts,
+        start_of_day,
+        force,
+    )
+    .unwrap_or(today);
     let start_date = earliest.min(today);
     let start_text = start_date.to_string();
     let today_text = today.to_string();
@@ -1667,6 +1744,14 @@ fn effective_period_range_with_data(
 }
 
 pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, String> {
+    fetch_core_with_force(server_url, request, false)
+}
+
+pub(crate) fn fetch_core_with_force(
+    server_url: &str,
+    request: &CoreRequest,
+    force: bool,
+) -> Result<CoreData, String> {
     let client = client_for(server_url)?;
     let info = client.get_info().map_err(|err| err.to_string())?;
     let buckets = client.get_buckets().map_err(|err| err.to_string())?;
@@ -1700,7 +1785,15 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
     };
 
     let (day_start, day_end) =
-        effective_period_range_with_data(&client, &buckets, &query_hosts, request, &settings);
+        effective_period_range_with_data(
+            &client,
+            server_url,
+            &buckets,
+            &query_hosts,
+            request,
+            &settings,
+            force,
+        );
     let mut events_by_bucket = HashMap::new();
     let mut event_errors = HashMap::new();
     for bucket in buckets.values() {
@@ -1876,6 +1969,49 @@ mod query_data_tests {
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0]["duration"], json!(5.0));
         assert_eq!(merged[0]["timestamp"], json!("2026-01-01T09:00:00Z"));
+    }
+
+    #[test]
+    fn earliest_cache_key_uses_sorted_ids_hosts_day_and_server() {
+        let ids = vec!["b".to_string(), "a".to_string()];
+        let hosts = vec!["host".to_string()];
+        let key = super::earliest_date_cache_key("http://one", &hosts, "04:00", &ids);
+        assert!(key.contains("http://one"));
+        assert!(key.contains("04:00"));
+        assert!(key.find("\"a\"").unwrap() < key.find("\"b\"").unwrap());
+        assert_ne!(
+            key,
+            super::earliest_date_cache_key("http://two", &hosts, "04:00", &ids)
+        );
+    }
+
+    #[test]
+    fn creation_date_fallback_is_only_an_approximate_error_fallback() {
+        // The helper itself has no lookup-error input; `earliest_date_for_activity`
+        // calls it only in the `Err` branch. This pins the date conversion it
+        // performs when that fallback is legitimately used.
+        let mut buckets = std::collections::HashMap::new();
+        buckets.insert(
+            "a".into(),
+            aw_models::Bucket {
+                bid: None,
+                id: "a".into(),
+                created: Some(
+                    DateTime::parse_from_rfc3339("2026-01-02T03:30:00Z")
+                        .unwrap()
+                        .with_timezone(&chrono::Utc),
+                ),
+                _type: "currentwindow".into(),
+                client: "test".into(),
+                hostname: "host".into(),
+                data: Default::default(),
+                metadata: Default::default(),
+                events: None,
+                last_updated: None,
+            },
+        );
+        let date = super::creation_date_fallback(&buckets, &["a".into()], "04:00").unwrap();
+        assert_eq!(date.to_string(), "2026-01-01");
     }
 
     #[test]

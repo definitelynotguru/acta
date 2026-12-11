@@ -2459,6 +2459,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             button_icon_text(&SYNC_ICON, "Refresh", false, t).px(8.0),
             |s, _tx| {
                 s.force_refresh = true;
+                s.force_earliest_refresh = true;
             },
         ),
     ]);

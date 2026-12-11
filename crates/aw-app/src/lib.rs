@@ -45,6 +45,10 @@ pub struct AppState {
     pub pages: pages::PageStates,
     pub next_refresh: f64,
     pub force_refresh: bool,
+    /// Explicit user-triggered Activity refresh. This is intentionally narrower
+    /// than `force_refresh`, which data mutations also use; upstream only
+    /// re-runs the expensive All-time earliest-event scan on the former.
+    pub force_earliest_refresh: bool,
     pub open_nav_menu: Option<String>,
     pub module_alerts: std::collections::BTreeMap<String, ModuleAlertStatus>,
     pub module_alert_window: Option<WindowHandle>,
@@ -84,6 +88,7 @@ impl AppState {
             pages: pages::PageStates::default(),
             next_refresh: f64::MAX,
             force_refresh: false,
+            force_earliest_refresh: false,
             open_nav_menu: None,
             module_alerts: std::collections::BTreeMap::new(),
             module_alert_window: None,
@@ -189,11 +194,13 @@ impl AppState {
         if self.core_loader.is_pending() && !self.force_refresh {
             return;
         }
+        let force = self.force_earliest_refresh;
         self.force_refresh = false;
+        self.force_earliest_refresh = false;
         self.next_refresh = now + REFRESH_SECONDS;
-        let input = (self.server_url.clone(), self.core_request());
-        self.core_loader.request(input, |(server_url, request)| {
-            api::fetch_core(&server_url, &request).map_err(|err| err.to_string())
+        let input = (self.server_url.clone(), self.core_request(), force);
+        self.core_loader.request(input, |(server_url, request, force)| {
+            api::fetch_core_with_force(&server_url, &request, force).map_err(|err| err.to_string())
         });
     }
 }
