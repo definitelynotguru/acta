@@ -57,7 +57,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         Route::Timeline => timeline::view(s, cx, t),
         Route::Trends { .. } => trends::view(s, cx, t),
         Route::Report => report::view(s, cx, t),
-        Route::Query => query::view(s, cx, t),
+        Route::Query { .. } => query::view(s, cx, t),
         Route::Alerts => alerts::view(s, cx, t),
         Route::Timespiral => timespiral::view(s, cx, t),
         Route::Settings { .. } => settings::view(s, cx, t),

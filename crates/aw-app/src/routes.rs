@@ -39,7 +39,7 @@ pub enum Route {
         host: Option<String>,
     },
     Report,
-    Query,
+    Query { query: Option<String> },
     Alerts,
     Timespiral,
     Settings {
@@ -89,7 +89,16 @@ impl Route {
             Self::Trends { host: None } => "/trends".into(),
             Self::Trends { host: Some(host) } => format!("/trends/{host}"),
             Self::Report => "/report".into(),
-            Self::Query => "/query".into(),
+            Self::Query { query } => query.as_ref().map_or_else(
+                || "/query".into(),
+                |query| {
+                    format!(
+                        "/query?q={}",
+                        url::form_urlencoded::byte_serialize(query.as_bytes())
+                            .collect::<String>()
+                    )
+                },
+            ),
             Self::Alerts => "/alerts".into(),
             Self::Timespiral => "/timespiral".into(),
             Self::Settings { group } => format!("/settings/{}", group.slug()),
@@ -113,7 +122,7 @@ impl Route {
             Self::Timeline => "Timeline",
             Self::Trends { .. } => "Trends",
             Self::Report => "Report",
-            Self::Query => "Query Explorer",
+            Self::Query { .. } => "Query Explorer",
             Self::Alerts => "Alerts",
             Self::Timespiral => "Timespiral",
             Self::Settings { .. } => "Settings",
@@ -140,12 +149,20 @@ fn decode_segment(segment: &str) -> String {
     crate::model::percent_decode(segment)
 }
 
+fn query_param(query_string: &str, key: &str) -> Option<String> {
+    url::form_urlencoded::parse(query_string.as_bytes())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+}
+
 pub fn parse_route(path: &str) -> Route {
-    let path = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(path)
-        .trim_end_matches('/');
+    let without_fragment = path.split('#').next().unwrap_or(path);
+    let (path, query_string) = without_fragment
+        .split_once('?')
+        .map_or((without_fragment, None), |(path, query)| {
+            (path, Some(query))
+        });
+    let path = path.trim_end_matches('/');
     if path.is_empty() || path == "/" {
         return Route::Home;
     }
@@ -156,7 +173,11 @@ pub fn parse_route(path: &str) -> Route {
         "/timeline" => return Route::Timeline,
         "/trends" => return Route::Trends { host: None },
         "/report" => return Route::Report,
-        "/query" => return Route::Query,
+        "/query" => {
+            return Route::Query {
+                query: query_string.and_then(|query| query_param(query, "q")),
+            };
+        }
         "/alerts" => return Route::Alerts,
         "/timespiral" => return Route::Timespiral,
         "/settings" => {
@@ -271,6 +292,29 @@ mod tests {
             parse_route("/trends/host%20one"),
             Route::Trends {
                 host: Some("host one".into())
+            }
+        );
+    }
+
+    #[test]
+    fn query_route_preserves_and_roundtrips_q_parameter() {
+        assert_eq!(
+            parse_route("/query?q=RETURN%20%3D%20%5B%5D%3B"),
+            Route::Query {
+                query: Some("RETURN = [];".into())
+            }
+        );
+        assert_eq!(
+            Route::Query {
+                query: Some("RETURN = [];".into())
+            }
+            .path(),
+            "/query?q=RETURN+%3D+%5B%5D%3B"
+        );
+        assert_eq!(
+            parse_route("/query"),
+            Route::Query {
+                query: None
             }
         );
     }

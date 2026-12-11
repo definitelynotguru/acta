@@ -919,6 +919,8 @@ fn main() {
     let updates_enabled = !headless && !mini;
     let app = App::new(spec())
         .args(rune_args)
+        .on_close_request(aw_app::category_close_request)
+        .on_quit_request(aw_app::category_quit_request)
         .settle_ready(std::time::Duration::from_secs(5), |s| {
             !aw_app::async_work_pending(s)
         });

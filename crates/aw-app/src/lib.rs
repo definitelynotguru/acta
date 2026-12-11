@@ -83,6 +83,20 @@ impl AppState {
         self
     }
 
+    pub fn set_route(&mut self, route: Route) {
+        if self.route == route {
+            return;
+        }
+        let query_navigation = match &route {
+            Route::Query { query } => Some(query.clone()),
+            _ => None,
+        };
+        self.route = route;
+        if let Some(query) = query_navigation {
+            crate::pages::query::apply_route_query(self, query.as_deref());
+        }
+    }
+
     pub fn core_ready(&self) -> Option<&CoreData> {
         match &self.core {
             Load::Ready(core) => Some(core),
@@ -184,6 +198,42 @@ fn next_visible_clock_wake(now: f64) -> std::time::Duration {
     std::time::Duration::from_secs_f64(delay.max(0.001))
 }
 
+pub(crate) fn unsaved_category_close_response(
+    dirty: bool,
+    discard_confirmed: bool,
+) -> rune::CloseResponse {
+    if !dirty || discard_confirmed {
+        rune::CloseResponse::Close
+    } else {
+        rune::CloseResponse::Defer
+    }
+}
+
+fn confirm_discard_unsaved_categories() -> bool {
+    rune::MessageDialog::warning("You have unsaved category changes")
+        .title("Discard category changes?")
+        .detail("Closing Acta now will discard the unsaved category tree edits.")
+        .button(rune::MessageButton::destructive("Discard Changes"))
+        .button(rune::MessageButton::cancel("Keep Editing"))
+        .show()
+        == Some(0)
+}
+
+/// Upstream CategorizationSettings uses beforeunload when
+/// `classes_unsaved_changes` is set. The native equivalent gates both window
+/// close and application quit behind an explicit destructive confirmation.
+pub fn category_close_request(s: &mut AppState, _tx: &mut Tx) -> rune::CloseResponse {
+    let dirty = s.pages.category_builder.editor.dirty;
+    unsaved_category_close_response(dirty, dirty && confirm_discard_unsaved_categories())
+}
+
+pub fn category_quit_request(s: &mut AppState, _tx: &mut Tx) -> rune::QuitResponse {
+    match category_close_request(s, _tx) {
+        rune::CloseResponse::Close => rune::QuitResponse::Quit,
+        rune::CloseResponse::Defer => rune::QuitResponse::Defer,
+    }
+}
+
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.force_refresh {
@@ -228,7 +278,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 if let Some(route) = landing {
                     s.landing_applied = true;
                     if matches!(s.route, Route::Home) && route != Route::Home {
-                        s.route = route;
+                        s.set_route(route);
                         s.force_refresh = true;
                     }
                 }
@@ -641,7 +691,7 @@ fn server_scene_state(route: Route) -> impl Fn(&mut AppState) {
         // fixture-day rows with wall-clock query ranges. Restart the core load
         // for the scene route and let `--settle` drain it before capture.
         s.core_loader.cancel();
-        s.route = route.clone();
+        s.set_route(route.clone());
         s.core = Load::Loading;
         s.force_refresh = true;
         s.next_refresh = 0.0;
@@ -676,7 +726,7 @@ scene!(
 scene!(scene_timeline, Route::Timeline);
 scene!(scene_trends, Route::Trends { host: None });
 scene!(scene_report, Route::Report);
-scene!(scene_query, Route::Query);
+scene!(scene_query, Route::Query { query: None });
 scene!(scene_alerts, Route::Alerts);
 scene!(scene_timespiral, Route::Timespiral);
 scene!(
@@ -702,13 +752,13 @@ scene!(
 
 fn scene_loading(s: &mut AppState) {
     s.core_loader.cancel();
-    s.route = Route::Home;
+    s.set_route(Route::Home);
     s.core = Load::Loading;
 }
 
 fn scene_error(s: &mut AppState) {
     s.core_loader.cancel();
-    s.route = Route::Home;
+    s.set_route(Route::Home);
     s.core = Load::Error("connection refused".into());
 }
 
@@ -820,7 +870,10 @@ pub fn spec() -> AppSpec<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{configured_landing_route, next_visible_clock_wake, visible_clock_slot};
+    use super::{
+        AppState, configured_landing_route, next_visible_clock_wake,
+        unsaved_category_close_response, visible_clock_slot,
+    };
     use crate::routes::Route;
 
     #[test]
@@ -836,6 +889,44 @@ mod tests {
         assert_eq!(next_visible_clock_wake(10.0).as_millis(), 1000);
         assert_eq!(next_visible_clock_wake(10.25).as_millis(), 750);
         assert_eq!(next_visible_clock_wake(10.999).as_millis(), 1);
+    }
+
+    #[test]
+    fn unsaved_category_close_response_allows_only_clean_or_confirmed_discard() {
+        assert_eq!(
+            unsaved_category_close_response(false, false),
+            rune::CloseResponse::Close
+        );
+        assert_eq!(
+            unsaved_category_close_response(true, true),
+            rune::CloseResponse::Close
+        );
+        assert_eq!(
+            unsaved_category_close_response(true, false),
+            rune::CloseResponse::Defer
+        );
+    }
+
+    #[test]
+    fn set_route_applies_query_deep_link_once_per_navigation() {
+        let mut state = AppState::default();
+        state.set_route(Route::Query {
+            query: Some("RETURN = [];".into()),
+        });
+        assert_eq!(state.pages.query.query_code.text, "RETURN = [];");
+
+        state.pages.query.query_code.replace_text("RETURN = [1];");
+        state.set_route(Route::Query {
+            query: Some("RETURN = [];".into()),
+        });
+        assert_eq!(state.pages.query.query_code.text, "RETURN = [1];");
+
+        state.set_route(Route::Home);
+        state.set_route(Route::Query { query: None });
+        assert_eq!(
+            state.pages.query.query_code.text,
+            crate::pages::query::DEFAULT_QUERY
+        );
     }
 
     #[test]

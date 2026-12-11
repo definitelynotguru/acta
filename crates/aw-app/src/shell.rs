@@ -307,7 +307,7 @@ fn nav_item(
         .radius(8.0)
         .hover_fill(t.nav_hover)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            s.route = route.clone();
+            s.set_route(route.clone());
         })
 }
 
@@ -323,7 +323,7 @@ fn brand(t: AwTheme) -> El {
         .child(el().size(30.0, 30.0).pixels(logo_pixels()))
         .child(text("Acta").font(type_::BRAND).color(t.brand_text).ml(8.0))
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
-            s.route = Route::Home;
+            s.set_route(Route::Home);
         })
 }
 
@@ -352,7 +352,7 @@ fn nav_menu_trigger(key: &'static str, label: &'static str, open: bool, t: AwThe
 
 fn menu_route(label: &'static str, route: Route) -> MenuItem {
     MenuItem::new(label).on_select(move |s: &mut AppState| {
-        s.route = route.clone();
+        s.set_route(route.clone());
         s.open_nav_menu = None;
     })
 }
@@ -373,7 +373,7 @@ fn tools_menu(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
         .item(menu_route("Report", Route::Report))
         .item(menu_route("Alerts", Route::Alerts))
         .item(menu_route("Timespiral", Route::Timespiral))
-        .item(menu_route("Query", Route::Query))
+        .item(menu_route("Query", Route::Query { query: None }))
         .item(menu_route("Graph", Route::Graph))
         .open(open)
         .on_close(|s: &mut AppState| {

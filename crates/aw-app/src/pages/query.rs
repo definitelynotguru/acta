@@ -165,6 +165,35 @@ impl Default for State {
     }
 }
 
+/// Apply the initial state QueryExplorer.vue computes in `data()` when the
+/// route is entered. Rune page state is persistent, so central navigation calls
+/// this only when the route actually changes.
+pub(crate) fn apply_route_query(s: &mut AppState, query: Option<&str>) {
+    let fresh = State::default();
+    let state = &mut s.pages.query;
+    state.query_code = match query.filter(|query| !query.is_empty()) {
+        Some(query) => TextEdit::new(query),
+        None => fresh.query_code,
+    };
+    state.startdate = fresh.startdate;
+    state.enddate = fresh.enddate;
+    state.event_type = fresh.event_type;
+    state.events = fresh.events;
+    state.error.clear();
+    state.saved_query_error.clear();
+    state.selected_saved_query_id.clear();
+    state.vis_method = fresh.vis_method;
+    state.event_list_expanded = fresh.event_list_expanded;
+    state.event_list_limit = fresh.event_list_limit;
+    state.show_save_panel = false;
+    state.save_query_draft = None;
+    state.show_rename_panel = false;
+    state.rename_query_target = None;
+    state.confirm_update = false;
+    state.confirm_delete = false;
+    state.delete_query_target = None;
+}
+
 pub fn querystr_to_array(querystr: &str) -> Vec<String> {
     crate::canonical_queries::querystr_to_array(querystr)
 }
