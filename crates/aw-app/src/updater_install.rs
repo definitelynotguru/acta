@@ -74,7 +74,8 @@ pub fn install_verified_download(
         }
         InstallMethod::ReplaceAppImage => {
             let target = appimage_env.unwrap_or(current_executable);
-            replace_appimage(&download.bytes, target)
+            let payload = appimage_payload(&download.bytes)?;
+            replace_appimage(&payload, target)
         }
         InstallMethod::RunNsisInstaller => Err(InstallError::Unsupported(
             "Windows NSIS installer execution is not implemented",
@@ -239,6 +240,54 @@ pub fn replace_macos_app_bundle(bytes: &[u8], executable: &Path) -> Result<(), I
     Ok(())
 }
 
+/// Return the executable AppImage payload. Tauri artifacts may either be the
+/// raw AppImage or a `.tar.gz` containing exactly one AppImage.
+pub fn appimage_payload(bytes: &[u8]) -> Result<Vec<u8>, InstallError> {
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes.to_vec());
+    }
+    let tempdir = tempfile::tempdir().map_err(|err| InstallError::CommandFailed {
+        action: "create AppImage extraction directory",
+        message: err.to_string(),
+    })?;
+    let archive = tempdir.path().join("update.AppImage.tar.gz");
+    io("write", &archive, fs::write(&archive, bytes))?;
+    let extracted = tempdir.path().join("extracted");
+    io("create", &extracted, fs::create_dir_all(&extracted))?;
+    let output = Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&extracted)
+        .output()
+        .map_err(|err| InstallError::CommandFailed {
+            action: "extract AppImage tarball",
+            message: err.to_string(),
+        })?;
+    command_output("extract AppImage tarball", output)?;
+    let mut found = Vec::new();
+    for entry in io("read", &extracted, fs::read_dir(&extracted))? {
+        let entry = io("read", &extracted, entry)?;
+        let path = entry.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".AppImage"))
+            && path.is_file()
+        {
+            found.push(path);
+        }
+    }
+    match found.as_slice() {
+        [path] => io("read", path, fs::read(path)),
+        [] => Err(InstallError::InvalidArtifact(
+            "AppImage tarball contains no .AppImage payload",
+        )),
+        _ => Err(InstallError::InvalidArtifact(
+            "AppImage tarball contains multiple .AppImage payloads",
+        )),
+    }
+}
+
 /// Atomically replace an AppImage path with verified bytes. The replacement is
 /// first written as a sibling temporary file so a partial download/install
 /// never leaves a truncated executable at the target path.
@@ -339,6 +388,28 @@ mod tests {
                     .contains("update-backup"))
                 .count(),
             0
+        );
+    }
+
+    #[test]
+    fn appimage_tarball_extracts_single_payload() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let fixture_root = tempdir.path().join("fixture");
+        fs::create_dir_all(&fixture_root).unwrap();
+        fs::write(fixture_root.join("Acta.AppImage"), b"packaged-appimage").unwrap();
+        let archive = tempdir.path().join("update-appimage.tar.gz");
+        let status = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&fixture_root)
+            .arg("Acta.AppImage")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(
+            appimage_payload(&fs::read(&archive).unwrap()).unwrap(),
+            b"packaged-appimage"
         );
     }
 }
