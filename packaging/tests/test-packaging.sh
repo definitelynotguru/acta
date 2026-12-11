@@ -93,7 +93,7 @@ export AW_DIST_DIR="$TMP_ROOT/dist"
 export AW_PACKAGE_ARCHIVE=0
 
 "$PACKAGING_DIR/scripts/package-macos.sh" >/dev/null
-APP="$AW_DIST_DIR/macos/ActivityWatch.app"
+APP="$AW_DIST_DIR/macos/Acta.app"
 assert_executable "$APP/Contents/MacOS/aw-app"
 assert_executable "$APP/Contents/MacOS/aw-server"
 # ModuleManager only descends into directories whose names themselves start
