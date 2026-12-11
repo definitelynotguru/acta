@@ -1289,6 +1289,9 @@ fn query_active_history(
     period_length: &str,
     request: &CoreRequest,
 ) -> Result<Vec<ActiveHistoryPeriod>, String> {
+    if matches!(period_length, "range" | "interval" | "all") {
+        return Ok(Vec::new());
+    }
     let periods = periods_around(start, end, period_length);
     let host = hosts.first().map(String::as_str).unwrap_or("");
     let (sources, android_bucket) = active_history_sources(buckets, hosts, host, availability);
@@ -1479,6 +1482,142 @@ fn effective_period_range(
     )
 }
 
+fn logical_date_with_day_offset(timestamp: DateTime<Utc>, start_of_day: &str) -> chrono::NaiveDate {
+    let local = timestamp.with_timezone(&chrono::Local);
+    let (hour, minute) = {
+        let mut parts = start_of_day.split(':');
+        let hour = parts.next().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let minute = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        (hour.min(23), minute.min(59))
+    };
+    let boundary = local
+        .date_naive()
+        .and_hms_opt(hour, minute, 0)
+        .expect("valid startOfDay time");
+    if local.naive_local() < boundary {
+        local.date_naive() - Duration::days(1)
+    } else {
+        local.date_naive()
+    }
+}
+
+/// Upstream `earliestEventInBucket`: use aw-server-rust metadata when present,
+/// otherwise bisect the indexed newest-before-end query instead of reading the
+/// whole bucket. The result is conservative by up to one day, matching the web
+/// UI's lower-bound semantics for pre-epoch/imported data.
+fn earliest_event_in_bucket(
+    client: &AwClient,
+    bucket: &aw_models::Bucket,
+) -> Result<Option<DateTime<Utc>>, reqwest::Error> {
+    if let Some(start) = bucket.metadata.start {
+        return Ok(Some(start));
+    }
+    let latest = client.get_events(&bucket.id, None, None, Some(1))?;
+    let Some(latest) = latest.first() else {
+        return Ok(None);
+    };
+    let mut hi = latest.timestamp;
+    let mut lo = DateTime::<Utc>::from_timestamp_millis(0).unwrap_or(latest.timestamp);
+    for _ in 0..40 {
+        if hi - lo <= Duration::days(1) {
+            break;
+        }
+        let midpoint_ms = lo.timestamp_millis() + (hi - lo).num_milliseconds() / 2;
+        let Some(midpoint) = DateTime::<Utc>::from_timestamp_millis(midpoint_ms) else {
+            break;
+        };
+        let events = client.get_events(&bucket.id, None, Some(midpoint), Some(1))?;
+        if let Some(event) = events.first() {
+            hi = hi.min(midpoint).min(event.timestamp);
+        } else {
+            lo = midpoint;
+        }
+    }
+    Ok(Some(lo))
+}
+
+fn earliest_relevant_event(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    hosts: &[String],
+) -> Result<Option<DateTime<Utc>>, reqwest::Error> {
+    let mut ids = Vec::new();
+    for host in hosts {
+        ids.extend(crate::model::buckets_window(buckets, host));
+        ids.extend(crate::model::buckets_afk(buckets, host));
+        ids.extend(crate::model::buckets_android(buckets, host));
+        ids.extend(crate::model::buckets_editor(buckets, host));
+        ids.extend(crate::model::buckets_browser(buckets, host));
+        ids.extend(crate::model::buckets_stopwatch(buckets, host));
+    }
+    ids.sort();
+    ids.dedup();
+    let mut earliest = None;
+    for id in ids {
+        let Some(bucket) = buckets.get(&id) else {
+            continue;
+        };
+        if let Some(start) = earliest_event_in_bucket(client, bucket)? {
+            earliest = Some(earliest.map_or(start, |current: DateTime<Utc>| current.min(start)));
+        }
+    }
+    Ok(earliest)
+}
+
+fn effective_period_range_with_data(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    hosts: &[String],
+    request: &CoreRequest,
+    settings: &serde_json::Value,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    if request.period_length.as_deref() != Some("all") {
+        return effective_period_range(request, settings);
+    }
+    let start_of_day = settings_string(settings, "startOfDay", "04:00");
+    let start_of_week = settings_string(settings, "startOfWeek", "Monday");
+    let today = crate::model::today_with_offset(start_of_day);
+    let earliest = earliest_relevant_event(client, buckets, hosts)
+        .ok()
+        .flatten()
+        .map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day))
+        .or_else(|| {
+            // Upstream falls back to bucket creation/first-seen dates if the
+            // event lookup fails. Rust bucket metadata uses `created` for that
+            // conservative boundary.
+            let mut ids = Vec::new();
+            for host in hosts {
+                ids.extend(crate::model::buckets_window(buckets, host));
+                ids.extend(crate::model::buckets_afk(buckets, host));
+                ids.extend(crate::model::buckets_android(buckets, host));
+                ids.extend(crate::model::buckets_editor(buckets, host));
+                ids.extend(crate::model::buckets_browser(buckets, host));
+                ids.extend(crate::model::buckets_stopwatch(buckets, host));
+            }
+            ids.iter()
+                .filter_map(|id| buckets.get(id).and_then(|bucket| bucket.created))
+                .min()
+                .map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day))
+        })
+        .unwrap_or(today);
+    let start_date = earliest.min(today);
+    let start_text = start_date.to_string();
+    let today_text = today.to_string();
+    let (start, _) = crate::model::local_period_range_with_settings(
+        Some(&start_text),
+        "day",
+        start_of_day,
+        start_of_week,
+    );
+    let (_, end) = crate::model::local_period_range_with_settings(
+        Some(&today_text),
+        "day",
+        start_of_day,
+        start_of_week,
+    );
+    (start, end)
+}
+
 pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, String> {
     let client = client_for(server_url)?;
     let info = client.get_info().map_err(|err| err.to_string())?;
@@ -1487,20 +1626,6 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
     // essential: the core loader must enter Error and retry instead of silently
     // categorizing a successful-looking load with defaults.
     let settings = get_settings_json(&client)?;
-
-    let (day_start, day_end) = effective_period_range(request, &settings);
-    let mut events_by_bucket = HashMap::new();
-    let mut event_errors = HashMap::new();
-    for bucket in buckets.values() {
-        match client.get_events(&bucket.id, Some(day_start), Some(day_end), Some(5000)) {
-            Ok(events) => {
-                events_by_bucket.insert(bucket.id.clone(), events);
-            }
-            Err(err) => {
-                event_errors.insert(bucket.id.clone(), err.to_string());
-            }
-        }
-    }
 
     let all_hosts = sorted_hosts(&buckets, &info.hostname);
     let requested_host = request.host.as_deref().unwrap_or(&info.hostname);
@@ -1520,6 +1645,21 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
     } else {
         resolved
     };
+
+    let (day_start, day_end) =
+        effective_period_range_with_data(&client, &buckets, &query_hosts, request, &settings);
+    let mut events_by_bucket = HashMap::new();
+    let mut event_errors = HashMap::new();
+    for bucket in buckets.values() {
+        match client.get_events(&bucket.id, Some(day_start), Some(day_end), Some(5000)) {
+            Ok(events) => {
+                events_by_bucket.insert(bucket.id.clone(), events);
+            }
+            Err(err) => {
+                event_errors.insert(bucket.id.clone(), err.to_string());
+            }
+        }
+    }
 
     let effective_request = request_with_expanded_category_filter(request, &settings);
     let (activity_query, availability) = unified_activity_query(

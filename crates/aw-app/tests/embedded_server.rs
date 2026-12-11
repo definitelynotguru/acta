@@ -1076,3 +1076,41 @@ fn embedded_category_filter_includes_uncategorized_and_descendant_paths() {
         Some(180.0)
     );
 }
+
+#[test]
+fn embedded_all_time_starts_at_earliest_relevant_event() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-alltime.db"));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+
+    let window_bucket = format!("aw-watcher-window_{}", info.hostname);
+    client
+        .create_bucket_simple(&window_bucket, "currentwindow")
+        .expect("create window bucket");
+    let old_timestamp = Utc::now() - Duration::days(40);
+    let mut data = serde_json::Map::new();
+    data.insert("app".into(), "Code".into());
+    data.insert("title".into(), "old activity".into());
+    client
+        .insert_events(
+            &window_bucket,
+            vec![Event::new(old_timestamp, Duration::minutes(5), data)],
+        )
+        .expect("insert old window event");
+
+    let mut request = aw_app::model::CoreRequest::local_day();
+    request.host = Some(info.hostname);
+    request.period_length = Some("all".into());
+    request.period_date = None;
+    let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch all-time core");
+    assert!(core.day_start <= old_timestamp);
+    assert!(
+        core.day_end - core.day_start >= Duration::days(39),
+        "all-time span was only {:?}",
+        core.day_end - core.day_start
+    );
+}

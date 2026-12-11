@@ -664,6 +664,50 @@ fn shift_date_with_week_start(
     shifted.format("%Y-%m-%d").to_string()
 }
 
+fn shows_period_navigation(period: &str) -> bool {
+    period != "all"
+}
+
+fn apply_period_to_route(route: &mut Route, period: &str, start_of_week: &str) {
+    let Route::Activity {
+        period_length,
+        date,
+        ..
+    } = route
+    else {
+        return;
+    };
+    if period == "all" {
+        *period_length = Some("all".into());
+        *date = None;
+        return;
+    }
+    let current_period = period_length.clone().unwrap_or_else(|| "day".into());
+    let today = Local::now().date_naive();
+    let mut anchor = date.as_deref().and_then(parse_date).unwrap_or(today);
+    // Upstream keeps the user's position when changing period scale,
+    // except that it anchors to today when today is inside the fixed
+    // source period currently being browsed.
+    if matches!(current_period.as_str(), "day" | "week" | "month" | "year") {
+        let source_start = crate::model::period_start_date(anchor, &current_period, start_of_week);
+        let source_end = match current_period.as_str() {
+            "week" => source_start + Duration::days(7),
+            "month" => add_calendar_months(source_start, 1),
+            "year" => add_calendar_months(source_start, 12),
+            _ => source_start + Duration::days(1),
+        };
+        if today >= source_start && today < source_end {
+            anchor = today;
+        }
+    }
+    *period_length = Some(period.into());
+    *date = Some(
+        crate::model::period_start_date(anchor, period, start_of_week)
+            .format("%Y-%m-%d")
+            .to_string(),
+    );
+}
+
 fn set_period(period: &'static str) -> impl Fn(&mut AppState, &mut Tx) {
     move |s: &mut AppState, _tx: &mut Tx| {
         let start_of_week = s
@@ -672,38 +716,7 @@ fn set_period(period: &'static str) -> impl Fn(&mut AppState, &mut Tx) {
             .and_then(|value| value.as_str())
             .unwrap_or("Monday")
             .to_string();
-        if let Route::Activity {
-            period_length,
-            date,
-            ..
-        } = &mut s.route
-        {
-            let current_period = period_length.clone().unwrap_or_else(|| "day".into());
-            let today = Local::now().date_naive();
-            let mut anchor = date.as_deref().and_then(parse_date).unwrap_or(today);
-            // Upstream keeps the user's position when changing period scale,
-            // except that it anchors to today when today is inside the fixed
-            // source period currently being browsed.
-            if matches!(current_period.as_str(), "day" | "week" | "month" | "year") {
-                let source_start =
-                    crate::model::period_start_date(anchor, &current_period, &start_of_week);
-                let source_end = match current_period.as_str() {
-                    "week" => source_start + Duration::days(7),
-                    "month" => add_calendar_months(source_start, 1),
-                    "year" => add_calendar_months(source_start, 12),
-                    _ => source_start + Duration::days(1),
-                };
-                if today >= source_start && today < source_end {
-                    anchor = today;
-                }
-            }
-            *period_length = Some(period.into());
-            *date = Some(
-                crate::model::period_start_date(anchor, period, &start_of_week)
-                    .format("%Y-%m-%d")
-                    .to_string(),
-            );
-        }
+        apply_period_to_route(&mut s.route, period, &start_of_week);
         s.pages.activity.period_menu_open = false;
         s.force_refresh = true;
     }
@@ -726,10 +739,8 @@ fn select_extended_period(period: &'static str) -> impl Fn(&mut AppState, &mut T
             .and_then(|value| value.as_str())
             .unwrap_or("04:00")
             .to_string();
-        if matches!(period, "week" | "month" | "year") {
-            if let Route::Activity { period_length, .. } = &mut s.route {
-                *period_length = Some(period.into());
-            }
+        if matches!(period, "all" | "week" | "month" | "year") {
+            apply_period_to_route(&mut s.route, period, &start_of_week);
         } else if let Route::Activity {
             period_length,
             date,
@@ -2226,18 +2237,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             },
         ),
     ]);
-    root = root.child(
-        row()
-            .w_full()
-            .wrap()
-            .mt(9.0)
-            .center_y()
-            .child(period_group.mr(4.0))
-            .child(kebab.mr(8.0))
-            .child(date_group)
-            .child(spacer())
-            .child(actions_group),
-    );
+    let mut controls = row()
+        .w_full()
+        .wrap()
+        .mt(9.0)
+        .center_y()
+        .child(period_group.mr(4.0))
+        .child(kebab.mr(8.0));
+    if shows_period_navigation(&period) {
+        controls = controls.child(date_group);
+    }
+    root = root.child(controls.child(spacer()).child(actions_group));
 
     if state.period_menu_open {
         let mut menu = col()
@@ -2254,6 +2264,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ("year", "year"),
             ("range", "Custom range"),
             ("interval", "Exact interval"),
+            ("all", "All time 🐌"),
         ] {
             let active = period == value;
             menu = menu.child(
@@ -2384,7 +2395,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     // Period usage ruler.
-    if core.period_length != "range" && core.period_length != "interval" {
+    if core.period_length == "all" {
+        root = root.child(
+            row().w_full().mb(8.0).child(
+                text("🐌 All time can take a while on large databases.")
+                    .font(type_::SMALL)
+                    .color(t.text_muted),
+            ),
+        );
+    } else if core.period_length != "range" && core.period_length != "interval" {
         root = root.child(period_usage_ruler(core, t));
     }
 
@@ -3077,6 +3096,28 @@ mod tests {
         let diagnostic = activity_diagnostic("laptop", &buckets, false, false, 0.0).unwrap();
         assert!(diagnostic.starts_with("Multiple window buckets may describe laptop:"));
         assert!(diagnostic.contains("aw-watcher-window_laptop.local"));
+    }
+
+    #[test]
+    fn all_time_period_has_no_date_or_navigation() {
+        let mut route = Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: Some("2026-02-18".into()),
+            view_id: None,
+        };
+        apply_period_to_route(&mut route, "all", "Monday");
+        assert_eq!(
+            route,
+            Route::Activity {
+                host: "host".into(),
+                period_length: Some("all".into()),
+                date: None,
+                view_id: None,
+            }
+        );
+        assert!(!shows_period_navigation("all"));
+        assert!(shows_period_navigation("day"));
     }
 
     #[test]
