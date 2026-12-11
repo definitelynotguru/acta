@@ -377,16 +377,55 @@ fn content_disposition(filename: &str) -> String {
     }
 }
 
-fn flask_content_type(path: &Path) -> String {
-    let content_type = path
-        .extension()
+fn flask_content_type_and_encoding(path: &Path) -> (String, Option<&'static str>) {
+    let filename = path
+        .file_name()
         .and_then(OsStr::to_str)
-        .and_then(|extension| ContentType::from_extension(&extension.to_ascii_lowercase()))
-        .unwrap_or(ContentType::Binary)
-        .to_string();
-    if content_type.starts_with("text/")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut typed_name = filename.as_str();
+    let mut encoding = None;
+    for (suffix, value) in [(".gz", "gzip"), (".bz2", "bzip2"), (".xz", "xz")] {
+        if let Some(stripped) = typed_name.strip_suffix(suffix) {
+            typed_name = stripped;
+            encoding = Some(value);
+            break;
+        }
+    }
+    let extension = typed_name.rsplit_once('.').map(|(_, extension)| extension);
+    let mimetype = match extension {
+        Some("html") | Some("htm") => "text/html".to_string(),
+        Some("css") => "text/css".to_string(),
+        Some("js") | Some("mjs") => "text/javascript".to_string(),
+        Some("json") => "application/json".to_string(),
+        Some("png") => "image/png".to_string(),
+        Some("jpg") | Some("jpeg") => "image/jpeg".to_string(),
+        Some("gif") => "image/gif".to_string(),
+        Some("svg") => "image/svg+xml".to_string(),
+        Some("wasm") => "application/wasm".to_string(),
+        Some("ico") => "image/x-icon".to_string(),
+        Some("txt") => "text/plain".to_string(),
+        Some("xml") => "application/xml".to_string(),
+        Some("pdf") => "application/pdf".to_string(),
+        Some("mp4") => "video/mp4".to_string(),
+        Some("webm") => "video/webm".to_string(),
+        Some("woff") => "font/woff".to_string(),
+        Some("woff2") => "font/woff2".to_string(),
+        Some("ttf") => "font/ttf".to_string(),
+        Some("otf") => "font/otf".to_string(),
+        Some("eot") => "application/vnd.ms-fontobject".to_string(),
+        Some("tar") => "application/x-tar".to_string(),
+        Some(extension) => ContentType::from_extension(extension)
+            .map(|content_type| {
+                let media_type = content_type.media_type();
+                format!("{}/{}", media_type.top(), media_type.sub())
+            })
+            .unwrap_or_else(|| "application/octet-stream".to_string()),
+        None => "application/octet-stream".to_string(),
+    };
+    let content_type = if mimetype.starts_with("text/")
         || matches!(
-            content_type.as_str(),
+            mimetype.as_str(),
             "application/ecmascript"
                 | "application/javascript"
                 | "application/sql"
@@ -394,26 +433,13 @@ fn flask_content_type(path: &Path) -> String {
                 | "application/xml-dtd"
                 | "application/xml-external-parsed-entity"
         )
-        || content_type.ends_with("+xml")
+        || mimetype.ends_with("+xml")
     {
-        format!("{content_type}; charset=utf-8")
+        format!("{mimetype}; charset=utf-8")
     } else {
-        content_type
-    }
-}
-
-fn flask_content_encoding(path: &Path) -> Option<&'static str> {
-    match path
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("gz") => Some("gzip"),
-        Some("bz2") => Some("bzip2"),
-        Some("xz") => Some("xz"),
-        _ => None,
-    }
+        mimetype
+    };
+    (content_type, encoding)
 }
 
 fn flask_etag(path: &Path, mtime: f64, size: usize) -> String {
@@ -567,15 +593,16 @@ impl<'r> Responder<'r, 'static> for FlaskFile {
             (Status::Ok, bytes, None)
         };
 
+        let (content_type, content_encoding) = flask_content_type_and_encoding(&self.path);
         let mut response = Response::build();
         response
             .status(status)
             .raw_header("Content-Disposition", disposition)
-            .raw_header("Content-Type", flask_content_type(&self.path))
+            .raw_header("Content-Type", content_type)
             .raw_header("Last-Modified", http_date(mtime_seconds))
             .raw_header("Cache-Control", "no-cache")
             .raw_header("ETag", etag);
-        if let Some(encoding) = flask_content_encoding(&self.path) {
+        if let Some(encoding) = content_encoding {
             response.raw_header("Content-Encoding", encoding);
         }
         if content_range.is_some() {

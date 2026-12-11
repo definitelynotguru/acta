@@ -2007,6 +2007,15 @@ mod api_tests {
         let tempdir = tempfile::tempdir().expect("tempdir");
         std::fs::write(tempdir.path().join("app.js"), "console.log(1)\n").unwrap();
         std::fs::write(tempdir.path().join(".hidden"), "hidden").unwrap();
+        for file in [
+            "style.css",
+            "data.xml",
+            "font.woff",
+            "archive.tar.gz",
+            "compressed.gz",
+        ] {
+            std::fs::write(tempdir.path().join(file), "x").unwrap();
+        }
         let state = endpoints::ServerState::new(
             aw_datastore::Datastore::new_in_memory(false),
             endpoints::AssetResolver::new(None),
@@ -2030,8 +2039,8 @@ mod api_tests {
             Some("inline; filename=app.js")
         );
         assert_eq!(
-            response.content_type().map(|ct| ct.to_string()),
-            Some("text/javascript; charset=utf-8".to_string())
+            response.headers().get_one("Content-Type"),
+            Some("text/javascript; charset=utf-8")
         );
         assert_eq!(
             response.headers().get_one("Cache-Control"),
@@ -2069,6 +2078,30 @@ mod api_tests {
             .dispatch();
         assert_eq!(response.status(), Status::NotModified);
         assert!(response.into_bytes().map_or(true, |body| body.is_empty()));
+
+        for (file, content_type, encoding) in [
+            ("style.css", "text/css; charset=utf-8", None),
+            ("data.xml", "application/xml; charset=utf-8", None),
+            ("font.woff", "font/woff", None),
+            ("archive.tar.gz", "application/x-tar", Some("gzip")),
+            ("compressed.gz", "application/octet-stream", Some("gzip")),
+        ] {
+            let response = client
+                .get(format!("/pages/registered/{file}"))
+                .header(Header::new("Host", "127.0.0.1:5600"))
+                .dispatch();
+            assert_eq!(response.status(), Status::Ok, "{file}");
+            assert_eq!(
+                response.headers().get_one("Content-Type"),
+                Some(content_type),
+                "{file}"
+            );
+            assert_eq!(
+                response.headers().get_one("Content-Encoding"),
+                encoding,
+                "{file}"
+            );
+        }
 
         let response = client
             .get("/pages/registered/.hidden")
