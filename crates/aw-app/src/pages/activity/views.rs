@@ -128,18 +128,18 @@ pub fn resolve_view(views: &[View], requested: Option<&str>) -> ViewResolution {
 pub fn validate_new_view(views: &[View], id: &str, name: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     if views.iter().any(|view| view.id == id) {
-        errors.push("ID must be unique");
+        errors.push("ID is not unique");
     }
     if id.is_empty() {
-        errors.push("ID is missing");
+        errors.push("Missing ID");
     }
     if name.is_empty() {
-        errors.push("Name is missing");
+        errors.push("Missing name");
     }
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(format!("Invalid form: {}", errors.join(", ")))
+        Err(format!("Invalid form input: {}", errors.join(", ")))
     }
 }
 
@@ -361,9 +361,22 @@ mod tests {
     #[test]
     fn new_view_validation_matches_upstream_checks() {
         let views = default_views();
-        assert!(validate_new_view(&views, "summary", "x").is_err());
-        assert!(validate_new_view(&views, "", "x").is_err());
-        assert!(validate_new_view(&views, "x", "").is_err());
+        assert_eq!(
+            validate_new_view(&views, "summary", "x").unwrap_err(),
+            "Invalid form input: ID is not unique"
+        );
+        assert_eq!(
+            validate_new_view(&views, "", "").unwrap_err(),
+            "Invalid form input: Missing ID, Missing name"
+        );
+        assert_eq!(
+            validate_new_view(&views, "", "x").unwrap_err(),
+            "Invalid form input: Missing ID"
+        );
+        assert_eq!(
+            validate_new_view(&views, "x", "").unwrap_err(),
+            "Invalid form input: Missing name"
+        );
         assert!(validate_new_view(&views, "x", "X").is_ok());
     }
 

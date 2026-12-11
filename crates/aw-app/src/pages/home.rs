@@ -2,11 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use crate::theme::awtype as type_;
 use aw_models::Bucket;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use rune::prefs::Prefs;
 use rune::{Cursor, Cx, El, Link, Span, Tx, col, el, rich, row, text};
 
 use crate::AppState;
+use crate::routes::{Route, SettingsGroup};
 use crate::shell::{divider, page_card, page_title, section_title};
 use crate::theme::{AwTheme, rgb};
 
@@ -111,6 +112,9 @@ const POWER_USER_MIN_HOSTS: usize = 2;
 const INSTALL_AGE_DAYS: i64 = 30;
 const SNOOZE_KEY: &str = "aw-supporter-nudge-dismissed-until";
 const LEGACY_SUPPORTER_KEY: &str = "aw-supporter";
+const ENGAGED_DAYS_KEY: &str = "aw-engaged-days";
+const ENGAGED_DAYS_LOOKBACK_DAYS: i64 = 30;
+const ENGAGED_DAYS_THRESHOLD: usize = 5;
 const PREFS_APP_ID: &str = "net.activitywatch.rune";
 
 pub struct State {
@@ -149,6 +153,23 @@ fn legacy_supporter() -> bool {
     prefs().get::<bool>(LEGACY_SUPPORTER_KEY).unwrap_or(false)
 }
 
+fn engaged_days_within_lookback(days: &[String], now: DateTime<Utc>) -> usize {
+    let cutoff =
+        now.with_timezone(&Local).date_naive() - chrono::Duration::days(ENGAGED_DAYS_LOOKBACK_DAYS);
+    days.iter()
+        .filter_map(|day| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
+        .filter(|day| *day >= cutoff)
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+fn has_regular_engagement(now: DateTime<Utc>) -> bool {
+    let days = prefs()
+        .get::<Vec<String>>(ENGAGED_DAYS_KEY)
+        .unwrap_or_default();
+    engaged_days_within_lookback(&days, now) >= ENGAGED_DAYS_THRESHOLD
+}
+
 pub(crate) fn supporter_nudge_source(
     buckets: &HashMap<String, Bucket>,
     now: DateTime<Utc>,
@@ -163,7 +184,10 @@ pub(crate) fn supporter_nudge_source(
     }
     let earliest = buckets.values().filter_map(|bucket| bucket.created).min()?;
     if now - earliest >= chrono::Duration::days(INSTALL_AGE_DAYS) {
-        Some("inapp-tenure")
+        return Some("inapp-tenure");
+    }
+    if has_regular_engagement(now) {
+        Some("inapp-regular")
     } else {
         None
     }
@@ -254,13 +278,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut survey_parts = vec![Part::Link(
         "home-survey",
         "Fill out our user survey ",
-        "https://forms.gle/q2w9BBeZ9yqf5hnx5",
+        "https://activitywatch.net/go/?src=inapp-survey&to=survey",
     )];
     survey_parts.extend(words("or "));
     survey_parts.push(Part::Link(
         "home-vote-inline",
         "vote on features on the forum ",
-        "https://forum.activitywatch.net/c/features",
+        "https://activitywatch.net/go/?src=inapp-forum&to=forum",
     ));
     survey_parts.extend(words("to help shape what comes next."));
     let survey = flow(&survey_parts, t);
@@ -302,7 +326,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 p.push(Part::Link(
                     "home-facebook",
                     "Facebook",
-                    "https://www.facebook.com/ActivityWatchIO",
+                    "https://www.facebook.com/ActivityWatch",
                 ));
                 p
             },
@@ -327,7 +351,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             vec![Part::Link(
                 "home-patreon",
                 "Patreon",
-                "https://www.patreon.com/activitywatch",
+                "https://www.patreon.com/erikbjare",
             )],
             t,
         ),
@@ -343,7 +367,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             vec![Part::Link(
                 "home-liberapay",
                 "Liberapay",
-                "https://liberapay.com/ActivityWatch",
+                "https://liberapay.com/ActivityWatch/",
             )],
             t,
         ),
@@ -421,7 +445,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             "The best way to keep ActivityWatch maintained is a subscription — from $5/month, every feature stays free, cancel anytime. ",
             "home-support",
             "Support ActivityWatch →",
-            "https://activitywatch.net/support/",
+            "https://activitywatch.net/go/?src=inapp-home",
             "",
             t,
         ))
@@ -452,13 +476,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             parts.push(Part::Link(
                 "home-dev-updates",
                 "development updates ",
-                "https://activitywatch.net/updates/",
+                "https://forum.activitywatch.net/c/news",
             ));
             parts.extend(words("and follow the project on "));
             parts.push(Part::Link(
                 "home-github-release",
                 "GitHub ",
-                "https://github.com/ActivityWatch/activitywatch/releases",
+                "https://github.com/ActivityWatch/activitywatch",
             ));
             parts.extend(words("for release notes."));
             flow(&parts, t)
@@ -500,6 +524,32 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(row().w_full().items_start().justify_between()
             .child(resources_col)
             .child(working_col))
+        .child(divider(t).mt(8.0).mb(4.0))
+        .child(
+            row().w_full().wrap().center_y().child(
+                text("You can change which page opens when you open ActivityWatch (instead of this page) in the ")
+                    .font(type_::SMALL.italic())
+                    .color(t.text),
+            )
+            .child(
+                text("Settings")
+                    .font(type_::SMALL.italic())
+                    .color(t.primary)
+                    .key("home-landing-settings")
+                    .role("link")
+                    .label("Settings")
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.route = Route::Settings {
+                            group: SettingsGroup::General,
+                        };
+                    }),
+            )
+            .child(text(".").font(type_::SMALL.italic()).color(t.text)),
+        )
 }
 
 #[cfg(test)]
@@ -557,6 +607,23 @@ mod tests {
         let mut buckets = HashMap::new();
         buckets.insert("window".into(), bucket("window", "oracle-host", created));
         assert_eq!(supporter_nudge_source(&buckets, now), Some("inapp-tenure"));
+    }
+
+    #[test]
+    fn regular_engagement_counts_unique_days_in_rolling_window() {
+        let now = DateTime::parse_from_rfc3339("2026-12-11T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let days = vec![
+            "2026-11-10".to_string(),
+            "2026-11-20".to_string(),
+            "2026-11-21".to_string(),
+            "2026-11-22".to_string(),
+            "2026-12-01".to_string(),
+            "2026-12-01".to_string(),
+            "2026-12-10".to_string(),
+        ];
+        assert_eq!(engaged_days_within_lookback(&days, now), 5);
     }
 
     #[test]
