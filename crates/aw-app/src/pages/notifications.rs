@@ -36,12 +36,26 @@ pub enum PollFollowUp {
     Negative,
 }
 
+/// User-visible transition upstream performs only after its settings POST
+/// succeeds. `Bookkeeping` writes have no direct banner transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupWriteEffect {
+    Bookkeeping,
+    ShowReleaseBanner,
+    ReleaseDisabled,
+    ShowPollBanner,
+    PollDisabled,
+    PollSubmittedPositive,
+    PollSubmittedNegative,
+}
+
 #[derive(Clone, Debug)]
 pub struct StartupWriteInput {
     pub server_url: String,
     pub key: String,
     pub value: Value,
     pub previous: Option<Value>,
+    pub effect: StartupWriteEffect,
 }
 
 #[derive(Clone, Debug)]
@@ -56,10 +70,13 @@ pub struct State {
     pub poll_startup_evaluated: bool,
     pub startup_write_queue: Vec<StartupWriteInput>,
     pub startup_write_loader: Latest<StartupWriteAnswer>,
+    /// Component-local upstream `isVisible` state. Mount-time writes latch
+    /// these only after their POST succeeds; merely recomputing the stored
+    /// deadline would hide the banner because the backoff has already advanced.
+    pub release_visible: bool,
+    pub poll_visible: bool,
     /// Runtime-only close state. Upstream can hide these banners after having
-    /// already advanced their server-side backoff in `mounted`; Acta's central
-    /// one-shot evaluation seam is not yet wired, so these booleans keep the
-    /// close action stable for the current window session.
+    /// already advanced their server-side backoff in `mounted`.
     pub release_dismissed_session: bool,
     pub release_follow_up_visible: bool,
     pub poll_dismissed_session: bool,
@@ -84,6 +101,8 @@ impl Default for State {
             poll_startup_evaluated: false,
             startup_write_queue: Vec::new(),
             startup_write_loader: Latest::default(),
+            release_visible: false,
+            poll_visible: false,
             release_dismissed_session: false,
             release_follow_up_visible: false,
             poll_dismissed_session: false,
@@ -165,10 +184,89 @@ pub fn startup_write_plan(
     }
 }
 
-/// Queue one upstream mount-time settings write and mirror its optimistic
-/// Pinia state immediately. The worker writes one key at a time so concurrent
-/// user settings writes never get replaced by notification bookkeeping.
-pub fn enqueue_startup_write(s: &mut AppState, key: &str, value: Value) {
+fn number_field(value: &Value, name: &str) -> Option<u64> {
+    value.get(name).and_then(Value::as_u64)
+}
+
+/// Whether a release settings value is the upstream mount-time write that
+/// corresponds to a visible reminder. Comparing the incremented counter keeps
+/// later disable/settings writes (which preserve the old counter) distinct.
+fn release_startup_write_shows_banner(
+    settings: &Value,
+    current_version: &str,
+    latest_version: Option<&str>,
+    published_at: Option<DateTime<Utc>>,
+    value: &Value,
+    now: DateTime<Utc>,
+) -> bool {
+    value.get("isEnabled").and_then(Value::as_bool) == Some(true)
+        && release_decision(
+            settings,
+            Some(current_version),
+            latest_version,
+            published_at,
+            now,
+        )
+        .is_some_and(|decision| {
+            decision.visible
+                && number_field(value, "timesChecked") == Some(u64::from(decision.times_checked))
+                && number_field(value, "howOftenToCheck")
+                    == Some(decision.how_often_to_check_seconds as u64)
+        })
+}
+
+/// Whether a poll settings value is the upstream mount-time write that shows
+/// the poll. The counter increment is the distinguishing observable transition.
+fn user_poll_startup_write_shows_banner(
+    settings: &Value,
+    value: &Value,
+    now: DateTime<Utc>,
+) -> bool {
+    user_poll_decision(settings, now).is_some_and(|decision| {
+        decision.visible
+            && number_field(value, "timesPollIsShown")
+                == Some(u64::from(decision.times_poll_is_shown))
+            && value.get("isEnabled").and_then(Value::as_bool) == Some(decision.is_enabled)
+    })
+}
+
+fn startup_write_effect(s: &AppState, key: &str, value: &Value) -> StartupWriteEffect {
+    let Some(core) = s.core_ready() else {
+        return StartupWriteEffect::Bookkeeping;
+    };
+    let now = Utc::now();
+    match key {
+        "newReleaseCheckData" => {
+            let release = release_offer(s);
+            let latest_version = release.as_ref().map(|(version, _)| version.as_str());
+            let published_at = release
+                .as_ref()
+                .and_then(|(_, published)| published.clone());
+            if release_startup_write_shows_banner(
+                &core.settings,
+                &core.server_version,
+                latest_version,
+                published_at,
+                value,
+                now,
+            ) {
+                StartupWriteEffect::ShowReleaseBanner
+            } else {
+                StartupWriteEffect::Bookkeeping
+            }
+        }
+        "userSatisfactionPollData" => {
+            if user_poll_startup_write_shows_banner(&core.settings, value, now) {
+                StartupWriteEffect::ShowPollBanner
+            } else {
+                StartupWriteEffect::Bookkeeping
+            }
+        }
+        _ => StartupWriteEffect::Bookkeeping,
+    }
+}
+
+fn enqueue_write(s: &mut AppState, key: &str, value: Value, effect: StartupWriteEffect) {
     let previous = s
         .core_ready()
         .and_then(|core| core.settings.get(key).cloned());
@@ -183,8 +281,17 @@ pub fn enqueue_startup_write(s: &mut AppState, key: &str, value: Value) {
             key: key.to_string(),
             value,
             previous,
+            effect,
         });
     pump_startup_writes(s);
+}
+
+/// Queue one upstream mount-time settings write and mirror its optimistic
+/// Pinia state immediately. The worker writes one key at a time so concurrent
+/// user settings writes never get replaced by notification bookkeeping.
+pub fn enqueue_startup_write(s: &mut AppState, key: &str, value: Value) {
+    let effect = startup_write_effect(s, key, &value);
+    enqueue_write(s, key, value, effect);
 }
 
 pub fn pump_startup_writes(s: &mut AppState) {
@@ -207,17 +314,51 @@ pub fn pump_startup_writes(s: &mut AppState) {
         });
 }
 
-/// Apply one finished write. Upstream rolls the optimistic object back when
-/// the POST fails; successful writes are already visible in local state.
-pub fn apply_startup_write_answer(s: &mut AppState, answer: StartupWriteAnswer) {
-    if answer.result.is_err() {
-        if let Load::Ready(core) = &mut s.core {
-            rollback_settings_value(
-                &mut core.settings,
-                &answer.input.key,
-                answer.input.previous.clone(),
-            );
+fn apply_startup_write_effect(state: &mut State, effect: StartupWriteEffect) {
+    match effect {
+        StartupWriteEffect::Bookkeeping => {}
+        StartupWriteEffect::ShowReleaseBanner => {
+            state.release_visible = true;
+            state.release_dismissed_session = false;
         }
+        StartupWriteEffect::ReleaseDisabled => {
+            state.release_visible = false;
+            state.release_dismissed_session = true;
+            state.release_follow_up_visible = true;
+        }
+        StartupWriteEffect::ShowPollBanner => {
+            state.poll_visible = true;
+            state.poll_dismissed_session = false;
+        }
+        StartupWriteEffect::PollDisabled => {
+            state.poll_visible = false;
+            state.poll_dismissed_session = true;
+        }
+        StartupWriteEffect::PollSubmittedPositive => {
+            state.poll_visible = false;
+            state.poll_dismissed_session = true;
+            state.poll_follow_up = PollFollowUp::Positive;
+        }
+        StartupWriteEffect::PollSubmittedNegative => {
+            state.poll_visible = false;
+            state.poll_dismissed_session = true;
+            state.poll_follow_up = PollFollowUp::Negative;
+        }
+    }
+}
+
+/// Apply one finished write. Upstream rolls the optimistic object back when
+/// the POST fails; only a successful POST may perform the component's visible
+/// transition (`isVisible = true`, follow-up alerts, and their equivalents).
+pub fn apply_startup_write_answer(s: &mut AppState, answer: StartupWriteAnswer) {
+    if answer.result.is_ok() {
+        apply_startup_write_effect(&mut s.pages.notifications, answer.input.effect);
+    } else if let Load::Ready(core) = &mut s.core {
+        rollback_settings_value(
+            &mut core.settings,
+            &answer.input.key,
+            answer.input.previous.clone(),
+        );
     }
     pump_startup_writes(s);
 }
@@ -751,15 +892,20 @@ fn setting_with(server_value: Option<&Value>, patch: Value) -> Value {
     Value::Object(object)
 }
 
-fn persist_setting(s: &mut AppState, key: &'static str, value: Value) -> bool {
+fn persist_setting(
+    s: &mut AppState,
+    key: &'static str,
+    value: Value,
+    effect: StartupWriteEffect,
+) -> bool {
     if s.core_ready().is_none() {
         return false;
     }
-    // Upstream awaits the POST before changing its follow-up visibility, but
-    // the Pinia value itself is optimistic. Queueing the write keeps the
-    // native UI non-blocking; the shared rollback path restores the settings
-    // object if the server rejects it.
-    enqueue_startup_write(s, key, value);
+    // Upstream awaits the POST before changing follow-up visibility, while the
+    // Pinia value itself is optimistic. Queueing keeps the native UI
+    // non-blocking; `apply_startup_write_answer` performs `effect` on success
+    // and rolls the settings object back on rejection.
+    enqueue_write(s, key, value, effect);
     true
 }
 
@@ -768,10 +914,12 @@ fn disable_release_check(s: &mut AppState) {
         .core_ready()
         .and_then(|core| core.settings.get("newReleaseCheckData"));
     let value = setting_with(existing, serde_json::json!({"isEnabled": false}));
-    if persist_setting(s, "newReleaseCheckData", value) {
-        s.pages.notifications.release_dismissed_session = true;
-        s.pages.notifications.release_follow_up_visible = true;
-    }
+    let _ = persist_setting(
+        s,
+        "newReleaseCheckData",
+        value,
+        StartupWriteEffect::ReleaseDisabled,
+    );
 }
 
 fn disable_poll(s: &mut AppState) {
@@ -779,9 +927,12 @@ fn disable_poll(s: &mut AppState) {
         .core_ready()
         .and_then(|core| core.settings.get("userSatisfactionPollData"));
     let value = setting_with(existing, serde_json::json!({"isEnabled": false}));
-    if persist_setting(s, "userSatisfactionPollData", value) {
-        s.pages.notifications.poll_dismissed_session = true;
-    }
+    let _ = persist_setting(
+        s,
+        "userSatisfactionPollData",
+        value,
+        StartupWriteEffect::PollDisabled,
+    );
 }
 
 fn submit_poll(s: &mut AppState) {
@@ -790,15 +941,13 @@ fn submit_poll(s: &mut AppState) {
         .core_ready()
         .and_then(|core| core.settings.get("userSatisfactionPollData"));
     let value = setting_with(existing, serde_json::json!({"isEnabled": false}));
-    if persist_setting(s, "userSatisfactionPollData", value) {
-        s.pages.notifications.poll_dismissed_session = true;
-        // parseInt(null) is NaN in upstream and therefore follows the negative path.
-        s.pages.notifications.poll_follow_up = if rating.is_some_and(|rating| rating >= 6) {
-            PollFollowUp::Positive
-        } else {
-            PollFollowUp::Negative
-        };
-    }
+    // parseInt(null) is NaN in upstream and therefore follows the negative path.
+    let effect = if rating.is_some_and(|rating| rating >= 6) {
+        StartupWriteEffect::PollSubmittedPositive
+    } else {
+        StartupWriteEffect::PollSubmittedNegative
+    };
+    let _ = persist_setting(s, "userSatisfactionPollData", value, effect);
 }
 
 fn release_offer(s: &AppState) -> Option<(String, Option<DateTime<Utc>>)> {
@@ -811,64 +960,17 @@ fn release_offer(s: &AppState) -> Option<(String, Option<DateTime<Utc>>)> {
     Some((offer.version_text.clone(), published))
 }
 
-/// Persist the backoff that upstream persists when the release banner mounts.
-/// The central mount hook does not exist yet, so the close action uses this as
-/// a late acknowledgement rather than letting an expired deadline resurrect
-/// the alert on every restart.
-fn acknowledge_release_banner(s: &mut AppState) {
+/// Upstream's close button is only `isVisible = false`: the mount-time write
+/// has already advanced the backoff, so closing must not increment it again.
+fn dismiss_release_banner(s: &mut AppState) {
+    s.pages.notifications.release_visible = false;
     s.pages.notifications.release_dismissed_session = true;
-    let now = Utc::now();
-    let Some((settings, current_version)) = s
-        .core_ready()
-        .map(|core| (core.settings.clone(), core.server_version.clone()))
-    else {
-        return;
-    };
-    let Some((latest_version, published_at)) = release_offer(s) else {
-        return;
-    };
-    let Some(decision) = release_decision(
-        &settings,
-        Some(&current_version),
-        Some(&latest_version),
-        published_at,
-        now,
-    ) else {
-        return;
-    };
-    let existing = settings.get("newReleaseCheckData");
-    let value = setting_with(
-        existing,
-        serde_json::json!({
-            "isEnabled": true,
-            "nextCheckTime": moment_wire_time(decision.next_check_time),
-            "howOftenToCheck": decision.how_often_to_check_seconds,
-            "timesChecked": decision.times_checked,
-        }),
-    );
-    let _ = persist_setting(s, "newReleaseCheckData", value);
 }
 
-/// Persist the mount-time poll backoff when the user closes the native alert.
-fn acknowledge_poll_banner(s: &mut AppState) {
+/// Upstream's poll close button likewise performs no additional server write.
+fn dismiss_poll_banner(s: &mut AppState) {
+    s.pages.notifications.poll_visible = false;
     s.pages.notifications.poll_dismissed_session = true;
-    let now = Utc::now();
-    let Some(settings) = s.core_ready().map(|core| core.settings.clone()) else {
-        return;
-    };
-    let Some(decision) = user_poll_decision(&settings, now) else {
-        return;
-    };
-    let existing = settings.get("userSatisfactionPollData");
-    let value = setting_with(
-        existing,
-        serde_json::json!({
-            "timesPollIsShown": decision.times_poll_is_shown,
-            "nextPollTime": moment_wire_time(decision.next_poll_time),
-            "isEnabled": decision.is_enabled,
-        }),
-    );
-    let _ = persist_setting(s, "userSatisfactionPollData", value);
 }
 
 fn notification_label(locale: &str, key: &'static str) -> &'static str {
@@ -885,15 +987,8 @@ fn release_available_text(locale: &str, version: &str) -> String {
 fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
     let mut root = col().key("new-release-notification-root").w_full();
     let color = alert_color(AlertVariant::Info);
-    let now = Utc::now();
-    let visible = !s.pages.notifications.release_dismissed_session
-        && s.core_ready().is_some_and(|core| {
-            release_banner_due(&core.settings, now)
-                && release_offer(s).is_some_and(|(latest, published)| {
-                    has_new_release(&core.server_version, &latest)
-                        && release_is_ready(published, now)
-                })
-        });
+    let visible =
+        s.pages.notifications.release_visible && !s.pages.notifications.release_dismissed_session;
     if visible {
         let Some((latest_version, _)) = release_offer(s) else {
             return root;
@@ -941,7 +1036,7 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
                     .child(close_button(
                         "release-notification-close",
                         color,
-                        |s: &mut AppState, _tx: &mut Tx| acknowledge_release_banner(s),
+                        |s: &mut AppState, _tx: &mut Tx| dismiss_release_banner(s),
                     )),
             ),
         );
@@ -1188,10 +1283,8 @@ fn negative_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
 fn user_poll_banner(s: &AppState, locale: &str) -> El {
     let mut root = col().key("user-satisfaction-poll-root").w_full();
     let color = alert_color(AlertVariant::Info);
-    let now = Utc::now();
-    let visible = !s.pages.notifications.poll_dismissed_session
-        && s.core_ready()
-            .is_some_and(|core| user_poll_banner_due(&core.settings, now));
+    let visible =
+        s.pages.notifications.poll_visible && !s.pages.notifications.poll_dismissed_session;
     if visible {
         let mut options = row().w_full().justify_between().px(20.0).py(7.0);
         for index in 1..=10u8 {
@@ -1219,7 +1312,7 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
                         .child(close_button(
                             "user-poll-close",
                             color,
-                            |s: &mut AppState, _tx: &mut Tx| acknowledge_poll_banner(s),
+                            |s: &mut AppState, _tx: &mut Tx| dismiss_poll_banner(s),
                         )),
                 )
                 .child(options)
@@ -1606,6 +1699,94 @@ mod tests {
             poll["nextPollTime"],
             moment_wire_time(now + Duration::days(7))
         );
+    }
+
+    #[test]
+    fn startup_write_visibility_is_detected_only_for_incremented_mount_writes() {
+        let now = at(0);
+        let settings = serde_json::json!({
+            "newReleaseCheckData": {
+                "isEnabled": true,
+                "nextCheckTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesChecked": 0,
+                "howOftenToCheck": SHORT_BACKOFF_PERIOD_SECONDS
+            },
+            "userSatisfactionPollData": {
+                "isEnabled": true,
+                "nextPollTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesPollIsShown": 0
+            }
+        });
+        let release = release_startup_write(
+            &settings,
+            Some("v0.8.0"),
+            Some("v0.9.0"),
+            Some(now - Duration::days(8)),
+            now,
+        )
+        .unwrap();
+        assert!(release_startup_write_shows_banner(
+            &settings,
+            "v0.8.0",
+            Some("v0.9.0"),
+            Some(now - Duration::days(8)),
+            &release,
+            now,
+        ));
+        let disabled_release = setting_with(
+            settings.get("newReleaseCheckData"),
+            serde_json::json!({"isEnabled": false}),
+        );
+        assert!(!release_startup_write_shows_banner(
+            &settings,
+            "v0.8.0",
+            Some("v0.9.0"),
+            Some(now - Duration::days(8)),
+            &disabled_release,
+            now,
+        ));
+
+        let poll = user_poll_startup_write(&settings, now).unwrap();
+        assert!(user_poll_startup_write_shows_banner(&settings, &poll, now));
+        let disabled_poll = setting_with(
+            settings.get("userSatisfactionPollData"),
+            serde_json::json!({"isEnabled": false}),
+        );
+        assert!(!user_poll_startup_write_shows_banner(
+            &settings,
+            &disabled_poll,
+            now
+        ));
+    }
+
+    #[test]
+    fn successful_write_effects_match_upstream_component_transitions() {
+        let mut state = State {
+            release_startup_evaluated: false,
+            poll_startup_evaluated: false,
+            startup_write_queue: Vec::new(),
+            startup_write_loader: Latest::default(),
+            release_visible: false,
+            poll_visible: false,
+            release_dismissed_session: false,
+            release_follow_up_visible: false,
+            poll_dismissed_session: false,
+            poll_follow_up: PollFollowUp::None,
+            poll_rating: None,
+            watcher_dismissed: Vec::new(),
+            error_dismissed: HashSet::new(),
+        };
+        apply_startup_write_effect(&mut state, StartupWriteEffect::ShowReleaseBanner);
+        assert!(state.release_visible);
+        apply_startup_write_effect(&mut state, StartupWriteEffect::ReleaseDisabled);
+        assert!(!state.release_visible);
+        assert!(state.release_follow_up_visible);
+
+        apply_startup_write_effect(&mut state, StartupWriteEffect::ShowPollBanner);
+        assert!(state.poll_visible);
+        apply_startup_write_effect(&mut state, StartupWriteEffect::PollSubmittedPositive);
+        assert!(!state.poll_visible);
+        assert_eq!(state.poll_follow_up, PollFollowUp::Positive);
     }
 
     #[test]

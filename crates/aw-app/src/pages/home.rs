@@ -155,7 +155,29 @@ fn snooze_active(snoozed_until: Option<&str>, now: DateTime<Utc>) -> bool {
 }
 
 fn legacy_supporter() -> bool {
-    prefs().get::<bool>(LEGACY_SUPPORTER_KEY).unwrap_or(false)
+    let prefs = prefs();
+    // The web legacy key was the localStorage string 'true'. Acta's native
+    // backing store writes a typed boolean for new migrations, so accept both
+    // representations rather than reinterpreting the user's old answer.
+    prefs.get::<bool>(LEGACY_SUPPORTER_KEY).unwrap_or(false)
+        || prefs.get::<String>(LEGACY_SUPPORTER_KEY).as_deref() == Some("true")
+}
+
+/// JavaScript truthiness for the server-backed supporter flag. Upstream tests
+/// `if (settingsStore.supporter)`, not `=== true`; normally this is a boolean,
+/// but server settings are schemaless JSON and legacy clients can leave other
+/// values behind.
+fn json_truthy(value: Option<&serde_json::Value>) -> bool {
+    use serde_json::Value;
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => {
+            !(value.as_i64() == Some(0) || value.as_u64() == Some(0) || value.as_f64() == Some(0.0))
+        }
+        Some(Value::String(value)) => !value.is_empty(),
+        Some(Value::Array(_)) | Some(Value::Object(_)) => true,
+    }
 }
 
 fn engaged_days_in_lookback(days: &[String], now: DateTime<Utc>) -> Vec<String> {
@@ -200,8 +222,6 @@ fn record_engaged_day(today: &str, now: DateTime<Utc>) {
 struct EngagementAccrual {
     date: String,
     seconds: f64,
-    #[serde(skip)]
-    crossed_threshold: bool,
 }
 
 fn accrue_engagement_seconds(
@@ -217,7 +237,6 @@ fn accrue_engagement_seconds(
     EngagementAccrual {
         date: today.to_string(),
         seconds,
-        crossed_threshold: prior < ENGAGED_DAY_MIN_SECONDS && seconds >= ENGAGED_DAY_MIN_SECONDS,
     }
 }
 
@@ -270,10 +289,16 @@ fn has_regular_engagement(now: DateTime<Utc>) -> bool {
     engaged_days_within_lookback(&days, now) >= ENGAGED_DAYS_THRESHOLD
 }
 
-pub(crate) fn supporter_nudge_source(
+fn supporter_nudge_source_with_engagement(
     buckets: &HashMap<String, Bucket>,
     now: DateTime<Utc>,
+    regular_engagement: bool,
 ) -> Option<&'static str> {
+    // Upstream abandons evaluation before every signal when the bucket load is
+    // empty; retention alone must not resurrect the prompt in that case.
+    if buckets.is_empty() {
+        return None;
+    }
     let hostnames = buckets
         .values()
         .map(|bucket| bucket.hostname.as_str())
@@ -282,15 +307,25 @@ pub(crate) fn supporter_nudge_source(
     if buckets.len() >= POWER_USER_MIN_BUCKETS || hostnames.len() >= POWER_USER_MIN_HOSTS {
         return Some("inapp-setup");
     }
-    let earliest = buckets.values().filter_map(|bucket| bucket.created).min()?;
-    if now - earliest >= chrono::Duration::days(INSTALL_AGE_DAYS) {
-        return Some("inapp-tenure");
+    // Missing/invalid `created` values only disable the tenure signal upstream;
+    // they do not prevent the independent regular-use fallback.
+    if let Some(earliest) = buckets.values().filter_map(|bucket| bucket.created).min() {
+        if now - earliest >= chrono::Duration::days(INSTALL_AGE_DAYS) {
+            return Some("inapp-tenure");
+        }
     }
-    if has_regular_engagement(now) {
+    if regular_engagement {
         Some("inapp-regular")
     } else {
         None
     }
+}
+
+pub(crate) fn supporter_nudge_source(
+    buckets: &HashMap<String, Bucket>,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    supporter_nudge_source_with_engagement(buckets, now, has_regular_engagement(now))
 }
 
 fn nudge_button(
@@ -650,11 +685,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let now = Utc::now();
     let nudge_source = s.core_ready().and_then(|core| {
-        let server_supporter = core
-            .settings
-            .get("supporter")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let server_supporter = json_truthy(core.settings.get("supporter"));
         if s.pages.home.supporter_nudge_hidden
             || server_supporter
             || legacy_supporter()
@@ -804,7 +835,10 @@ mod tests {
             .with_timezone(&Utc);
         let mut buckets = HashMap::new();
         buckets.insert("window".into(), bucket("window", "oracle-host", now));
-        assert_eq!(supporter_nudge_source(&buckets, now), None);
+        assert_eq!(
+            supporter_nudge_source_with_engagement(&buckets, now, false),
+            None
+        );
     }
 
     #[test]
@@ -816,6 +850,37 @@ mod tests {
         let mut buckets = HashMap::new();
         buckets.insert("window".into(), bucket("window", "oracle-host", created));
         assert_eq!(supporter_nudge_source(&buckets, now), Some("inapp-tenure"));
+    }
+
+    #[test]
+    fn regular_engagement_is_independent_of_missing_created_timestamps() {
+        let now = DateTime::parse_from_rfc3339("2026-12-11T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut buckets = HashMap::new();
+        let mut createdless = bucket("window", "oracle-host", now);
+        createdless.created = None;
+        buckets.insert("window".into(), createdless);
+        assert_eq!(
+            supporter_nudge_source_with_engagement(&buckets, now, true),
+            Some("inapp-regular")
+        );
+        assert_eq!(
+            supporter_nudge_source_with_engagement(&HashMap::new(), now, true),
+            None
+        );
+    }
+
+    #[test]
+    fn server_supporter_uses_upstream_javascript_truthiness() {
+        assert!(!json_truthy(None));
+        assert!(!json_truthy(Some(&serde_json::json!(false))));
+        assert!(json_truthy(Some(&serde_json::json!(true))));
+        // Nonempty strings are truthy upstream, even when their text says false.
+        assert!(json_truthy(Some(&serde_json::json!("false"))));
+        assert!(!json_truthy(Some(&serde_json::json!(""))));
+        assert!(!json_truthy(Some(&serde_json::json!(0))));
+        assert!(json_truthy(Some(&serde_json::json!(1))));
     }
 
     #[test]
@@ -839,13 +904,13 @@ mod tests {
     fn engagement_seconds_accumulate_within_one_local_day() {
         let first = accrue_engagement_seconds(None, "2026-12-10", 4.0);
         assert_eq!(first.seconds, 4.0);
-        assert!(!first.crossed_threshold);
+        assert!(first.seconds < ENGAGED_DAY_MIN_SECONDS);
         let second = accrue_engagement_seconds(Some(first), "2026-12-10", 6.1);
         assert_eq!(second.seconds, 10.1);
-        assert!(second.crossed_threshold);
+        assert!(second.seconds >= ENGAGED_DAY_MIN_SECONDS);
         let next_day = accrue_engagement_seconds(Some(second), "2026-12-11", 2.0);
         assert_eq!(next_day.seconds, 2.0);
-        assert!(!next_day.crossed_threshold);
+        assert!(next_day.seconds < ENGAGED_DAY_MIN_SECONDS);
     }
 
     #[test]
