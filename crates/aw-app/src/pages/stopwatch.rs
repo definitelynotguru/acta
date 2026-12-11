@@ -1,10 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{Local, Utc};
-use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, hairline, row, spacer, text, text_input};
+use chrono::{DateTime, Local, Utc};
+use rune::{
+    Color, Cursor, Cx, El, LiveText, TextEdit, Tx, col, el, hairline, row, spacer, text, text_input,
+};
 use serde_json::json;
 
 use crate::AppState;
@@ -31,6 +34,18 @@ pub struct StopwatchEdit {
     pub error: Option<String>,
 }
 
+/// One row's ticking time text, upstream StopwatchEntry's `now` prop in
+/// miniature: the timestamp and fixed duration the text derives from, plus
+/// the `LiveText` a page-owned once-a-second thread keeps current. Rows bind
+/// the `LiveText` with `El::live_text_reflow`, so the repaint path is Rune's
+/// own live-value invalidation and needs no central timer wiring.
+pub struct TickEntry {
+    pub timestamp: DateTime<Utc>,
+    pub running: bool,
+    pub duration_secs: f64,
+    pub live: LiveText,
+}
+
 pub struct State {
     pub label: TextEdit,
     events: RefCell<Vec<Event>>,
@@ -42,6 +57,8 @@ pub struct State {
     pub has_more_running: Cell<bool>,
     pub has_more_history: Cell<bool>,
     pub edit: Option<StopwatchEdit>,
+    tick_entries: Arc<Mutex<BTreeMap<i64, TickEntry>>>,
+    tick_thread_started: Cell<bool>,
 }
 
 impl Default for State {
@@ -57,6 +74,8 @@ impl Default for State {
             has_more_running: Cell::new(false),
             has_more_history: Cell::new(false),
             edit: None,
+            tick_entries: Arc::new(Mutex::new(BTreeMap::new())),
+            tick_thread_started: Cell::new(false),
         }
     }
 }
@@ -149,9 +168,9 @@ fn start_from_input(s: &mut AppState) {
     let label = s.pages.stopwatch.label.text.clone();
     if let Err(err) = start_timer(&server, label) {
         *s.pages.stopwatch.error.borrow_mut() = err;
-    } else {
-        s.pages.stopwatch.label.replace_text("");
     }
+    // Upstream keeps the label in the input after starting, so a quick edit
+    // of the text can seed the next timer.
     load_events(&server, &s.pages.stopwatch);
 }
 
@@ -196,6 +215,108 @@ fn label_of(event: &Event) -> String {
         .to_string()
 }
 
+/// The time portion of a row, upstream StopwatchEntry's two branches:
+/// running timers read "Running for {duration} (started {HH:MM})" with the
+/// duration measured against the ticking now, stopped ones read
+/// "Started {friendlytime} ({duration})" with their stored duration.
+fn time_text(
+    running: bool,
+    timestamp: DateTime<Utc>,
+    duration_secs: f64,
+    now: DateTime<Utc>,
+) -> String {
+    if running {
+        let duration = (now - timestamp).num_milliseconds() as f64 / 1000.0;
+        let started = timestamp.with_timezone(&Local);
+        format!(
+            "Running for {} (started {})",
+            util::friendly_duration(duration),
+            started.format("%H:%M")
+        )
+    } else {
+        format!(
+            "Started {} ({})",
+            util::friendly_time(timestamp),
+            util::friendly_duration(duration_secs)
+        )
+    }
+}
+
+fn lock_ticks(
+    map: &Arc<Mutex<BTreeMap<i64, TickEntry>>>,
+) -> MutexGuard<'_, BTreeMap<i64, TickEntry>> {
+    map.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One pass of upstream's `setInterval(() => (this.now = moment()), 1000)`:
+/// rewrite every entry's text from the current time. `LiveText::set` is a
+/// no-op when the text is unchanged, so stopped rows cost nothing most
+/// seconds and only running rows repaint once a second.
+fn tick_once(map: &Arc<Mutex<BTreeMap<i64, TickEntry>>>) {
+    let now = Utc::now();
+    let entries = lock_ticks(map);
+    for entry in entries.values() {
+        let text = time_text(entry.running, entry.timestamp, entry.duration_secs, now);
+        entry.live.set(text);
+    }
+}
+
+/// Keeps the shared tick entries in lockstep with the loaded event list:
+/// entries appear for new rows, refresh their timestamp/duration in place
+/// (so an edit shifts the ticking text), and vanish with their events.
+/// Running or stopped, every row ticks, because upstream re-renders every
+/// entry on each `now` tick and `friendlytime` ages with the clock too.
+fn sync_ticks(state: &State, events: &[Event]) {
+    let now = Utc::now();
+    let mut entries = lock_ticks(&state.tick_entries);
+    let current = events
+        .iter()
+        .filter_map(|event| event.id)
+        .collect::<std::collections::BTreeSet<_>>();
+    entries.retain(|id, _| current.contains(id));
+    for event in events {
+        let Some(id) = event.id else { continue };
+        let running = is_running(event);
+        let duration_secs = event_seconds(event);
+        match entries.entry(id) {
+            std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                let entry = occupied.get_mut();
+                entry.timestamp = event.timestamp;
+                entry.running = running;
+                entry.duration_secs = duration_secs;
+            }
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                let live = LiveText::new(time_text(running, event.timestamp, duration_secs, now));
+                vacant.insert(TickEntry {
+                    timestamp: event.timestamp,
+                    running,
+                    duration_secs,
+                    live,
+                });
+            }
+        }
+    }
+}
+
+/// Starts the page-owned clock thread on first use. It only ever touches the
+/// shared tick entries, never app state, so no central shell/poll wiring is
+/// needed: `LiveText` invalidation drives the once-a-second repaints.
+fn ensure_tick_thread(state: &State) {
+    if state.tick_thread_started.replace(true) {
+        return;
+    }
+    let entries = Arc::clone(&state.tick_entries);
+    std::thread::Builder::new()
+        .name("aw-stopwatch-clock".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                tick_once(&entries);
+            }
+        })
+        .expect("spawn stopwatch clock thread");
+}
+
 fn draft_from_event(event: &Event) -> StopwatchEdit {
     let data_fields = event
         .data
@@ -208,10 +329,16 @@ fn draft_from_event(event: &Event) -> StopwatchEdit {
             (key.clone(), TextEdit::new(text_value), value.clone())
         })
         .collect();
+    // Upstream EventEditor exposes start/end through `moment(...).format()`:
+    // local wall time with the zone offset, not the UTC instant.
     StopwatchEdit {
         event_id: event.id.unwrap_or(0),
-        start: TextEdit::new(event.timestamp.to_rfc3339()),
-        end: TextEdit::new((event.timestamp + event.duration).to_rfc3339()),
+        start: TextEdit::new(event.timestamp.with_timezone(&Local).to_rfc3339()),
+        end: TextEdit::new(
+            (event.timestamp + event.duration)
+                .with_timezone(&Local)
+                .to_rfc3339(),
+        ),
         data_fields,
         error: None,
     }
@@ -257,55 +384,48 @@ fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
     })
 }
 
-fn timer_row(event: Event, now: chrono::DateTime<Utc>, t: AwTheme) -> El {
+fn timer_row(event: Event, now: chrono::DateTime<Utc>, live: Option<LiveText>, t: AwTheme) -> El {
     let running = is_running(&event);
     let duration = if running {
         (now - event.timestamp).num_milliseconds() as f64 / 1000.0
     } else {
         event_seconds(&event)
     };
-    let started = event.timestamp.with_timezone(&Local);
-    let time_text = if running {
-        format!(
-            "Running for {} (started {})",
-            util::friendly_duration(duration),
-            started.format("%H:%M")
-        )
-    } else {
-        format!(
-            "Started {} ({})",
-            util::friendly_time(event.timestamp),
-            util::friendly_duration(duration)
-        )
-    };
+    let time_text_value = time_text(running, event.timestamp, duration, now);
     let label = label_of(&event);
     let event_for_stop = event.clone();
     let event_for_restart = event.clone();
     let event_for_edit = event.clone();
     let event_id = event.id.unwrap_or(0);
+    // Upstream StopwatchEntry is one flex line: bold label, a muted "|"
+    // separator, the time sentence, then the action buttons flush right.
+    let mut time_el = text(time_text_value).font(type_::BODY).color(t.text);
+    if let Some(live) = live {
+        time_el = time_el.live_text_reflow(&live);
+    }
     row()
         .key(format!("stopwatch-event-{event_id}"))
         .w_full()
         .center_y()
         .gap(8.0)
         .py(8.0)
+        .px(4.0)
         .hover_fill(t.surface_muted)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
         .child(
-            col()
-                .grow(1.0)
+            text(label)
+                .font(rune::tok::TextStyle {
+                    weight: 700.0,
+                    ..type_::BODY
+                })
+                .color(t.text)
                 .shrink()
                 .min_w(0.0)
-                .child(
-                    text(label)
-                        .font(rune::tok::TextStyle {
-                            weight: 700.0,
-                            ..type_::BODY
-                        })
-                        .color(t.text),
-                )
-                .child(text(time_text).font(type_::LABEL).color(t.text_muted)),
+                .truncate(),
         )
+        .child(text(" | ").font(type_::BODY).color(t.text_muted))
+        .child(time_el.shrink().min_w(0.0).truncate())
+        .child(spacer())
         .child(if running {
             outline_button(
                 format!("stop-{event_id}"),
@@ -328,7 +448,15 @@ fn timer_row(event: Event, now: chrono::DateTime<Utc>, t: AwTheme) -> El {
                 t,
                 move |s: &mut AppState, _tx| {
                     let server = s.server_url.clone();
-                    let label = label_of(&event_for_restart);
+                    // Upstream passes `e.data.label` raw: an unlabeled timer
+                    // restarts with an empty label, not the "No label" display
+                    // fallback.
+                    let label = event_for_restart
+                        .data
+                        .get("label")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     if let Err(err) = start_timer(&server, label) {
                         *s.pages.stopwatch.error.borrow_mut() = err;
                     }
@@ -697,6 +825,13 @@ fn editor_modal(draft: &StopwatchEdit, t: AwTheme) -> El {
         )
 }
 
+fn live_for(state: &State, event_id: Option<i64>) -> Option<LiveText> {
+    let id = event_id?;
+    lock_ticks(&state.tick_entries)
+        .get(&id)
+        .map(|entry| entry.live.clone())
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let state = &s.pages.stopwatch;
     if !state.loaded.get() && !state.loading.get() {
@@ -708,6 +843,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     let events = state.events.borrow();
+    sync_ticks(state, &events);
+    ensure_tick_thread(state);
     let running = events
         .iter()
         .filter(|event| is_running(event))
@@ -792,30 +929,25 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             let now = Utc::now();
             for event in running {
-                page = page.child(timer_row(event, now, t));
+                let live = live_for(state, event.id);
+                page = page.child(timer_row(event, now, live, t));
             }
         }
         if state.has_more_running.get() {
-            page = page.child(
-                row()
-                    .w_full()
-                    .mt(10.0)
-                    .child(spacer())
-                    .child(outline_button(
-                        "stopwatch-show-more-running",
-                        "Show more running timers",
-                        true,
-                        t,
-                        |s: &mut AppState, _tx| {
-                            let server = s.server_url.clone();
-                            s.pages
-                                .stopwatch
-                                .running_limit
-                                .set(s.pages.stopwatch.running_limit.get() + 100);
-                            load_events(&server, &s.pages.stopwatch);
-                        },
-                    )),
-            );
+            page = page.child(row().w_full().mt(10.0).child(outline_button(
+                "stopwatch-show-more-running",
+                "Show more running timers",
+                true,
+                t,
+                |s: &mut AppState, _tx| {
+                    let server = s.server_url.clone();
+                    s.pages
+                        .stopwatch
+                        .running_limit
+                        .set(s.pages.stopwatch.running_limit.get() + 100);
+                    load_events(&server, &s.pages.stopwatch);
+                },
+            )));
         }
         if !stopped.is_empty() {
             page = page.child(section_title("History", t).mt(18.0).mb(4.0));
@@ -836,30 +968,25 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             for (date, day_events) in grouped.iter().rev() {
                 page = page.child(text(date).font(type_::LABEL).color(t.text).mt(8.0));
                 for event in day_events {
-                    page = page.child(timer_row(event.clone(), now, t));
+                    let live = live_for(state, event.id);
+                    page = page.child(timer_row(event.clone(), now, live, t));
                 }
             }
             if state.has_more_history.get() {
-                page = page.child(
-                    row()
-                        .w_full()
-                        .mt(10.0)
-                        .child(spacer())
-                        .child(outline_button(
-                            "stopwatch-show-more-history",
-                            "Show more history",
-                            true,
-                            t,
-                            |s: &mut AppState, _tx| {
-                                let server = s.server_url.clone();
-                                s.pages
-                                    .stopwatch
-                                    .history_limit
-                                    .set(s.pages.stopwatch.history_limit.get() + 100);
-                                load_events(&server, &s.pages.stopwatch);
-                            },
-                        )),
-                );
+                page = page.child(row().w_full().mt(10.0).child(outline_button(
+                    "stopwatch-show-more-history",
+                    "Show more history",
+                    true,
+                    t,
+                    |s: &mut AppState, _tx| {
+                        let server = s.server_url.clone();
+                        s.pages
+                            .stopwatch
+                            .history_limit
+                            .set(s.pages.stopwatch.history_limit.get() + 100);
+                        load_events(&server, &s.pages.stopwatch);
+                    },
+                )));
             }
         }
     }
@@ -890,6 +1017,113 @@ mod tests {
         assert_eq!(events[0].id, Some(12));
         assert!(is_running(&events[0]));
         assert_eq!(label_of(&events[0]), "focus");
+    }
+
+    fn running_event(id: i64, started: DateTime<Utc>) -> Event {
+        let mut event = Event::new(
+            started,
+            chrono::Duration::zero(),
+            json!({ "running": true, "label": "focus" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        event.id = Some(id);
+        event
+    }
+
+    fn stopped_event(id: i64, started: DateTime<Utc>, secs: i64) -> Event {
+        let mut event = Event::new(
+            started,
+            chrono::Duration::seconds(secs),
+            json!({ "running": false, "label": "focus" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        event.id = Some(id);
+        event
+    }
+
+    #[test]
+    fn running_time_text_counts_up_from_timestamp() {
+        let started = Utc::now() - chrono::Duration::seconds(75);
+        let now = Utc::now();
+        let text = time_text(true, started, 0.0, now);
+        assert!(
+            text.starts_with("Running for 1m 1"),
+            "unexpected running text: {text}"
+        );
+        assert!(text.contains("(started "), "missing start time: {text}");
+    }
+
+    #[test]
+    fn stopped_time_text_uses_stored_duration() {
+        let started = Utc::now() - chrono::Duration::hours(2);
+        let now = Utc::now();
+        let text = time_text(false, started, 90.0, now);
+        assert!(
+            text.starts_with("Started ") && text.ends_with("(1m 30s)"),
+            "unexpected stopped text: {text}"
+        );
+    }
+
+    #[test]
+    fn tick_once_rewrites_running_text_and_leaves_stopped_alone() {
+        let started = Utc::now() - chrono::Duration::seconds(3);
+        let state = State::default();
+        let events = vec![
+            running_event(1, started),
+            stopped_event(2, Utc::now() - chrono::Duration::hours(3), 5),
+        ];
+        sync_ticks(&state, &events);
+        tick_once(&state.tick_entries);
+        let entries = lock_ticks(&state.tick_entries);
+        let running_text = entries.get(&1).expect("running entry").live.get();
+        assert!(
+            running_text.starts_with("Running for "),
+            "running tick text: {running_text}"
+        );
+        let stopped_text = entries.get(&2).expect("stopped entry").live.get();
+        assert!(
+            stopped_text.ends_with("(5s)"),
+            "stopped tick text: {stopped_text}"
+        );
+    }
+
+    #[test]
+    fn sync_ticks_prunes_removed_events_and_keeps_live_identity() {
+        let state = State::default();
+        let started = Utc::now() - chrono::Duration::seconds(3);
+        let events = vec![running_event(1, started), stopped_event(2, started, 5)];
+        sync_ticks(&state, &events);
+        let first_live = lock_ticks(&state.tick_entries)
+            .get(&1)
+            .expect("entry")
+            .live
+            .get()
+            .to_string();
+        assert!(first_live.starts_with("Running for "));
+        // After the timer stops, the entry survives in place but switches to
+        // the stopped sentence; deleted events are pruned.
+        let events = vec![stopped_event(1, started, 9)];
+        sync_ticks(&state, &events);
+        let entries = lock_ticks(&state.tick_entries);
+        assert_eq!(entries.len(), 1);
+        let entry = entries.get(&1).expect("entry");
+        assert!(!entry.running);
+        assert_eq!(entry.duration_secs, 9.0);
+    }
+
+    #[test]
+    fn sync_ticks_refreshes_timestamp_after_edit() {
+        let state = State::default();
+        let started = Utc::now() - chrono::Duration::seconds(3);
+        sync_ticks(&state, &[running_event(1, started)]);
+        let edited_start = started - chrono::Duration::minutes(10);
+        sync_ticks(&state, &[running_event(1, edited_start)]);
+        let entries = lock_ticks(&state.tick_entries);
+        assert_eq!(entries.get(&1).expect("entry").timestamp, edited_start);
     }
 
     #[test]
