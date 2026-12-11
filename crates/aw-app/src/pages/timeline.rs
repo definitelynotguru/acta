@@ -52,6 +52,11 @@ pub struct EditDraft {
 pub struct State {
     pub duration_hours: f64,
     pub duration_configured: bool,
+    /// Upstream input-timeinterval emits a fixed `[now-duration, now]` value
+    /// when the duration/mode/refresh control changes; it does not advance on
+    /// every render. These fields store that emitted interval.
+    pub last_range_start: Option<DateTime<Utc>>,
+    pub last_range_end: Option<DateTime<Utc>>,
     pub last_duration_mode: bool,
     pub filters_open: bool,
     pub host_index: usize,
@@ -85,6 +90,13 @@ pub struct State {
     pub range_events_start: Option<DateTime<Utc>>,
     pub range_events_end: Option<DateTime<Utc>>,
     pub range_events_error: Option<String>,
+    /// Server-executed upstream `categoryTimelineQuery` results, after
+    /// upstream `mergeCategoryIntervals` payload stripping. Unlike the raw-row
+    /// cache this is keyed by the full query inputs because host/client and
+    /// category filters change the canonical source union itself.
+    pub category_events: Vec<Event>,
+    pub category_events_error: Option<String>,
+    pub category_query_key: Option<String>,
     /// Visible vis-timeline window. The date inputs and queried interval remain the
     /// control-selected range; wheel/keyboard navigation only moves this viewport.
     pub view_range_start: Option<DateTime<Utc>>,
@@ -100,6 +112,8 @@ impl Default for State {
         Self {
             duration_hours: 4.0,
             duration_configured: false,
+            last_range_start: None,
+            last_range_end: None,
             last_duration_mode: true,
             filters_open: false,
             host_index: 0,
@@ -128,6 +142,9 @@ impl Default for State {
             range_events_start: None,
             range_events_end: None,
             range_events_error: None,
+            category_events: Vec::new(),
+            category_events_error: None,
+            category_query_key: None,
             view_range_start: None,
             view_range_end: None,
             range_invalid: false,
@@ -628,6 +645,236 @@ fn events_from_map<'a>(
         .unwrap_or(&[])
 }
 
+fn selected_host_client(core: &CoreData, s: &State) -> (Option<String>, Option<String>) {
+    let mut hosts = core.hostnames();
+    hosts.sort();
+    let mut clients = core
+        .buckets
+        .values()
+        .map(|bucket| bucket.client.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    clients.sort();
+    (
+        if s.host_index > 0 {
+            hosts.get(s.host_index - 1).cloned()
+        } else {
+            None
+        },
+        if s.client_index > 0 {
+            clients.get(s.client_index - 1).cloned()
+        } else {
+            None
+        },
+    )
+}
+
+fn category_query_key(
+    core: &CoreData,
+    s: &State,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> String {
+    let (host, client) = selected_host_client(core, s);
+    let mut bucket_ids = core.buckets.keys().cloned().collect::<Vec<_>>();
+    bucket_ids.sort();
+    serde_json::json!({
+        "start": start.to_rfc3339(),
+        "end": end.to_rfc3339(),
+        "host": host,
+        "client": client,
+        "filter_categories": s.filter_categories,
+        "buckets": bucket_ids,
+        "categories": crate::api::classes_for_query_from_settings(&core.settings),
+        "always_active_pattern": core.settings.get("always_active_pattern").cloned().unwrap_or(serde_json::Value::Null),
+    })
+    .to_string()
+}
+
+fn timeline_query_buckets(
+    core: &CoreData,
+    host_filter: Option<&str>,
+    client_filter: Option<&str>,
+) -> (
+    Vec<crate::canonical_queries::TimelineQueryBucket>,
+    Vec<crate::canonical_queries::TimelineQueryBucket>,
+) {
+    let mut bucket_ids = core.buckets.keys().cloned().collect::<Vec<_>>();
+    bucket_ids.sort();
+    let mut all = Vec::new();
+    let mut visible = Vec::new();
+    for bucket_id in bucket_ids {
+        let bucket = &core.buckets[&bucket_id];
+        let item = crate::canonical_queries::TimelineQueryBucket::new(
+            bucket.id.clone(),
+            bucket._type.clone(),
+            bucket.hostname.clone(),
+        );
+        if host_filter.is_none_or(|host| bucket.hostname == host)
+            && client_filter.is_none_or(|client| bucket.client == client)
+        {
+            visible.push(item.clone());
+        }
+        all.push(item);
+    }
+    (visible, all)
+}
+
+fn merge_category_interval_events(events: &[Event]) -> Vec<Event> {
+    let mut sorted = events.to_vec();
+    sorted.sort_by_key(|event| event.timestamp);
+    let mut merged: Vec<Event> = Vec::new();
+    for event in sorted {
+        if event.duration.num_milliseconds() <= 0 {
+            continue;
+        }
+        let category = event
+            .data
+            .get("$category")
+            .and_then(|value| value.as_array())
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|part| part.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|parts| !parts.is_empty())
+            .unwrap_or_else(|| vec!["Uncategorized".into()]);
+        let start = event.timestamp;
+        let end = start + event.duration;
+        if let Some(last) = merged.last_mut() {
+            let last_category = last
+                .data
+                .get("$category")
+                .and_then(|value| value.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| part.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let last_end = last.timestamp + last.duration;
+            if last_category == category && start <= last_end {
+                last.duration = end.max(last_end) - last.timestamp;
+                continue;
+            }
+        }
+        let mut data = serde_json::Map::new();
+        data.insert("$category".into(), serde_json::json!(category));
+        merged.push(Event {
+            id: None,
+            timestamp: start,
+            duration: event.duration,
+            data,
+        });
+    }
+    merged
+}
+
+fn natural_timeline_end(core: &CoreData) -> DateTime<Utc> {
+    let mut end = Utc::now();
+    let mut event_starts = Vec::new();
+    let mut latest_window_end: Option<DateTime<Utc>> = None;
+    for bucket in core.buckets.values() {
+        for event in core.bucket_events(&bucket.id) {
+            event_starts.push(event.timestamp);
+            if bucket._type == "currentwindow" {
+                let event_end = event_end(event);
+                latest_window_end =
+                    Some(latest_window_end.map_or(event_end, |latest| latest.max(event_end)));
+            }
+        }
+    }
+    if event_starts.iter().all(|start| *start > end)
+        && let Some(latest) = latest_window_end
+    {
+        end = latest;
+    }
+    end
+}
+
+fn refresh_last_duration_range(s: &mut AppState) {
+    let Some(core) = s.core_ready() else {
+        return;
+    };
+    let end = natural_timeline_end(core);
+    let start = end - Duration::milliseconds((s.pages.timeline.duration_hours * 3600_000.0) as i64);
+    let state = &mut s.pages.timeline;
+    state.last_range_start = Some(start);
+    state.last_range_end = Some(end);
+}
+
+fn current_timeline_query_range(s: &AppState) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let core = s.core_ready()?;
+    let state = &s.pages.timeline;
+    if !state.last_duration_mode
+        && let (Some(range_start), Some(range_end)) = (state.range_start, state.range_end)
+    {
+        return Some((range_start, range_end));
+    }
+    if let (Some(start), Some(end)) = (state.last_range_start, state.last_range_end) {
+        return Some((start, end));
+    }
+    let end = natural_timeline_end(core);
+    Some((
+        end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
+        end,
+    ))
+}
+
+fn load_category_timeline_for_current_range(s: &mut AppState) {
+    if let Some((start, end)) = current_timeline_query_range(s) {
+        load_category_timeline(s, start, end);
+    }
+}
+
+fn load_category_timeline(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>) {
+    let server_url = s.server_url.clone();
+    let Some(core) = s.core_ready() else {
+        return;
+    };
+    let key = category_query_key(core, &s.pages.timeline, start, end);
+    let (host_filter, client_filter) = selected_host_client(core, &s.pages.timeline);
+    let (visible, all) =
+        timeline_query_buckets(core, host_filter.as_deref(), client_filter.as_deref());
+    let always_active_pattern = core
+        .settings
+        .get("always_active_pattern")
+        .and_then(serde_json::Value::as_str)
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_string);
+    let params = crate::canonical_queries::CategoryTimelineParams {
+        categories: Some(crate::api::classes_for_query_from_settings(&core.settings)),
+        filter_categories: s.pages.timeline.filter_categories.clone(),
+        always_active_pattern,
+    };
+    let result = crate::canonical_queries::category_timeline_query(&visible, &all, &params).map(
+        |statements| crate::api::query(&server_url, &statements.join("\n"), vec![(start, end)]),
+    );
+    let state = &mut s.pages.timeline;
+    match result {
+        None => {
+            state.category_events.clear();
+            state.category_events_error = None;
+        }
+        Some(Ok(mut values)) => {
+            let raw = values
+                .pop()
+                .and_then(|value| serde_json::from_value::<Vec<Event>>(value).ok())
+                .unwrap_or_default();
+            state.category_events = merge_category_interval_events(&raw);
+            state.category_events_error = None;
+        }
+        Some(Err(err)) => {
+            state.category_events.clear();
+            state.category_events_error = Some(err);
+        }
+    }
+    state.category_query_key = Some(key);
+}
+
 fn collect_rows(
     core: &CoreData,
     s: &crate::pages::timeline::State,
@@ -921,6 +1168,55 @@ fn collect_rows(
             },
         );
     }
+    // Prefer the server-executed canonical category timeline whenever its key
+    // matches this render. The local reconstruction above remains a fallback
+    // for the first frame before the page-owned query has completed.
+    let server_key = category_query_key(core, s, start, end);
+    if s.category_query_key.as_deref() == Some(server_key.as_str()) {
+        rows.retain(|row| row.bucket_type != "categorized");
+        let cats = viz::categories(&core.settings);
+        let mut server_events = Vec::new();
+        for event in &s.category_events {
+            if duration_filter.is_some_and(|minimum| event_seconds(event) < minimum) {
+                continue;
+            }
+            let category = event
+                .data
+                .get("$category")
+                .and_then(|value| value.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| part.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|parts| !parts.is_empty())
+                .unwrap_or_else(|| vec!["Uncategorized".into()]);
+            server_events.push(RowEvent {
+                bucket_id: "__categorized__".into(),
+                bucket_type: "categorized".into(),
+                hostname: String::new(),
+                event: event.clone(),
+                color: viz::category_color(&category, &cats),
+                title: category.join(" > "),
+                category,
+                group_id: None,
+                group_members: Vec::new(),
+            });
+        }
+        if !server_events.is_empty() {
+            rows.insert(
+                0,
+                TimelineRow {
+                    id: "__categorized__".into(),
+                    label: "Categorized".into(),
+                    bucket_type: "categorized".into(),
+                    events: server_events,
+                },
+            );
+        }
+    }
+
     (rows, hosts, clients, total_events)
 }
 
@@ -1721,6 +2017,7 @@ fn filter_panel(
         t,
         move |s, _| {
             s.pages.timeline.host_index = (s.pages.timeline.host_index + 1) % (host_count + 1);
+            load_category_timeline_for_current_range(s);
         },
     ));
     panel = panel.child(cycle_filter_row(
@@ -1731,6 +2028,7 @@ fn filter_panel(
         move |s, _| {
             s.pages.timeline.client_index =
                 (s.pages.timeline.client_index + 1) % (client_count + 1);
+            load_category_timeline_for_current_range(s);
         },
     ));
     panel = panel.child(cycle_filter_row(
@@ -1786,6 +2084,7 @@ fn filter_panel(
                         && !s.pages.timeline.filter_categories.contains(cat)
                     {
                         s.pages.timeline.filter_categories.push(cat.clone());
+                        load_category_timeline_for_current_range(s);
                     }
                 },
             ))
@@ -1796,6 +2095,7 @@ fn filter_panel(
                 t,
                 |s, _| {
                     s.pages.timeline.filter_categories.clear();
+                    load_category_timeline_for_current_range(s);
                 },
             )),
     );
@@ -1821,6 +2121,7 @@ fn filter_panel(
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         if index < s.pages.timeline.filter_categories.len() {
                             s.pages.timeline.filter_categories.remove(index);
+                            load_category_timeline_for_current_range(s);
                         }
                     }),
             );
@@ -2065,7 +2366,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         Load::Ready(core) => Some(core),
         _ => None,
     }) else {
-        return page_card("page-timeline", t)
+        return page_card("page-timeline-loading", t)
             .child(page_title("Timeline", t))
             .child(
                 text("Loading...")
@@ -2075,31 +2376,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             );
     };
 
-    let mut end = Utc::now();
-    // Recorded demos and synchronized testing buckets can be ahead of the machine clock. The
-    // upstream control normally ends at `now`; when that would put literally every event in the
-    // future, anchor the same duration at the newest window event instead of rendering a false empty state.
-    let mut event_starts = Vec::new();
-    let mut latest_window_end: Option<DateTime<Utc>> = None;
-    for bucket in core.buckets.values() {
-        for event in core.bucket_events(&bucket.id) {
-            event_starts.push(event.timestamp);
-            if bucket._type == "currentwindow" {
-                let event_end = event_end(event);
-                latest_window_end =
-                    Some(latest_window_end.map_or(event_end, |latest| latest.max(event_end)));
-            }
-        }
-    }
-    if event_starts.iter().all(|start| *start > end)
-        && let Some(latest) = latest_window_end
-    {
-        end = latest;
-    }
-    // The queried interval never moves when vis-timeline is panned or zoomed.
-    let mut query_end = end;
-    let mut query_start =
-        query_end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64);
+    // The queried interval never moves when vis-timeline is panned or zoomed,
+    // and upstream input-timeinterval does not advance Last duration on every
+    // render. The fixed emitted interval is stored by control handlers; the
+    // now-based expression is only a first-frame fallback before mount.
+    let fallback_end = natural_timeline_end(core);
+    let mut query_end = state.last_range_end.unwrap_or(fallback_end);
+    let mut query_start = state.last_range_start.unwrap_or_else(|| {
+        query_end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64)
+    });
     if !state.last_duration_mode
         && let (Some(range_start), Some(range_end)) = (state.range_start, state.range_end)
     {
@@ -2185,6 +2470,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
                 |s, _| {
                     s.pages.timeline.last_duration_mode = true;
+                    refresh_last_duration_range(s);
+                    load_category_timeline_for_current_range(s);
                 },
             )
             .w(190.0),
@@ -2201,6 +2488,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     if let Some((start, end)) = range {
                         load_range_events(s, start, end);
                     }
+                    load_category_timeline_for_current_range(s);
                 },
             )
             .w(173.0),
@@ -2221,9 +2509,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 } else {
                     state.range_start.zip(state.range_end)
                 };
-                if let Some((start, end)) = range {
+                if state.last_duration_mode {
+                    refresh_last_duration_range(s);
+                } else if let Some((start, end)) = range {
                     load_range_events(s, start, end);
                 }
+                load_category_timeline_for_current_range(s);
             },
         ))
         .child(
@@ -2254,6 +2545,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.timeline.duration_hours = hours;
                     s.pages.timeline.pan_offset_seconds = 0.0;
                     s.pages.timeline.last_duration_mode = true;
+                    refresh_last_duration_range(s);
+                    load_category_timeline_for_current_range(s);
                 },
             ));
         }
@@ -2317,6 +2610,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         state.pan_offset_seconds = 0.0;
                     }
                     load_range_events(s, start, end);
+                    load_category_timeline_for_current_range(s);
                 } else {
                     s.pages.timeline.range_invalid = true;
                 }
@@ -2351,6 +2645,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     state.range_invalid = false;
                     sync_range_inputs(state, shifted_start, shifted_end);
                     load_range_events(s, shifted_start, shifted_end);
+                    load_category_timeline_for_current_range(s);
                 },
             ));
         }
@@ -2370,6 +2665,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 state.range_invalid = false;
                 sync_range_inputs(state, start, end);
                 load_range_events(s, start, end);
+                load_category_timeline_for_current_range(s);
             }
         }));
         interval_rows = interval_rows.child(shifts);
@@ -2519,6 +2815,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .mt(8.0),
         );
     }
+    if state.category_events_error.is_some() {
+        root = root.child(
+            warning_alert(
+                "Categorized timeline unavailable. Raw bucket events are still shown.",
+                t,
+            )
+            .mt(8.0),
+        );
+    }
 
     if state.view_mode == TimelineViewMode::List {
         let rows_key = timeline_rows_key(&rows, query_start, query_end);
@@ -2586,6 +2891,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ) / 3600.0;
             s.pages.timeline.duration_configured = true;
         }
+        if s.pages.timeline.last_duration_mode {
+            refresh_last_duration_range(s);
+        }
+        load_category_timeline_for_current_range(s);
     })
 }
 
@@ -2595,6 +2904,42 @@ mod tests {
 
     fn seconds_ts(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).unwrap()
+    }
+
+    #[test]
+    fn merge_category_intervals_merges_touching_equals_and_strips_payload() {
+        let at = seconds_ts(0);
+        let events = vec![
+            Event::new(
+                at,
+                Duration::seconds(60),
+                serde_json::json!({"$category": ["Work"], "app": "Code"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            Event::new(
+                at + Duration::seconds(60),
+                Duration::seconds(30),
+                serde_json::json!({"$category": ["Work"], "title": "secret"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+            Event::new(
+                at + Duration::seconds(91),
+                Duration::seconds(30),
+                serde_json::json!({"$category": ["Work"]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        ];
+        let merged = merge_category_interval_events(&events);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].duration, Duration::seconds(90));
+        assert_eq!(merged[0].data.len(), 1);
+        assert_eq!(merged[1].timestamp, at + Duration::seconds(91));
     }
 
     #[test]

@@ -711,6 +711,115 @@ pub fn activity_query(afk_buckets: &[String]) -> Vec<String> {
     q
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimelineQueryBucket {
+    pub id: String,
+    pub bucket_type: String,
+    pub hostname: String,
+}
+
+impl TimelineQueryBucket {
+    pub fn new(
+        id: impl Into<String>,
+        bucket_type: impl Into<String>,
+        hostname: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            bucket_type: bucket_type.into(),
+            hostname: hostname.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CategoryTimelineParams {
+    pub categories: Option<Categories>,
+    pub filter_categories: Vec<Vec<String>>,
+    pub always_active_pattern: Option<String>,
+}
+
+/// Upstream `categoryTimelineQuery`: run Activity's canonical source query for
+/// each visible window/ScreenTime source, union them with earlier sources
+/// winning overlaps, and only then filter selected categories. Filtering after
+/// overlap resolution is load-bearing: hiding a category must not expose a
+/// lower-priority device underneath it.
+pub fn category_timeline_query(
+    visible: &[TimelineQueryBucket],
+    all: &[TimelineQueryBucket],
+    params: &CategoryTimelineParams,
+) -> Option<Vec<String>> {
+    let sources = visible
+        .iter()
+        .filter(|bucket| {
+            bucket.bucket_type == "currentwindow"
+                || (bucket.bucket_type == "app" && bucket.id.starts_with("aw-import-screentime"))
+        })
+        .collect::<Vec<_>>();
+    if sources.is_empty() {
+        return None;
+    }
+    let mut queries = Vec::new();
+    for (index, bucket) in sources.iter().enumerate() {
+        let base = BaseQueryParams {
+            categories: params.categories.clone(),
+            filter_categories: Vec::new(),
+            bid_browsers_omitted: true,
+            return_variable_suffix: Some(format!("timeline_{index}")),
+            ..Default::default()
+        };
+        if bucket.id.starts_with("aw-watcher-android")
+            || bucket.id.starts_with("aw-import-screentime")
+        {
+            let android = AndroidQueryParams {
+                bid_android: bucket.id.clone(),
+                is_ios: bucket.id.starts_with("aw-import-screentime"),
+                keep_event_timestamps: true,
+                base,
+            };
+            queries.push(canonical_events(CanonicalQueryParams::Android(&android)));
+        } else {
+            let afk = all.iter().find(|candidate| {
+                candidate.bucket_type == "afkstatus" && candidate.hostname == bucket.hostname
+            });
+            let desktop = DesktopQueryParams {
+                bid_window: bucket.id.clone(),
+                bid_afk: afk.map(|bucket| bucket.id.clone()).unwrap_or_default(),
+                filter_afk: afk.is_some(),
+                always_active_pattern: params.always_active_pattern.clone(),
+                base,
+            };
+            queries.push(canonical_events(CanonicalQueryParams::Desktop(&desktop)));
+        }
+    }
+    queries.push("events = [];".to_string());
+    for index in 0..sources.len() {
+        queries.push(format!(
+            "events = union_no_overlap(events, events_timeline_{index});"
+        ));
+    }
+    if !params.filter_categories.is_empty() {
+        let mut selected = params.filter_categories.clone();
+        if let Some(categories) = &params.categories {
+            for (name, _) in categories {
+                let matches_parent = params
+                    .filter_categories
+                    .iter()
+                    .any(|parent| name.len() >= parent.len() && name[..parent.len()] == parent[..]);
+                if matches_parent && !selected.contains(name) {
+                    selected.push(name.clone());
+                }
+            }
+        }
+        queries.push(format!(
+            "events = filter_keyvals(events, \"$category\", {});",
+            query_json_string(&selected)
+        ));
+    }
+    queries.push("RETURN = sort_by_timestamp(events);".to_string());
+    Some(querystr_to_array(&queries.join("\n")))
+}
+
 pub fn active_duration_query(
     sources: &[ActivityQuerySource],
     options: &ActivityQueryOptions,
@@ -1715,6 +1824,60 @@ mod tests {
         assert!(query.contains("browser_domains = sort_by_duration(merge_events_by_keys(browser_events, [\"$domain\"]));"));
         assert!(!query.contains("browser_domains = limit_events"));
         assert!(query.contains("tracked_duration"));
+    }
+
+    #[test]
+    fn category_timeline_query_unions_canonical_sources_before_filtering() {
+        let visible = vec![
+            TimelineQueryBucket::new("aw-watcher-window_host", "currentwindow", "host"),
+            TimelineQueryBucket::new("aw-import-screentime_phone", "app", "phone"),
+        ];
+        let all = vec![
+            TimelineQueryBucket::new("aw-watcher-window_host", "currentwindow", "host"),
+            TimelineQueryBucket::new("aw-watcher-afk_host", "afkstatus", "host"),
+            TimelineQueryBucket::new("aw-import-screentime_phone", "app", "phone"),
+        ];
+        let params = CategoryTimelineParams {
+            categories: Some(vec![
+                (
+                    vec!["Work".into(), "Programming".into()],
+                    serde_json::json!({"type":"regex","regex":"Code"}),
+                ),
+                (
+                    vec!["Media".into()],
+                    serde_json::json!({"type":"regex","regex":"Video"}),
+                ),
+            ]),
+            filter_categories: vec![vec!["Work".into()]],
+            always_active_pattern: Some("meeting".into()),
+        };
+        let statements = category_timeline_query(&visible, &all, &params).expect("query");
+        let query = statements.join("\n");
+        assert!(query.contains("events_timeline_0 = events;"));
+        assert!(query.contains("events_timeline_1 = events;"));
+        assert!(query.contains("not_afk = flood(query_bucket(\"aw-watcher-afk_host\"));"));
+        assert!(query.contains("filter_keyvals_regex(events, \"app\", \"meeting\");"));
+        assert!(query.contains("events = union_no_overlap(events, events_timeline_0);"));
+        assert!(query.contains("events = union_no_overlap(events, events_timeline_1);"));
+        let union_index = query
+            .find("events = union_no_overlap(events, events_timeline_1);")
+            .expect("union");
+        let filter_index = query
+            .find("events = filter_keyvals(events, \"$category\", [[\"Work\"],[\"Work\",\"Programming\"]]);")
+            .expect("post-union expanded filter");
+        assert!(filter_index > union_index);
+        assert!(query.contains("RETURN = sort_by_timestamp(events);"));
+    }
+
+    #[test]
+    fn category_timeline_query_returns_none_without_window_or_screentime_source() {
+        let visible = vec![TimelineQueryBucket::new(
+            "aw-watcher-web-firefox_host",
+            "web.tab.current",
+            "host",
+        )];
+        let params = CategoryTimelineParams::default();
+        assert_eq!(category_timeline_query(&visible, &visible, &params), None);
     }
 
     fn strip_string_literals(query: &str) -> String {

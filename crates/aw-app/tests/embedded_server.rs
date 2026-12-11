@@ -672,6 +672,73 @@ fn embedded_active_history_covers_31_periods_around_selected_day() {
 }
 
 #[test]
+fn embedded_category_timeline_query_uses_canonical_afk_filtering() {
+    let (_tempdir, base_url) = spawn_test_server("category-timeline");
+    let client = client_for(&base_url).expect("client");
+    let start = chrono::DateTime::parse_from_rfc3339("2026-12-10T10:00:00Z")
+        .expect("time")
+        .with_timezone(&Utc);
+    let end = start + Duration::hours(1);
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                start,
+                Duration::minutes(10),
+                data(&[("app", "Code".into()), ("title", "main.rs".into())]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            "aw-watcher-afk_lap",
+            vec![Event::new(
+                start,
+                Duration::minutes(5),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+
+    let buckets = vec![
+        aw_app::canonical_queries::TimelineQueryBucket::new(
+            "aw-watcher-window_lap",
+            "currentwindow",
+            "lap",
+        ),
+        aw_app::canonical_queries::TimelineQueryBucket::new(
+            "aw-watcher-afk_lap",
+            "afkstatus",
+            "lap",
+        ),
+    ];
+    let visible = vec![buckets[0].clone()];
+    let params = aw_app::canonical_queries::CategoryTimelineParams {
+        categories: Some(vec![(
+            vec!["Work".into()],
+            serde_json::json!({"type": "regex", "regex": "Code"}),
+        )]),
+        filter_categories: Vec::new(),
+        always_active_pattern: None,
+    };
+    let statements =
+        aw_app::canonical_queries::category_timeline_query(&visible, &buckets, &params)
+            .expect("timeline query");
+    let result = client
+        .query(&statements.join("\n"), vec![(start, end)])
+        .expect("query");
+    let events: Vec<Event> = serde_json::from_value(result[0].clone()).expect("events");
+    assert_eq!(events.len(), 1, "events: {events:?}");
+    assert_eq!(events[0].duration.num_seconds(), 5 * 60);
+    assert_eq!(
+        events[0].data.get("$category"),
+        Some(&serde_json::json!(["Work"]))
+    );
+}
+
+#[test]
 fn embedded_category_by_period_queries_hourly_canonical_categories() {
     let (_tempdir, base_url) = spawn_test_server("category-history");
     let client = client_for(&base_url).expect("client");
