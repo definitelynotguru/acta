@@ -21,7 +21,7 @@ pub struct Bucket {
     pub created: Option<DateTime<Utc>>,
     #[serde(default)]
     pub data: Map<String, Value>,
-    #[serde(default, skip_deserializing)]
+    #[serde(default)]
     pub metadata: BucketMetadata,
     // Events should only be "Some" during import/export
     // It's using a TryVec to discard only the events which were failed to be serialized so only a
@@ -57,4 +57,21 @@ fn test_bucket() {
         last_updated: None,
     };
     debug!("bucket: {:?}", b);
+}
+
+#[test]
+fn test_bucket_metadata_deserializes() {
+    let bucket: Bucket = serde_json::from_str(
+        r#"{
+            "id":"id","type":"type","client":"client","hostname":"hostname",
+            "created":"2026-12-10T00:00:00Z","data":{},
+            "metadata":{"start":"2026-12-10T01:00:00Z","end":"2026-12-10T02:00:00Z"},
+            "events":null,"last_updated":null
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        bucket.metadata.end,
+        Some("2026-12-10T02:00:00Z".parse().unwrap())
+    );
 }
