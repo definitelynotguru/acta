@@ -1094,6 +1094,22 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
     })
 }
 
+/// Fetch one bucket's events for an arbitrary page-owned range. Activity's
+/// shared core cache intentionally covers only its selected period; pages such
+/// as Timeline have independent upstream range controls and use this narrower
+/// seam instead of forcing every route through that cache.
+pub fn fetch_events_for_range(
+    server_url: &str,
+    bucket_id: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    limit: Option<u64>,
+) -> Result<Vec<aw_models::Event>, String> {
+    client_for(server_url)?
+        .get_events(bucket_id, Some(start), Some(end), limit)
+        .map_err(|err| err.to_string())
+}
+
 pub fn query(
     server_url: &str,
     query: &str,

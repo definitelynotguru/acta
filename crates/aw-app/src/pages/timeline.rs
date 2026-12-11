@@ -15,10 +15,10 @@ use crate::model::{CoreData, Load, event_seconds};
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
 use viz::{
-    FILTER_ICON, SYNC_ICON, active_periods_for_host, button, button_light, categorize_event,
-    checkbox_row, clickable_chip, event_end, filter_period_intersect, format_clock,
-    format_datetime, friendly_duration, icon_button_dark, short_bucket_label, small_chip,
-    title_for_event, warning_alert,
+    FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, button, button_light,
+    categorize_event, checkbox_row, clickable_chip, event_end, filter_period_intersect,
+    format_clock, format_datetime, friendly_duration, icon_button_dark, short_bucket_label,
+    small_chip, title_for_event, warning_alert,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -78,6 +78,13 @@ pub struct State {
     pub range_end_time: TextEdit,
     pub range_start: Option<DateTime<Utc>>,
     pub range_end: Option<DateTime<Utc>>,
+    /// Events fetched specifically for the applied custom range. The shared
+    /// core cache covers Activity's selected period only; upstream Timeline
+    /// queries its independent range directly.
+    pub range_events_by_bucket: HashMap<String, Vec<Event>>,
+    pub range_events_start: Option<DateTime<Utc>>,
+    pub range_events_end: Option<DateTime<Utc>>,
+    pub range_events_error: Option<String>,
     /// Visible vis-timeline window. The date inputs and queried interval remain the
     /// control-selected range; wheel/keyboard navigation only moves this viewport.
     pub view_range_start: Option<DateTime<Utc>>,
@@ -117,6 +124,10 @@ impl Default for State {
             range_end_time: TextEdit::new(""),
             range_start: None,
             range_end: None,
+            range_events_by_bucket: HashMap::new(),
+            range_events_start: None,
+            range_events_end: None,
+            range_events_error: None,
             view_range_start: None,
             view_range_end: None,
             range_invalid: false,
@@ -594,6 +605,29 @@ fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
         )
 }
 
+fn effective_event_map<'a>(
+    core: &'a CoreData,
+    state: &'a State,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> &'a HashMap<String, Vec<Event>> {
+    if state.range_events_start == Some(start) && state.range_events_end == Some(end) {
+        &state.range_events_by_bucket
+    } else {
+        &core.events_by_bucket
+    }
+}
+
+fn events_from_map<'a>(
+    events_by_bucket: &'a HashMap<String, Vec<Event>>,
+    bucket_id: &str,
+) -> &'a [Event] {
+    events_by_bucket
+        .get(bucket_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
 fn collect_rows(
     core: &CoreData,
     s: &crate::pages::timeline::State,
@@ -631,6 +665,7 @@ fn collect_rows(
 
     let mut rows = Vec::new();
     let mut total_events = 0usize;
+    let events_by_bucket = effective_event_map(core, s, start, end);
     let mut bucket_ids = core.buckets.keys().collect::<Vec<_>>();
     bucket_ids.sort();
     for bucket_id in bucket_ids {
@@ -650,11 +685,17 @@ fn collect_rows(
         }
 
         let mut events = Vec::new();
-        for original in core.bucket_events(&bucket.id) {
+        for original in events_from_map(events_by_bucket, &bucket.id) {
             let candidates = if s.filter_afk && bucket._type == "currentwindow" {
                 let periods = active_periods_by_host
                     .entry(bucket.hostname.clone())
-                    .or_insert_with(|| active_periods_for_host(core, &bucket.hostname));
+                    .or_insert_with(|| {
+                        active_periods_for_host_with_events(
+                            core,
+                            events_by_bucket,
+                            &bucket.hostname,
+                        )
+                    });
                 filter_period_intersect(original, periods)
             } else {
                 vec![original.clone()]
@@ -743,13 +784,15 @@ fn collect_rows(
         let periods = if has_afk {
             active_periods_by_host
                 .entry(bucket.hostname.clone())
-                .or_insert_with(|| active_periods_for_host(core, &bucket.hostname))
+                .or_insert_with(|| {
+                    active_periods_for_host_with_events(core, events_by_bucket, &bucket.hostname)
+                })
                 .clone()
         } else {
             Vec::new()
         };
         let mut source_events = Vec::new();
-        for original in core.bucket_events(&bucket.id) {
+        for original in events_from_map(events_by_bucket, &bucket.id) {
             let candidates = if has_afk {
                 filter_period_intersect(original, &periods)
             } else {
@@ -1989,6 +2032,33 @@ fn event_list(
     table
 }
 
+fn load_range_events(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>) {
+    let server_url = s.server_url.clone();
+    let bucket_ids = s
+        .core_ready()
+        .map(|core| core.buckets.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut events_by_bucket = HashMap::new();
+    let mut errors = Vec::new();
+    for bucket_id in bucket_ids {
+        match crate::api::fetch_events_for_range(&server_url, &bucket_id, start, end, None) {
+            Ok(events) => {
+                events_by_bucket.insert(bucket_id, events);
+            }
+            Err(err) => errors.push(format!("{bucket_id}: {err}")),
+        }
+    }
+    let state = &mut s.pages.timeline;
+    state.range_events_by_bucket = events_by_bucket;
+    state.range_events_start = Some(start);
+    state.range_events_end = Some(end);
+    state.range_events_error = if errors.is_empty() {
+        None
+    } else {
+        Some(errors.join("\n"))
+    };
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let state = &s.pages.timeline;
     let Some(core) = (match &s.core {
@@ -2127,6 +2197,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
                 |s, _| {
                     s.pages.timeline.last_duration_mode = false;
+                    let range = s.pages.timeline.range_start.zip(s.pages.timeline.range_end);
+                    if let Some((start, end)) = range {
+                        load_range_events(s, start, end);
+                    }
                 },
             )
             .w(173.0),
@@ -2141,6 +2215,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             t,
             |s, _| {
                 s.force_refresh = true;
+                let state = &s.pages.timeline;
+                let range = if state.last_duration_mode {
+                    None
+                } else {
+                    state.range_start.zip(state.range_end)
+                };
+                if let Some((start, end)) = range {
+                    load_range_events(s, start, end);
+                }
             },
         ))
         .child(
@@ -2221,17 +2304,21 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
             .child(button("timeline-apply-range", "Apply", false, t, |s, _| {
-                let state = &mut s.pages.timeline;
-                if let Some((start, end)) = parse_timeline_range(state) {
-                    state.range_start = Some(start);
-                    state.range_end = Some(end);
-                    state.view_range_start = None;
-                    state.view_range_end = None;
-                    state.range_invalid = false;
-                    state.last_duration_mode = false;
-                    state.pan_offset_seconds = 0.0;
+                let range = parse_timeline_range(&s.pages.timeline);
+                if let Some((start, end)) = range {
+                    {
+                        let state = &mut s.pages.timeline;
+                        state.range_start = Some(start);
+                        state.range_end = Some(end);
+                        state.view_range_start = None;
+                        state.view_range_end = None;
+                        state.range_invalid = false;
+                        state.last_duration_mode = false;
+                        state.pan_offset_seconds = 0.0;
+                    }
+                    load_range_events(s, start, end);
                 } else {
-                    state.range_invalid = true;
+                    s.pages.timeline.range_invalid = true;
                 }
             }));
     }
@@ -2263,6 +2350,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     state.view_range_end = None;
                     state.range_invalid = false;
                     sync_range_inputs(state, shifted_start, shifted_end);
+                    load_range_events(s, shifted_start, shifted_end);
                 },
             ));
         }
@@ -2281,6 +2369,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 state.view_range_end = None;
                 state.range_invalid = false;
                 sync_range_inputs(state, start, end);
+                load_range_events(s, start, end);
             }
         }));
         interval_rows = interval_rows.child(shifts);
@@ -2296,6 +2385,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     );
     if state.range_invalid {
         root = root.child(warning_alert("The selected date range is invalid. The second date must be greater or equal to the first date.", t).mt(8.0));
+    }
+    if let Some(error) = &state.range_events_error {
+        root = root.child(
+            warning_alert(
+                format!("Some buckets could not be loaded for this range:\n{error}"),
+                t,
+            )
+            .mt(8.0),
+        );
     }
 
     let swimlane_label = match state.swimlane {
@@ -2497,6 +2595,50 @@ mod tests {
 
     fn seconds_ts(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).unwrap()
+    }
+
+    #[test]
+    fn applied_custom_range_events_replace_shared_activity_cache_only_for_exact_range() {
+        let mut core = crate::fixtures::core_fixture();
+        let bucket_id = "aw-watcher-window_oracle-host";
+        let core_event = Event::new(
+            seconds_ts(3600),
+            Duration::seconds(60),
+            serde_json::json!({"app": "Cached"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        core.events_by_bucket
+            .insert(bucket_id.into(), vec![core_event]);
+
+        let mut state = State::default();
+        let start = seconds_ts(0);
+        let end = seconds_ts(24 * 3600);
+        state.range_events_start = Some(start);
+        state.range_events_end = Some(end);
+        state.range_events_by_bucket.insert(
+            bucket_id.into(),
+            vec![Event::new(
+                start,
+                Duration::seconds(120),
+                serde_json::json!({"app": "Range"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )],
+        );
+
+        let exact = effective_event_map(&core, &state, start, end);
+        assert_eq!(
+            events_from_map(exact, bucket_id)[0].duration,
+            Duration::seconds(120)
+        );
+        let fallback = effective_event_map(&core, &state, start, end - Duration::seconds(1));
+        assert_eq!(
+            events_from_map(fallback, bucket_id)[0].duration,
+            Duration::seconds(60)
+        );
     }
 
     #[test]

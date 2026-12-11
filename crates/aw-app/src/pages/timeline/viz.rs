@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Local, Utc};
@@ -390,7 +392,32 @@ pub fn not_afk_periods(afk_events: &[Event]) -> Vec<(DateTime<Utc>, DateTime<Utc
 /// multi-device buckets: one machine's activity must not make another machine
 /// count as active.
 pub fn active_periods_for_host(core: &CoreData, host: &str) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
-    let mut periods = not_afk_periods(&core.afk_events_for(host));
+    active_periods_for_host_with_events(core, &core.events_by_bucket, host)
+}
+
+/// Variant used when a page has fetched events for a range outside the shared
+/// core cache. Bucket metadata/settings still come from the core snapshot,
+/// while event contents come from the supplied per-bucket map.
+pub fn active_periods_for_host_with_events(
+    core: &CoreData,
+    events_by_bucket: &HashMap<String, Vec<Event>>,
+    host: &str,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    let mut afk_events = Vec::new();
+    for bucket in core.buckets.values() {
+        if bucket._type == "afkstatus" && bucket.hostname == host {
+            afk_events.extend(
+                events_by_bucket
+                    .get(&bucket.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                    .iter()
+                    .cloned(),
+            );
+        }
+    }
+    afk_events.sort_by_key(|event| event.timestamp);
+    let mut periods = not_afk_periods(&afk_events);
     let pattern = core
         .settings
         .get("alwaysActivePattern")
@@ -404,7 +431,11 @@ pub fn active_periods_for_host(core: &CoreData, host: &str) -> Vec<(DateTime<Utc
             if bucket.hostname != host || bucket._type != "currentwindow" {
                 continue;
             }
-            for event in core.bucket_events(&bucket.id) {
+            for event in events_by_bucket
+                .get(&bucket.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
                 let matches = data_string(event, "app").is_some_and(|value| re.is_match(value))
                     || data_string(event, "title").is_some_and(|value| re.is_match(value));
                 let end = event_end(event);
