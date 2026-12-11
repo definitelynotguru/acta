@@ -21,8 +21,12 @@ SRC = ROOT / "crates" / "aw-app" / "src"
 I18N = ROOT / "crates" / "aw-app" / "assets" / "i18n"
 
 TR_KEY = re.compile(r'\btr\s*\([^,]+,\s*"([A-Za-z0-9_.-]+)"')
+# Some pages bind `let tr = |key| i18n::tr(locale, key)` inside view(); those
+# one-argument calls are still literal catalog lookups.
+TR_LOCAL_KEY = re.compile(r'(?<!:)\btr\s*\(\s*"([A-Za-z0-9_.-]+)"\s*\)')
 INTERPOLATE = re.compile(
-    r'interpolate\(\s*(?:crate::i18n::)?tr\([^,]+,\s*"([A-Za-z0-9_.-]+)"\s*\)'
+    r'interpolate\(\s*(?:(?:crate::i18n::)?tr\([^,]+,\s*"([A-Za-z0-9_.-]+)"\s*\)'
+    r'|tr\(\s*"([A-Za-z0-9_.-]+)"\s*\))'
     r'\s*,\s*&\[(.*?)\]\s*,?\s*\)',
     re.S,
 )
@@ -52,19 +56,20 @@ def main() -> int:
 
     for path, source in rust_sources():
         rel = path.relative_to(ROOT)
-        for match in TR_KEY.finditer(source):
+        key_matches = list(TR_KEY.finditer(source)) + list(TR_LOCAL_KEY.finditer(source))
+        for match in key_matches:
             key = match.group(1)
             direct_keys.add(key)
             if key not in english:
                 errors.append(f"{rel}:{line_number(source, match.start())}: unknown i18n key {key}")
         for match in INTERPOLATE.finditer(source):
             interpolations += 1
-            key = match.group(1)
+            key = match.group(1) or match.group(2)
             if key not in english:
                 # The direct-key check reports this once at the tr call site.
                 continue
             expected = set(PLACEHOLDER.findall(english[key]))
-            actual = set(TUPLE_NAME.findall(match.group(2)))
+            actual = set(TUPLE_NAME.findall(match.group(3)))
             if expected != actual:
                 errors.append(
                     f"{rel}:{line_number(source, match.start())}: {key} placeholders "
