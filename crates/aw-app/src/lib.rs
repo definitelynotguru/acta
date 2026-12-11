@@ -25,7 +25,7 @@ pub mod updater_runtime;
 pub mod updater_ui;
 pub mod visualizations;
 
-use rune::{AppSpec, Cx, El, Latest, Tx, WindowHandle};
+use rune::{AppSpec, Cx, Direction, El, Latest, Tx, WindowHandle};
 
 use crate::model::{CoreData, CoreRequest, Load, local_period_range};
 use crate::module_alert::ModuleAlertStatus;
@@ -776,9 +776,29 @@ pub(crate) fn resolved_content_width(setting: f64, full_container: bool) -> Opti
     }
 }
 
+pub(crate) fn resolve_locale(configured: &str, system: &'static str) -> String {
+    if crate::i18n::is_supported_locale(configured) {
+        configured.to_string()
+    } else {
+        system.to_string()
+    }
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
-    shell::shell(s, cx, theme(resolved_theme_dark(&setting, cx.system_dark())))
+    let shell = shell::shell(s, cx, theme(resolved_theme_dark(&setting, cx.system_dark())));
+    let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
+    let locale = resolve_locale(&configured, crate::i18n::detect_system_locale());
+    if crate::i18n::is_rtl_locale(&locale) {
+        rune::el()
+            .key("rtl-root")
+            .w_full()
+            .h_full()
+            .dir(Direction::Rtl)
+            .child(shell)
+    } else {
+        shell
+    }
 }
 
 fn server_scene_state(route: Route) -> impl Fn(&mut AppState) {
@@ -972,7 +992,7 @@ pub fn spec() -> AppSpec<AppState> {
 mod tests {
     use super::{
         AppState, category_navigation_guard_needed, configured_landing_route,
-        next_visible_clock_wake, resolved_content_width, resolved_theme_dark,
+        next_visible_clock_wake, resolve_locale, resolved_content_width, resolved_theme_dark,
         unsaved_category_close_response, visible_clock_slot,
     };
     use crate::routes::Route;
@@ -1074,6 +1094,13 @@ mod tests {
             state.pages.query.query_code.text,
             crate::pages::query::DEFAULT_QUERY
         );
+    }
+
+    #[test]
+    fn locale_resolution_uses_supported_setting_then_detected_system_locale() {
+        assert_eq!(resolve_locale("ar", "en"), "ar");
+        assert_eq!(resolve_locale("unsupported", "ur"), "ur");
+        assert_eq!(resolve_locale("", "en"), "en");
     }
 
     #[test]
