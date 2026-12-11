@@ -796,7 +796,6 @@
   "ui.categoryEditor.productivityScore": "Productivity score",
   "ui.categoryEditor.inheritScore": "Inherit parent score",
   "ui.categoryEditor.score": "Score",
-  "ui.categoryEditor.invalidScore": "Enter a valid productivity score.",
   "ui.categoryEditor.nameTaken": "A category with that name already exists.",
   "ui.categoryEditor.remove": "Remove category",
   "ui.categoryEditor.noRule": "No rule",

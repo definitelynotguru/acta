@@ -627,6 +627,40 @@ pub(crate) fn apply_export_answer(s: &mut AppState, answer: CategoryExportAnswer
     };
 }
 
+/// Browser string coercion for the scalar productivity-score values users can
+/// realistically have in storage. Integer-valued floats lose their `.0`, as
+/// JavaScript's number-to-string conversion does; ordinary decimals round-trip
+/// through serde's shortest representation.
+fn score_input_text(value: &Value) -> String {
+    match value {
+        Value::Number(number) => {
+            if let Some(number) = number.as_f64() {
+                if number.is_finite()
+                    && number.fract() == 0.0
+                    && number.abs() < 1.0e21
+                    && number >= i64::MIN as f64
+                    && number <= i64::MAX as f64
+                {
+                    return (number as i64).to_string();
+                }
+            }
+            number.to_string()
+        }
+        Value::String(text) => text.clone(),
+        Value::Bool(value) => value.to_string(),
+        Value::Array(values) => values
+            .iter()
+            .map(|value| match value {
+                Value::Null => String::new(),
+                other => score_input_text(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".into(),
+        Value::Null => String::new(),
+    }
+}
+
 pub struct EditorState {
     /// `None` until the first editing interaction; before that the tree is a
     /// read-only mirror of the server's `classes` setting.
@@ -730,18 +764,10 @@ impl EditorState {
             None | Some(Value::Null) => true,
             Some(_) => false,
         };
-        let score_text = match stored_score {
-            Some(Value::Number(number)) => number.to_string(),
-            Some(Value::String(text)) => match parse_category_score_str(text) {
-                // Vue's input presents the parsed numeric legacy string, not the
-                // original padding or comma-decimal spelling.
-                Some(score) => score.to_string(),
-                // Malformed legacy values remain visible for explicit correction.
-                None => text.clone(),
-            },
-            Some(other) if !other.is_null() => other.to_string(),
-            _ => String::new(),
-        };
+        let score_text = stored_score
+            .filter(|value| !value.is_null())
+            .map(score_input_text)
+            .unwrap_or_default();
         self.edit_score = TextEdit::new(score_text);
         self.editing = Some(key);
     }
@@ -864,37 +890,6 @@ pub fn priority_from_input(value: &str) -> Option<Option<i64>> {
     }
 }
 
-/// Port of upstream `parseCategoryScore` for text input. Numeric strings are
-/// accepted for legacy data; ambiguous grouped thousands such as "1,000" stay
-/// invalid, while ordinary comma decimals such as "1,5" are accepted.
-pub fn parse_category_score_str(value: &str) -> Option<f64> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let grouped_thousands = regex::Regex::new(r"^[+-]?[1-9]\d{0,2},\d{3}(?:[eE][+-]?\d+)?$")
-        .ok()?
-        .is_match(trimmed);
-    if grouped_thousands {
-        return None;
-    }
-    let normalized = if !trimmed.contains('.') && trimmed.matches(',').count() == 1 {
-        trimmed.replacen(',', ".", 1)
-    } else {
-        trimmed.to_string()
-    };
-    js_number_value(&normalized).filter(|number| number.is_finite())
-}
-
-/// `parseCategoryScore` for a stored JSON value.
-pub fn parse_category_score_value(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(number) => number.as_f64().filter(|number| number.is_finite()),
-        Value::String(text) => parse_category_score_str(text),
-        _ => None,
-    }
-}
-
 fn normalize_select_key_list(keys: &[String]) -> Option<Vec<String>> {
     let mut unique = Vec::new();
     for key in keys {
@@ -930,8 +925,9 @@ fn parse_arrow_path(text: &str) -> Vec<String> {
 }
 
 /// Everything the inline editor submits. This mirrors the upstream modal's
-/// normalized submit model; unlike the stored `CatEdit`, score text is kept
-/// separate so malformed legacy text can be corrected rather than inherited.
+/// normalized submit model. Score input preserves the original JSON value while
+/// it is pristine, just as an untouched Vue `v-model` input does; once edited,
+/// the DOM input submits text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CategoryDraft {
     pub name: Vec<String>,
@@ -943,6 +939,8 @@ pub struct CategoryDraft {
     pub priority_input: String,
     /// `None` means inherit; `Some` is the explicit input text.
     pub score_input: Option<String>,
+    /// Whether the explicit score field still holds its unedited initial value.
+    pub score_input_pristine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -950,7 +948,6 @@ pub enum CategoryUpdateError {
     EmptyName,
     InvalidRegex,
     InvalidPriority,
-    InvalidScore,
     InvalidParent,
     NameCollision { path: Vec<String>, descendant: bool },
 }
@@ -1016,20 +1013,21 @@ pub fn apply_category_update(
     let Some(priority) = priority else {
         return Err(CategoryUpdateError::InvalidPriority);
     };
-    let score = match &draft.score_input {
-        None => None,
-        Some(input) => match parse_category_score_str(input) {
-            Some(score) => Some(score),
-            None => return Err(CategoryUpdateError::InvalidScore),
-        },
-    };
-    let Some(own) = classes
-        .iter()
-        .find(|cat| cat.key() == edited_key)
-        .map(|cat| cat.name.clone())
-    else {
+    let Some(original_cat) = classes.iter().find(|cat| cat.key() == edited_key) else {
         return Err(CategoryUpdateError::InvalidParent);
     };
+    let original_score = original_cat.score().cloned();
+    let own = original_cat.name.clone();
+    // Upstream does not parse or validate the productivity-score input. An
+    // untouched input submits the original JavaScript value (often numeric);
+    // once edited, DOM input semantics submit its exact string.
+    let score = draft.score_input.as_ref().map(|input| {
+        if draft.score_input_pristine {
+            original_score.clone().unwrap_or_else(|| json!(input))
+        } else {
+            json!(input)
+        }
+    });
     // The upstream parent select contains only existing category prefixes and
     // never the category itself or one of its descendants. The compact inline
     // editor accepts the same complete path as text, so enforce exactly that
@@ -1915,14 +1913,6 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 );
             }
             edit_col = edit_col.child(score_row);
-            if !inherit_score && parse_category_score_str(&editor.edit_score.text).is_none() {
-                edit_col = edit_col.child(
-                    text(crate::i18n::tr(&locale, "ui.categoryEditor.invalidScore"))
-                        .font(type_::SMALL)
-                        .color(t.danger),
-                );
-            }
-
             // Color palette
             let mut palette_row = row().center_y().gap(5.0).child(
                 text(crate::i18n::tr(&locale, "ui.categoryEditor.color"))
@@ -2029,6 +2019,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 } else {
                                     Some(editor.edit_score.text.clone())
                                 },
+                                score_input_pristine: editor.edit_score.is_pristine(),
                             };
                             let result = editor.classes.as_mut().map(|classes| {
                                 apply_category_update(classes, &key_for_apply, &draft)
@@ -2050,11 +2041,6 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                         "settings.categorization.priorityInteger",
                                     )
                                     .into();
-                                }
-                                Some(Err(CategoryUpdateError::InvalidScore)) => {
-                                    editor.status =
-                                        crate::i18n::tr(&locale, "ui.categoryEditor.invalidScore")
-                                            .into();
                                 }
                                 Some(Err(CategoryUpdateError::NameCollision {
                                     path,
@@ -2822,6 +2808,7 @@ mod tests {
             select_keys: Vec::new(),
             priority_input: String::new(),
             score_input: None,
+            score_input_pristine: false,
         }
     }
 
@@ -2837,17 +2824,6 @@ mod tests {
         assert_eq!(super::priority_from_input("1.5"), None);
         assert_eq!(super::priority_from_input("-1"), None);
         assert_eq!(super::priority_from_input("abc"), None);
-    }
-
-    #[test]
-    fn category_score_parser_matches_legacy_upstream_strings() {
-        assert_eq!(super::parse_category_score_str("5"), Some(5.0));
-        assert_eq!(super::parse_category_score_str("-1.5"), Some(-1.5));
-        assert_eq!(super::parse_category_score_str("1,5"), Some(1.5));
-        assert_eq!(super::parse_category_score_str("1,000"), None);
-        assert_eq!(super::parse_category_score_str(""), None);
-        assert_eq!(super::parse_category_score_value(&json!("5")), Some(5.0));
-        assert_eq!(super::parse_category_score_value(&json!(2.5)), Some(2.5));
     }
 
     #[test]
@@ -2877,9 +2853,38 @@ mod tests {
             Some(vec!["app".to_string(), "title".to_string()])
         );
         assert_eq!(work.extra_rule["custom"], json!("keep"));
-        assert_eq!(work.score(), Some(&json!(1.5)));
+        assert_eq!(work.score(), Some(&json!("1,5")));
         assert_eq!(work.extra_data["private"], json!(true));
         assert_eq!(work.color.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn explicit_score_input_round_trips_as_upstream_input_text() {
+        let key;
+        let mut classes = vec![catpath(&["Work"])];
+        key = classes[0].key();
+        let mut draft = draft_for(&["Work"]);
+        draft.score_input = Some("not a number".into());
+        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        assert_eq!(classes[0].score(), Some(&json!("not a number")));
+
+        let mut draft = draft_for(&["Work"]);
+        draft.score_input = Some(String::new());
+        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        assert_eq!(classes[0].score(), Some(&json!("")));
+    }
+
+    #[test]
+    fn pristine_numeric_score_input_preserves_stored_json_type() {
+        let mut work = catpath(&["Work"]);
+        work.extra_data.insert("score".into(), json!(10));
+        let key = work.key();
+        let mut classes = vec![work];
+        let mut draft = draft_for(&["Work"]);
+        draft.score_input = Some("10".into());
+        draft.score_input_pristine = true;
+        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        assert_eq!(classes[0].score(), Some(&json!(10)));
     }
 
     #[test]
