@@ -20,11 +20,11 @@ Latest central results on this VM:
 
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
-- `cargo test --workspace`: **1304 passed, 0 failed, 16 ignored** across 40 test suites.
-- `cargo test -p aw-app --lib`: **462 passed, 0 failed**.
+- `cargo test --workspace`: **1342 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test -p aw-app --lib`: **499 passed, 0 failed**.
 - `cargo test -p aw-app --test embedded_server`: **18 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
-- `tools/check-i18n.py`: passed with **642 direct keys, 62 interpolation calls, and 16 locale catalogs** (`en.json` has 860 keys; translated upstream catalogs have 844, with English fallback for the Acta/native additions).
+- `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
 - `make -C packaging validate`: passed; ShellCheck was unavailable, so the validator used `bash -n` plus its structural/package-layout checks.
 
 The API matrix covers bucket CRUD/error shapes, event CRUD/ranges/order/limits/single-event operations, heartbeat edge cases, import tolerance/duplicate semantics/export shape, settings missing/delete/type replacement, query success/error/cache invalidation, CORS/host-header behavior, and the default/API-key authentication surface.
@@ -48,7 +48,7 @@ cargo test -p aw-app --test performance -- --ignored --nocapture
 Latest local measurement on this VM, using 1000 inserted window events and one long not-AFK interval:
 
 ```text
-startup_ms=40.1 insert_1000_ms=18.6 canonical_query_mean_ms=3.7 shutdown_ms=0.5
+startup_ms=46.8 insert_1000_ms=21.5 canonical_query_mean_ms=4.8 shutdown_ms=0.6
 ```
 
 These are smoke baselines, not benchmark conclusions. They measure a small deterministic fixture through loopback HTTP with debug builds. Shutdown still prints upstream datastore-worker `RecvError` noise after the successful graceful close.
@@ -71,7 +71,7 @@ The oracle fixture seeds the same event set on 2026-12-10 and the current local 
 
 The comparison normalizes exact 2x retina Rune screenshots before pixel diffing. Pixel metrics are regression signals only; they do not prove content, interaction, accessibility, or state parity.
 
-Latest comparison after localization integration, complete All-time loading, asynchronous CategoryBuilder settling, and explicit light-theme seeding:
+Latest comparison after residual localization/category/settings/packaging integration, complete All-time loading, asynchronous CategoryBuilder settling, and explicit light-theme seeding:
 
 | Scene | Changed pixels | Mean channel error |
 |---|---:|---:|
@@ -79,8 +79,8 @@ Latest comparison after localization integration, complete All-time loading, asy
 | ai-summary | 11.75% | 8.77 |
 | alerts | 8.63% | 5.98 |
 | billing | 5.37% | 4.47 |
-| bucket-detail | 20.77% | 13.31 |
-| buckets | 16.29% | 7.89 |
+| bucket-detail | 20.76% | 13.30 |
+| buckets | 16.26% | 7.87 |
 | category-builder | 8.25% | 8.31 |
 | dev | 2.42% | 1.69 |
 | graph | 4.25% | 2.46 |
@@ -91,12 +91,12 @@ Latest comparison after localization integration, complete All-time loading, asy
 | search | 2.72% | 1.60 |
 | settings | 9.45% | 8.14 |
 | stopwatch | 4.16% | 3.50 |
-| timeline | 14.94% | 9.72 |
+| timeline | 13.28% | 8.30 |
 | timespiral | 5.78% | 3.83 |
 | trends | 9.61% | 7.12 |
 | work-report | 6.35% | 5.45 |
 
-Average changed pixels: **8.66%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/timeline/activity, mostly table density, exact icon geometry, wrapping, timeline geometry, and visualization details. Category Builder now settles to real uncategorized-word results instead of a transient loading state.
+Average changed pixels: **8.57%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/timeline/activity, mostly table density, exact icon geometry, wrapping, timeline geometry, and visualization details. Category Builder now settles to real uncategorized-word results instead of a transient loading state.
 
 ## Rune headless rendering
 
@@ -106,7 +106,7 @@ Example:
 cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /tmp/aw-rune-activity.png --settle
 ```
 
-`tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over logical loading state and its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. During final validation this exposed a Rune API gap: `Latest::is_pending()` becomes false when an answer lands but before `take()` consumes it, with no public untaken-answer visibility. The issue-ready report is `docs/rune-issues/issue-ready/latest-settle-visibility.md`.
+`tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over logical loading state and its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. During final validation this exposed a Rune API gap: `Latest::is_pending()` becomes false when an answer lands but before `take()` consumes it, with no public untaken-answer visibility. The historical report is `docs/rune-issues/issue-ready/latest-settle-visibility.md`; the upstream issue is filed as anomalyco/rune#6477.
 
 ## Recent shell/server validation
 
@@ -119,10 +119,10 @@ cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /
 
 - Real desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution on macOS, Windows, and Linux.
 - Production release signing keys, notarization/Authenticode, updater feed publication, and runtime validation of the installer handoff paths.
-- Linux deb/rpm updater artifact collection is modeled, but packaging scripts do not yet build those formats.
+- Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated, but real Linux runtime installation and updater handoff remain unverified on Linux.
 - Browser/editor watcher producers themselves remain outside the native port; their upstream bucket shapes and canonical query consumption are preserved.
-- Custom server-hosted HTML visualizations cannot be embedded in place because Rune has no public embedded webview surface; Acta opens them externally instead.
-- Upstream root-font `textSize` behavior is approximated with Rune page zoom; exact rem-only scaling is blocked by the documented Rune root-text-scale gap.
+- Custom server-hosted HTML visualizations cannot be embedded in place with Acta's pinned Rune revision; Acta opens them externally instead. Current upstream Rune has native-view hooks on some platforms, but Linux support remains the filed gap and Acta has not yet migrated to that newer revision.
+- Upstream root-font `textSize` behavior is approximated with Rune page zoom. Current upstream Rune has text-scale hooks that supersede the original broad framework finding, but Acta has not yet migrated to that newer revision and still needs exact rem-only integration.
 - Timespiral curved date labels are approximated because Rune has no public shaped text-on-a-path layout.
 - Deep keyboard/focus/clipboard/drag/accessibility behavior is implemented in many controls but has not been exhaustively oracle-tested interactively.
 - Large-database/progress behavior and long-running real-world watcher operation need further profiling beyond the deterministic smoke fixtures.

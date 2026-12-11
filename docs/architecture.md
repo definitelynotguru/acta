@@ -107,7 +107,7 @@ Tests should exercise these seams rather than private implementation details.
 - Upstream parity inventory recorded in `docs/parity-matrix.md`.
 - Upstream Rust implementation chosen as compatibility core.
 
-### Phase 1: compatibility core integration, in progress
+### Phase 1: compatibility core integration, complete
 
 - Vendored server embedded in-process.
 - Temporary database injection for tests.
@@ -115,18 +115,18 @@ Tests should exercise these seams rather than private implementation details.
 - REST/heartbeat/query smoke and contract tests.
 - Canonical desktop query integration.
 
-### Phase 2: Rune UI parity, in progress
+### Phase 2: Rune UI parity, near-complete
 
 - All upstream routes represented.
 - Shared-VM implementation fan-out across disjoint page groups.
 - Visual oracle capture/render/compare tooling.
-- Remaining work: complete controls, visualization fidelity, interaction states, responsiveness, theme behavior, and accessibility.
+- Remaining work: deepest interaction/focus/accessibility fidelity, platform-specific visual details, and validation on real desktop matrices.
 
-### Phase 3: watcher and lifecycle parity, in progress
+### Phase 3: watcher and lifecycle parity, near-complete
 
 - Window and AFK watcher implementation fan-out.
-- Basic Rune tray present.
-- Remaining work: module manager, restart/backoff, logging, autostart, notifications, permissions, packaging, and cross-platform matrices.
+- Tray, module manager, restart/backoff, logging, autostart, notifications, permissions, and packaging surfaces are implemented.
+- Remaining work: real cross-platform runtime matrices, signing/notarization, installer execution, and long-running watcher validation.
 
 ### Phase 4: ecosystem compatibility
 
