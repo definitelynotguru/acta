@@ -5,21 +5,21 @@ use std::cell::{Cell, RefCell};
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
-use rune::{col, el, row, text, text_input, Cx, El, Key, ScrollSpec, TextEdit, Tx};
+use rune::{Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, DateValue, Kit, Select, SelectAppearance,
     SelectOption, SelectState,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AppState;
 use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
-use crate::AppState;
 use controls::{
-    alert, button, editor_box, field_box, field_box_fill, form_label, icon_button, icon_chip, rule,
-    small_button, summary_chart, timeline_chart, ButtonKind, AW_CALENDAR, AW_CLOCK, AW_TAGS,
-    AW_TRASH,
+    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, alert, button, editor_box, field_box,
+    field_box_fill, form_label, icon_button, icon_chip, rule, small_button, summary_chart,
+    timeline_chart,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
@@ -76,6 +76,7 @@ pub struct State {
     pub event_type: String,
     pub events: Option<Value>,
     pub error: String,
+    pub query_loader: Latest<(Option<Value>, String)>,
     pub saved_query_error: String,
     pub selected_saved_query_id: String,
     pub saved_queries: RefCell<Vec<SavedQuery>>,
@@ -108,6 +109,7 @@ impl Default for State {
             event_type: "currentwindow".into(),
             events: Some(json!([])),
             error: String::new(),
+            query_loader: Latest::default(),
             saved_query_error: String::new(),
             selected_saved_query_id: String::new(),
             saved_queries: RefCell::new(Vec::new()),
@@ -313,6 +315,7 @@ pub fn execute_query(s: &mut AppState) {
             })
             .unwrap_or_default();
         if categories.is_empty() {
+            s.pages.query.query_loader.cancel();
             s.pages.query.error =
                 "__CATEGORIES__ was used in query but no categories have been defined yet.".into();
             return;
@@ -328,6 +331,7 @@ pub fn execute_query(s: &mut AppState) {
     ) {
         (Ok(start), Ok(end)) => (start, end),
         (Err(err), _) | (_, Err(err)) => {
+            s.pages.query.query_loader.cancel();
             s.pages.query.error = err;
             return;
         }
@@ -342,24 +346,34 @@ pub fn execute_query(s: &mut AppState) {
         .map(|statement| statement.replace('\n', " "))
         .collect::<Vec<_>>()
         .join("\n");
-    match crate::api::query(&s.server_url, &statements, vec![(start, end)]) {
-        Ok(mut data) => {
-            s.pages.query.events = Some(if data.is_empty() {
-                Value::Null
-            } else {
-                data.remove(0)
-            });
-            s.pages.query.error.clear();
-            s.pages.query.event_list_limit = 100;
-        }
-        Err(err) => {
-            s.pages.query.error = if err.is_empty() {
-                "The query request failed.".into()
-            } else {
-                err
-            };
-        }
-    }
+    s.pages.query.events = None;
+    s.pages.query.error.clear();
+    let server_url = s.server_url.clone();
+    s.pages.query.query_loader.request(
+        (server_url, statements, start, end),
+        |(server_url, statements, start, end)| match crate::api::query(
+            &server_url,
+            &statements,
+            vec![(start, end)],
+        ) {
+            Ok(mut data) => (
+                Some(if data.is_empty() {
+                    Value::Null
+                } else {
+                    data.remove(0)
+                }),
+                String::new(),
+            ),
+            Err(err) => (
+                None,
+                if err.is_empty() {
+                    "The query request failed.".into()
+                } else {
+                    err
+                },
+            ),
+        },
+    );
 }
 
 pub fn is_event_like(value: &Value) -> bool {
@@ -1629,15 +1643,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
                 |s, _| execute_query(s),
             ))
-            .child(
+            .child(if state.query_loader.is_pending() {
+                text("Running query…").font(type_::BODY).color(t.text_muted)
+            } else {
                 text(
                     count
                         .map(|n| format!("Number of events: {n}"))
                         .unwrap_or_default(),
                 )
                 .font(type_::BODY)
-                .color(t.text),
-            ),
+                .color(t.text)
+            }),
     );
     root = root.child(rule(t));
     root = root.child(result_view(

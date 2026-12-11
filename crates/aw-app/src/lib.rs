@@ -224,6 +224,16 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((events, error)) = s.pages.query.query_loader.take() {
+        let state = &mut s.pages.query;
+        if let Some(events) = events {
+            state.events = Some(events);
+            state.event_list_limit = 100;
+        }
+        state.error = error;
+        tx.instant();
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -348,7 +358,8 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.timeline.afk_loader.set_waker(waker.clone());
             s.pages.timeline.range_events_loader.set_waker(waker.clone());
             s.pages.trends.loader.set_waker(waker.clone());
-            s.pages.graph.loader.set_waker(waker);
+            s.pages.graph.loader.set_waker(waker.clone());
+            s.pages.query.query_loader.set_waker(waker);
         }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)
