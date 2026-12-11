@@ -177,6 +177,10 @@ pub struct State {
     /// Open state for dynamically created visualization/bucket/field selects.
     pub select_states: RefCell<HashMap<String, SelectState>>,
     pub top_bucket_custom_fields: RefCell<HashMap<String, TextEdit>>,
+    /// Native custom-visualization iframe surfaces, keyed like the upstream
+    /// editor's stable view/index element keys. Creation is lazy because Rune's
+    /// platform container only exists on the UI thread.
+    pub custom_vis_surfaces: RefCell<HashMap<String, vis::CustomVisSurface>>,
 }
 
 impl Default for State {
@@ -226,6 +230,7 @@ impl Default for State {
             custom_vis_error: String::new(),
             select_states: RefCell::new(HashMap::new()),
             top_bucket_custom_fields: RefCell::new(HashMap::new()),
+            custom_vis_surfaces: RefCell::new(HashMap::new()),
         }
     }
 }

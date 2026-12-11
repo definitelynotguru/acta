@@ -12,8 +12,8 @@ use aw_models::Event;
 use chrono::Local;
 use rune::tok::TextStyle;
 use rune::{
-    Align, Color, Cursor, El, LineCap, Shape, TextEdit, Tx, canvas, col, el, hairline, row, spacer,
-    text, text_input,
+    Align, Color, Cursor, El, LineCap, NativeView, Shape, TextEdit, Tx, canvas, col, el, hairline,
+    row, spacer, text, text_input,
 };
 use rune_kit::{ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectState};
 use serde_json::{Value, json};
@@ -1370,6 +1370,106 @@ fn bucket_data_body(
     ))
 }
 
+pub(crate) struct CustomVisSurface {
+    native_view: NativeView,
+    loaded_url: String,
+    #[cfg(target_os = "macos")]
+    webview: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>>,
+}
+
+impl CustomVisSurface {
+    pub(crate) fn new() -> Self {
+        Self {
+            native_view: NativeView::new(),
+            loaded_url: String::new(),
+            #[cfg(target_os = "macos")]
+            webview: None,
+        }
+    }
+
+    fn native_view(&self) -> NativeView {
+        self.native_view.clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_webview(&self) -> bool {
+        self.webview.is_some()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn has_webview(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    fn sync_webview(&mut self, url: &str) {
+        use objc2::rc::Retained;
+        use objc2::{ClassType, MainThreadMarker};
+        use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+        use objc2_foundation::{NSString, NSURL, NSURLRequest};
+        use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+        use rune::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        if self.webview.is_none() {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            if !self.native_view.is_backed() {
+                return;
+            }
+            let Ok(handle) = self.native_view.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+                return;
+            };
+            // SAFETY: `NativeView` owns a live NSView container on the main
+            // thread. Retaining it only for the addSubview call keeps that
+            // ownership with Rune rather than transferring it here.
+            let Some(container) = (unsafe {
+                Retained::retain(appkit.ns_view.as_ptr().cast::<objc2_app_kit::NSView>())
+            }) else {
+                return;
+            };
+            // SAFETY: main-thread WebKit object construction, verified by the
+            // MainThreadMarker required by these APIs.
+            let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
+            let frame = CGRect {
+                origin: CGPoint { x: 0.0, y: 0.0 },
+                size: CGSize {
+                    width: 300.0,
+                    height: 150.0,
+                },
+            };
+            // SAFETY: `configuration` is a live main-thread object and the
+            // resulting webview is retained in Acta state until surface drop.
+            let webview = unsafe {
+                WKWebView::initWithFrame_configuration(mtm.alloc(), frame, &configuration)
+            };
+            container.addSubview(webview.as_super());
+            self.webview = Some(webview);
+        }
+        if self.loaded_url == url {
+            return;
+        }
+        let Some(webview) = &self.webview else {
+            return;
+        };
+        let Some(nsurl) = NSURL::URLWithString(&NSString::from_str(url)) else {
+            return;
+        };
+        let request = NSURLRequest::requestWithURL(&nsurl);
+        // SAFETY: the webview and request are live main-thread objects. The
+        // returned navigation token is owned by WebKit for the load itself.
+        let _navigation = unsafe { webview.loadRequest(&request) };
+        self.loaded_url = url.to_string();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn sync_webview(&mut self, _url: &str) {}
+}
+
 fn server_base_without_query(server_url: &str) -> String {
     url::Url::parse(server_url)
         .map(|mut url| {
@@ -1380,15 +1480,19 @@ fn server_base_without_query(server_url: &str) -> String {
         .unwrap_or_else(|_| server_url.trim_end_matches('/').to_string())
 }
 
-fn custom_vis_body(element: &ViewElement, data: &ActivityData<'_>, t: AwTheme) -> El {
+fn custom_vis_body(
+    element: &ViewElement,
+    view_id: &str,
+    index: usize,
+    data: &ActivityData<'_>,
+    state: &super::State,
+    t: AwTheme,
+) -> El {
     let watcher = views::prop_string(element, "visname").unwrap_or("aw-watcher-");
     let title = views::prop_string(element, "title")
         .unwrap_or(crate::i18n::tr(data.locale, "visualizations.customVis"));
     let start = data.core.day_start.to_rfc3339();
     let end = data.core.day_end.to_rfc3339();
-    // The exact upstream iframe URL. Native Rune has no HTML iframe/webview
-    // surface, so expose the endpoint and configuration rather than silently
-    // rendering unrelated data.
     let base = server_base_without_query(data.server_url);
     let link = format!(
         "{base}/pages/{watcher}/?hostname={}&start={}&end={}&title={}",
@@ -1397,10 +1501,28 @@ fn custom_vis_body(element: &ViewElement, data: &ActivityData<'_>, t: AwTheme) -
         url::form_urlencoded::byte_serialize(end.as_bytes()).collect::<String>(),
         url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>(),
     );
+    let key = format!("{view_id}-{index}");
+    let embedded = {
+        let mut surfaces = state.custom_vis_surfaces.borrow_mut();
+        let surface = surfaces.entry(key).or_insert_with(CustomVisSurface::new);
+        surface.sync_webview(&link);
+        surface.has_webview().then(|| surface.native_view())
+    };
+    if let Some(native_view) = embedded {
+        // HTML iframes default to 300×150 CSS pixels; upstream applies no
+        // additional sizing to custom visualizations.
+        return el()
+            .key(format!("custom-vis-frame-{view_id}-{index}"))
+            .size(300.0, 150.0)
+            .native_view(&native_view);
+    }
+
+    // Non-macOS targets do not yet have a backed HTML native view in Rune.
+    // Keep the exact endpoint visible and externally reachable rather than
+    // silently rendering unrelated data.
     col()
         .w_full()
         .gap(6.0)
-        .child(text(title).font(type_::H5).color(t.text))
         .child(
             text(crate::i18n::interpolate(
                 crate::i18n::tr(data.locale, "ui.activity.customVisualizationWatcher"),
@@ -1542,7 +1664,7 @@ fn visualization_body(
             }
         }
         "sunburst_clock" => sunburst_clock_body(data, t),
-        "custom_vis" => custom_vis_body(element, data, t),
+        "custom_vis" => custom_vis_body(element, view_id, index, data, state, t),
         "vis_timeline" => daily_timeline_body(data, t),
         "score" => score_body(data, t),
         "top_stopwatches" => stopwatch_usage(data)
