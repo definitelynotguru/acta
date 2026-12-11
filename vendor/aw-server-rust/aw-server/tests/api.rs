@@ -1876,4 +1876,69 @@ mod api_tests {
         assert_eq!(bypass.status(), Status::Ok);
         assert_eq!(cache.stats().hits, 1);
     }
+
+    #[test]
+    fn missing_custom_static_page_matches_upstream_error() {
+        let server = setup_testserver();
+        let client = Client::untracked(server).expect("valid instance");
+
+        for (uri, expected) in [
+            (
+                "/pages/no-such-watcher/",
+                "Static content: index.html of watcher: no-such-watcher not found!",
+            ),
+            (
+                "/pages/no-such-watcher/assets/app.js",
+                "Static content: assets/app.js of watcher: no-such-watcher not found!",
+            ),
+            (
+                "/pages/%3Cwatcher%3E/%3Cscript%3E",
+                "Static content: &lt;script&gt; of watcher: &lt;watcher&gt; not found!",
+            ),
+            (
+                "/pages/it%27s/quote%27s.js",
+                "Static content: quote&#39;s.js of watcher: it&#39;s not found!",
+            ),
+            (
+                "/pages/watcher/%22quoted%22.js",
+                "Static content: &#34;quoted&#34;.js of watcher: watcher not found!",
+            ),
+        ] {
+            let response = client
+                .get(uri)
+                .header(Header::new("Host", "127.0.0.1:5600"))
+                .dispatch();
+            assert_eq!(response.status(), Status::NotFound);
+            assert_eq!(response.content_type(), Some(ContentType::HTML));
+            assert_eq!(response.into_string().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn missing_file_inside_registered_custom_static_page_matches_upstream_error() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let state = endpoints::ServerState::new(
+            aw_datastore::Datastore::new_in_memory(false),
+            endpoints::AssetResolver::new(None),
+            "test_id".to_string(),
+        );
+        let mut aw_config = config::AWConfig::default();
+        aw_config.custom_static.insert(
+            "registered".to_string(),
+            tempdir.path().to_string_lossy().into_owned(),
+        );
+        let client =
+            Client::untracked(endpoints::build_rocket(state, aw_config)).expect("valid instance");
+
+        let response = client
+            .get("/pages/registered/missing.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch();
+        assert_eq!(response.status(), Status::NotFound);
+        assert_eq!(response.content_type(), Some(ContentType::HTML));
+        assert_eq!(
+            response.into_string().unwrap(),
+            "Static content: missing.js of watcher: registered not found!"
+        );
+    }
 }

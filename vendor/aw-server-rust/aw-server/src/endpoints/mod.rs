@@ -70,6 +70,14 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn flask_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&#34;")
+        .replace('\'', "&#39;")
+}
+
 fn missing_index_html(checked_path: &str) -> String {
     let escaped = html_escape(checked_path);
     format!(
@@ -321,7 +329,8 @@ pub fn build_rocket(server_state: ServerState, config: AWConfig) -> rocket::Rock
         .register(
             "/api",
             catchers![api_bad_request, api_not_found, api_unprocessable],
-        );
+        )
+        .register("/pages", catchers![custom_static_not_found]);
 
     // for each custom static directory, mount it at the given name
     for (name, dir) in custom_static {
@@ -342,6 +351,28 @@ fn api_bad_request(req: &Request) -> util::HttpErrorJson {
 #[catch(404)]
 fn api_not_found(req: &Request) -> util::HttpErrorJson {
     util::api_error_json(Status::NotFound, req)
+}
+
+/// Flask's custom-static endpoint used the same error for an unknown watcher
+/// and for a missing file inside a registered watcher. Rocket's `FileServer`
+/// produces the 404 in both cases, so reconstruct that public body here.
+#[catch(404)]
+fn custom_static_not_found(req: &Request) -> (ContentType, String) {
+    let segments = req.uri().path().segments().collect::<Vec<_>>();
+    let name = segments.get(1).copied().unwrap_or_default();
+    let path = if segments.len() > 2 {
+        segments[2..].join("/")
+    } else {
+        "index.html".to_string()
+    };
+    (
+        ContentType::HTML,
+        format!(
+            "Static content: {} of watcher: {} not found!",
+            flask_escape(&path),
+            flask_escape(name)
+        ),
+    )
 }
 
 #[catch(422)]

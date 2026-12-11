@@ -778,6 +778,13 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if changed {
         tx.wake_after(std::time::Duration::from_secs_f64(REFRESH_SECONDS));
     }
+    // Rune's Latest currently reports "not pending" as soon as an answer
+    // lands, even before poll takes it (upstream issue #6477). While any app
+    // request is active, keep a short timer chain alive as a backstop to the
+    // worker waker so interactive startup cannot strand a landed answer.
+    if async_work_pending(s) {
+        tx.wake_after(std::time::Duration::from_millis(50));
+    }
     changed
 }
 
