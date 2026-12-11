@@ -132,6 +132,22 @@ fn embedded_server_serves_full_activitywatch_api() {
 }
 
 #[test]
+fn embedded_server_lists_registered_custom_static_pages() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-custom-pages.db"));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+
+    let response = reqwest::blocking::get(format!("{base_url}/pages/")).expect("pages response");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.json::<Vec<String>>().expect("pages json"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn controlled_embedded_server_shutdown_stops_listening() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let port = aw_app::free_port("127.0.0.1");

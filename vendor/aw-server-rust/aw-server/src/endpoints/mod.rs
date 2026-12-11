@@ -223,6 +223,17 @@ fn server_info(config: &State<AWConfig>, state: &State<ServerState>) -> Json<Inf
     })
 }
 
+fn custom_static_names(config: &AWConfig) -> Vec<String> {
+    let mut names = config.custom_static.keys().cloned().collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[get("/pages")]
+fn custom_static_index(config: &State<AWConfig>) -> Json<Vec<String>> {
+    Json(custom_static_names(config))
+}
+
 fn get_file(file: PathBuf, state: &State<ServerState>) -> Option<(ContentType, Vec<u8>)> {
     let asset = state.asset_resolver.resolve(&file.display().to_string())?;
 
@@ -265,6 +276,7 @@ pub fn build_rocket(server_state: ServerState, config: AWConfig) -> rocket::Rock
                 root_css,
                 root_js,
                 root_static,
+                custom_static_index,
                 // custom static files
                 root_dark,
                 root_logo,
