@@ -322,6 +322,62 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((bucket_id, event_id, result)) = s.pages.timeline.edit_load_loader.take() {
+        let state = &mut s.pages.timeline;
+        state.edit_loading = false;
+        state.edit = Some(match result {
+            Ok(Some(event)) => crate::pages::timeline::draft_from_event(&bucket_id, &event),
+            Ok(None) => crate::pages::timeline::EditDraft {
+                bucket_id,
+                event_id,
+                start: rune::TextEdit::default(),
+                end: rune::TextEdit::default(),
+                data_fields: Vec::new(),
+                error: Some("Failed to load event: event no longer exists".into()),
+            },
+            Err(error) => crate::pages::timeline::EditDraft {
+                bucket_id,
+                event_id,
+                start: rune::TextEdit::default(),
+                end: rune::TextEdit::default(),
+                data_fields: Vec::new(),
+                error: Some(error),
+            },
+        });
+        tx.instant();
+        changed = true;
+    }
+    if let Some((_bucket_id, is_save, result)) = s.pages.timeline.edit_mutation_loader.take() {
+        let state = &mut s.pages.timeline;
+        state.edit_busy = false;
+        match result {
+            Ok(()) => {
+                state.edit = None;
+                state.edit_busy_backup = None;
+                s.force_refresh = true;
+            }
+            Err(error) => {
+                let mut draft = state.edit_busy_backup.take().unwrap_or_else(|| {
+                    crate::pages::timeline::EditDraft {
+                        bucket_id: String::new(),
+                        event_id: 0,
+                        start: rune::TextEdit::default(),
+                        end: rune::TextEdit::default(),
+                        data_fields: Vec::new(),
+                        error: None,
+                    }
+                });
+                draft.error = Some(if is_save {
+                    format!("Failed to save event: {error}")
+                } else {
+                    format!("Failed to delete event: {error}")
+                });
+                state.edit = Some(draft);
+            }
+        }
+        tx.instant();
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -445,6 +501,8 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.timeline.category_loader.set_waker(waker.clone());
             s.pages.timeline.afk_loader.set_waker(waker.clone());
             s.pages.timeline.range_events_loader.set_waker(waker.clone());
+            s.pages.timeline.edit_load_loader.set_waker(waker.clone());
+            s.pages.timeline.edit_mutation_loader.set_waker(waker.clone());
             s.pages.trends.loader.set_waker(waker.clone());
             s.pages.graph.loader.set_waker(waker.clone());
             s.pages.query.query_loader.set_waker(waker.clone());

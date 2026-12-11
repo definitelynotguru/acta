@@ -40,6 +40,7 @@ pub enum Swimlane {
 /// EventEditor: start/end datetimes plus every scalar data value, with the
 /// original JSON value retained so numbers and booleans round-trip as the
 /// same type rather than becoming strings.
+#[derive(Clone)]
 pub struct EditDraft {
     pub bucket_id: String,
     pub event_id: i64,
@@ -73,6 +74,11 @@ pub struct State {
     pub list_key: String,
     pub selected_event: Option<String>,
     pub edit: Option<EditDraft>,
+    pub edit_load_loader: Latest<(String, i64, Result<Option<Event>, String>)>,
+    pub edit_mutation_loader: Latest<(String, bool, Result<(), String>)>,
+    pub edit_loading: bool,
+    pub edit_busy: bool,
+    pub edit_busy_backup: Option<EditDraft>,
     /// Composite short-event groups expanded by clicking them.
     pub expanded_groups: Vec<String>,
     /// Positive values pan the visible window backwards from the natural end anchor.
@@ -146,6 +152,11 @@ impl Default for State {
             list_key: String::new(),
             selected_event: None,
             edit: None,
+            edit_load_loader: Latest::default(),
+            edit_mutation_loader: Latest::default(),
+            edit_loading: false,
+            edit_busy: false,
+            edit_busy_backup: None,
             expanded_groups: Vec::new(),
             pan_offset_seconds: 0.0,
             range_start_date: TextEdit::new(""),
@@ -251,7 +262,58 @@ fn merge_similar(events: Vec<RowEvent>) -> Vec<RowEvent> {
     merged
 }
 
-fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
+fn load_event_draft(s: &mut AppState, bucket_id: &str, event_id: i64) {
+    s.pages.timeline.edit = None;
+    s.pages.timeline.edit_loading = true;
+    s.pages.timeline.edit_load_loader.request(
+        (s.server_url.clone(), bucket_id.to_string(), event_id),
+        |(server_url, bucket_id, event_id)| {
+            let result = crate::api::client_for(&server_url).and_then(|client| {
+                client
+                    .get_event(&bucket_id, event_id)
+                    .map_err(|err| err.to_string())
+            });
+            (bucket_id, event_id, result)
+        },
+    );
+}
+
+#[derive(Clone)]
+enum EditMutation {
+    Save(Event),
+    Delete(i64),
+}
+
+fn start_edit_mutation(
+    s: &mut AppState,
+    bucket_id: &str,
+    draft: EditDraft,
+    mutation: EditMutation,
+    is_save: bool,
+) {
+    s.pages.timeline.edit_busy = true;
+    s.pages.timeline.edit_busy_backup = Some(draft);
+    s.pages.timeline.edit_mutation_loader.request(
+        (
+            s.server_url.clone(),
+            bucket_id.to_string(),
+            mutation,
+            is_save,
+        ),
+        |(server_url, bucket_id, mutation, is_save)| {
+            let result = crate::api::client_for(&server_url).and_then(|client| {
+                match mutation {
+                    EditMutation::Save(event) => client.insert_event(&bucket_id, &event),
+                    EditMutation::Delete(event_id) => client.delete_event(&bucket_id, event_id),
+                }
+                .map_err(|err| err.to_string())
+            });
+            (bucket_id, is_save, result)
+        },
+    );
+}
+
+pub(crate) fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
     let data_fields = event
         .data
         .iter()
@@ -362,9 +424,11 @@ fn editor_text_input(
         )
 }
 
-fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
+fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
     let mut rows = col().px(16.0).py(12.0).gap(6.0);
     if let Some(error) = &draft.error {
+        let retry_bucket_id = draft.bucket_id.clone();
+        let retry_event_id = draft.event_id;
         rows = rows.child(
             el().w_full()
                 .px(12.0)
@@ -373,9 +437,38 @@ fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
                 .fill(rgb(248, 215, 218))
                 .border(1.0, rgb(245, 194, 199))
                 .child(
-                    text(error.clone())
-                        .font(type_::BODY)
-                        .color(rgb(114, 28, 36)),
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(
+                            text(error.clone())
+                                .font(type_::BODY)
+                                .color(rgb(114, 28, 36))
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(button(
+                            "timeline-event-refresh",
+                            "Refresh",
+                            false,
+                            t,
+                            move |s, _| load_event_draft(s, &retry_bucket_id, retry_event_id),
+                        )),
+                ),
+        );
+    }
+    if busy {
+        rows = rows.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                .child(
+                    text("Applying event mutation…")
+                        .font(type_::LABEL)
+                        .color(t.text_muted),
                 ),
         );
     }
@@ -549,21 +642,20 @@ fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
             Some(t.danger),
             t,
             |s, _tx| {
-                let Some(draft) = s.pages.timeline.edit.take() else {
+                if s.pages.timeline.edit_busy {
+                    return;
+                }
+                let Some(draft) = s.pages.timeline.edit.clone() else {
                     return;
                 };
-                let result = crate::api::client_for(&s.server_url).and_then(|client| {
-                    client
-                        .delete_event(&draft.bucket_id, draft.event_id)
-                        .map_err(|err| err.to_string())
-                });
-                if let Err(error) = result {
-                    let mut failed = draft;
-                    failed.error = Some(format!("Failed to delete event: {error}"));
-                    s.pages.timeline.edit = Some(failed);
-                } else {
-                    s.force_refresh = true;
-                }
+                let bucket_id = draft.bucket_id.clone();
+                start_edit_mutation(
+                    s,
+                    &bucket_id,
+                    draft.clone(),
+                    EditMutation::Delete(draft.event_id),
+                    false,
+                );
             },
         ))
         .child(
@@ -575,7 +667,9 @@ fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
                     None,
                     t,
                     |s, _tx| {
-                        s.pages.timeline.edit = None;
+                        if !s.pages.timeline.edit_busy {
+                            s.pages.timeline.edit = None;
+                        }
                     },
                 ))
                 .child(editor_button(
@@ -584,29 +678,27 @@ fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
                     Some(t.primary),
                     t,
                     |s, _tx| {
-                        let Some(draft) = s.pages.timeline.edit.take() else {
+                        if s.pages.timeline.edit_busy {
+                            return;
+                        }
+                        let Some(draft) = s.pages.timeline.edit.clone() else {
                             return;
                         };
                         match build_edit_event(&draft) {
                             Ok(event) => {
-                                let result =
-                                    crate::api::client_for(&s.server_url).and_then(|client| {
-                                        client
-                                            .insert_event(&draft.bucket_id, &event)
-                                            .map_err(|err| err.to_string())
-                                    });
-                                if let Err(error) = result {
-                                    let mut failed = draft;
-                                    failed.error = Some(format!("Failed to save event: {error}"));
-                                    s.pages.timeline.edit = Some(failed);
-                                } else {
-                                    s.force_refresh = true;
-                                }
+                                let bucket_id = draft.bucket_id.clone();
+                                start_edit_mutation(
+                                    s,
+                                    &bucket_id,
+                                    draft,
+                                    EditMutation::Save(event),
+                                    true,
+                                );
                             }
                             Err(error) => {
-                                let mut failed = draft;
-                                failed.error = Some(error);
-                                s.pages.timeline.edit = Some(failed);
+                                if let Some(failed) = s.pages.timeline.edit.as_mut() {
+                                    failed.error = Some(error);
+                                }
                             }
                         }
                     },
@@ -1973,17 +2065,8 @@ fn timeline_canvas(
                         // Upstream opens EventEditor directly for stored raw events. Merged
                         // categorized intervals intentionally have no ID and are not editable.
                         if editable && let Some(event_id) = edit_event_id {
-                            let stored = crate::api::client_for(&s.server_url)
-                                .and_then(|client| {
-                                    client
-                                        .get_event(&edit_bucket_id, event_id)
-                                        .map_err(|err| err.to_string())
-                                })
-                                .ok()
-                                .flatten()
-                                .unwrap_or_else(|| edit_event.clone());
-                            s.pages.timeline.edit =
-                                Some(draft_from_event(&edit_bucket_id, &stored));
+                            let _ = edit_event;
+                            load_event_draft(s, &edit_bucket_id, event_id);
                         }
                     }),
             );
@@ -3043,7 +3126,48 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
     if let Some(draft) = &state.edit {
-        root = root.child(timeline_editor_modal(draft, t));
+        root = root.child(timeline_editor_modal(draft, state.edit_busy, t));
+    } else if state.edit_loading {
+        root = root.child(
+            el().key("timeline-editor-loading-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.45,
+                })
+                .center()
+                .child(
+                    col()
+                        .key("timeline-editor-loading-dialog")
+                        .role("dialog")
+                        .label("Loading event")
+                        .w(320.0)
+                        .padding(16.0)
+                        .radius(6.0)
+                        .fill(t.surface)
+                        .border(1.0, t.border_light)
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(8.0)
+                                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                                .child(text("Loading event…").font(type_::BODY).color(t.text)),
+                        )
+                        .child(row().w_full().justify_end().child(button(
+                            "timeline-editor-loading-cancel",
+                            "Cancel",
+                            false,
+                            t,
+                            |s, _| {
+                                s.pages.timeline.edit_load_loader.cancel();
+                                s.pages.timeline.edit_loading = false;
+                            },
+                        ))),
+                ),
+        );
     }
     root.on_mount(|s: &mut AppState, _tx: &mut Tx| {
         if !s.pages.timeline.duration_configured {
