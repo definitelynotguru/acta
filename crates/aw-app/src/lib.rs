@@ -199,9 +199,11 @@ impl AppState {
         self.force_earliest_refresh = false;
         self.next_refresh = now + REFRESH_SECONDS;
         let input = (self.server_url.clone(), self.core_request(), force);
-        self.core_loader.request(input, |(server_url, request, force)| {
-            api::fetch_core_with_force(&server_url, &request, force).map_err(|err| err.to_string())
-        });
+        self.core_loader
+            .request(input, |(server_url, request, force)| {
+                api::fetch_core_with_force(&server_url, &request, force)
+                    .map_err(|err| err.to_string())
+            });
     }
 }
 
@@ -311,7 +313,11 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
     else {
         return;
     };
-    let latest_version = s.updater.offer.as_ref().map(|offer| offer.version_text.clone());
+    let latest_version = s
+        .updater
+        .offer
+        .as_ref()
+        .map(|offer| offer.version_text.clone());
     let published_at = s
         .updater
         .offer
@@ -1090,10 +1096,7 @@ pub fn spec() -> AppSpec<AppState> {
                 .buckets
                 .merge_to_events_loader
                 .set_waker(waker.clone());
-            s.pages
-                .buckets
-                .merge_insert_loader
-                .set_waker(waker.clone());
+            s.pages.buckets.merge_insert_loader.set_waker(waker.clone());
             s.pages
                 .query
                 .saved_query_mutation_loader
@@ -1142,9 +1145,9 @@ pub fn spec() -> AppSpec<AppState> {
 mod tests {
     use super::{
         AppState, category_navigation_guard_needed, landing_route_for_local_path,
-        next_visible_clock_wake, server_locale_for_local_cache, resolve_locale, resolved_content_width, resolved_theme_dark,
-        text_size_zoom,
-        unsaved_category_close_response, visible_clock_slot,
+        next_visible_clock_wake, resolve_locale, resolved_content_width, resolved_theme_dark,
+        server_locale_for_local_cache, text_size_zoom, unsaved_category_close_response,
+        visible_clock_slot,
     };
     use crate::routes::Route;
 

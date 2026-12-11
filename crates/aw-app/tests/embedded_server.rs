@@ -1135,7 +1135,9 @@ fn embedded_core_fetch_does_not_truncate_large_bucket_ranges() {
             )
         })
         .collect::<Vec<_>>();
-    client.insert_events(&bucket, events).expect("insert large range");
+    client
+        .insert_events(&bucket, events)
+        .expect("insert large range");
 
     let mut request = core_request(
         Some(info.hostname),
@@ -1154,7 +1156,12 @@ fn embedded_all_time_custom_bucket_events_cover_older_imported_data() {
     let info = client.get_info().expect("info");
     let window = format!("aw-watcher-window_{}", info.hostname);
     create_bucket_for_host(&client, &window, "currentwindow", &info.hostname);
-    create_bucket_for_host(&client, "imported-custom", "custom.imported", &info.hostname);
+    create_bucket_for_host(
+        &client,
+        "imported-custom",
+        "custom.imported",
+        &info.hostname,
+    );
 
     let recent = Utc::now() - Duration::hours(2);
     let old = Utc::now() - Duration::days(40);

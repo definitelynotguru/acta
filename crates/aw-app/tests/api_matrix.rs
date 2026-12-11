@@ -10,12 +10,12 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Mutex;
 
-use aw_app::server::{spawn_embedded_controlled, EmbeddedServer, EmbeddedServerOptions};
+use aw_app::server::{EmbeddedServer, EmbeddedServerOptions, spawn_embedded_controlled};
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{
     ACCESS_CONTROL_REQUEST_HEADERS, ACCESS_CONTROL_REQUEST_METHOD, HOST, ORIGIN,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -898,10 +898,12 @@ fn matrix_import_tolerance_duplicate_semantics_and_export_shape() {
         "attachment; filename=\"aw-bucket-export_matrix-import.json\""
     );
     let all_export = body_json(response);
-    assert!(all_export["buckets"]
-        .as_object()
-        .unwrap()
-        .contains_key("matrix-import"));
+    assert!(
+        all_export["buckets"]
+            .as_object()
+            .unwrap()
+            .contains_key("matrix-import")
+    );
 
     // Importing a newer version of an exported row with the same id and start
     // replaces it; importing a stale shorter version does not clobber the longer row.
@@ -1090,10 +1092,12 @@ fn matrix_cors_host_header_and_default_authentication_surface() {
         .send()
         .expect("disallowed origin");
     assert_status(&response, 403);
-    assert!(response
-        .headers()
-        .get("access-control-allow-origin")
-        .is_none());
+    assert!(
+        response
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
 
     // A normal preflight advertises GET/POST/DELETE and requested headers for allowed origins.
     let response = server
@@ -1167,7 +1171,6 @@ fn matrix_cors_host_header_and_default_authentication_surface() {
 
     server.shutdown();
 }
-
 
 #[test]
 fn matrix_api_key_authentication_surface() {

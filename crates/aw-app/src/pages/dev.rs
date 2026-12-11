@@ -1,9 +1,9 @@
 use crate::theme::awtype as type_;
-use rune::{text, Cx, El};
+use rune::{Cx, El, text};
 
+use crate::AppState;
 use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
-use crate::AppState;
 
 #[derive(Default)]
 pub struct State {

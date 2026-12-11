@@ -166,15 +166,7 @@ impl AwClient {
         api_key: Option<String>,
         timeout: std::time::Duration,
     ) -> Result<AwClient, Box<dyn Error>> {
-        Self::new_inner(
-            protocol,
-            host,
-            port,
-            name,
-            api_key,
-            false,
-            Some(timeout),
-        )
+        Self::new_inner(protocol, host, port, name, api_key, false, Some(timeout))
     }
 
     fn new_inner(

@@ -32,7 +32,11 @@ pub fn request_timeout_millis(value: &serde_json::Value) -> u64 {
 }
 
 pub fn update_request_timeout_from_settings(settings: &serde_json::Value) {
-    let millis = request_timeout_millis(settings.get("requestTimeout").unwrap_or(&serde_json::Value::Null));
+    let millis = request_timeout_millis(
+        settings
+            .get("requestTimeout")
+            .unwrap_or(&serde_json::Value::Null),
+    );
     REQUEST_TIMEOUT_MILLIS.store(millis, Ordering::Relaxed);
 }
 
@@ -84,9 +88,15 @@ mod tests {
     fn request_timeout_uses_numeric_seconds_and_falls_back_to_upstream_default() {
         assert_eq!(super::request_timeout_millis(&serde_json::json!(1.5)), 1500);
         assert_eq!(super::request_timeout_millis(&serde_json::json!("2")), 2000);
-        assert_eq!(super::request_timeout_millis(&serde_json::json!(null)), 30_000);
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!(null)),
+            30_000
+        );
         assert_eq!(super::request_timeout_millis(&serde_json::json!(0)), 30_000);
-        assert_eq!(super::request_timeout_millis(&serde_json::json!(-1)), 30_000);
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!(-1)),
+            30_000
+        );
     }
 
     #[test]
@@ -1679,7 +1689,8 @@ fn earliest_date_for_activity(
 
     match earliest_relevant_event(client, buckets, &ids) {
         Ok(earliest) => {
-            let date = earliest.map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day));
+            let date =
+                earliest.map(|timestamp| logical_date_with_day_offset(timestamp, start_of_day));
             earliest_date_cache()
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
@@ -1716,15 +1727,9 @@ fn effective_period_range_with_data(
     let start_of_day = settings_string(settings, "startOfDay", "04:00");
     let start_of_week = settings_string(settings, "startOfWeek", "Monday");
     let today = crate::model::today_with_offset(start_of_day);
-    let earliest = earliest_date_for_activity(
-        client,
-        server_url,
-        buckets,
-        hosts,
-        start_of_day,
-        force,
-    )
-    .unwrap_or(today);
+    let earliest =
+        earliest_date_for_activity(client, server_url, buckets, hosts, start_of_day, force)
+            .unwrap_or(today);
     let start_date = earliest.min(today);
     let start_text = start_date.to_string();
     let today_text = today.to_string();
@@ -1743,8 +1748,7 @@ fn effective_period_range_with_data(
     (start, end)
 }
 
-fn earliest_bucket_event_cache(
-) -> &'static Mutex<HashMap<String, Option<DateTime<Utc>>>> {
+fn earliest_bucket_event_cache() -> &'static Mutex<HashMap<String, Option<DateTime<Utc>>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<DateTime<Utc>>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -1785,10 +1789,7 @@ fn earliest_bucket_event_cached(
 /// TopBucketData widens only the selected custom bucket's own query with
 /// `rangeCoveringEarliest`; never shorten the shared range here because the
 /// canonical Activity query still uses it.
-fn widened_event_start(
-    day_start: DateTime<Utc>,
-    earliest: Option<DateTime<Utc>>,
-) -> DateTime<Utc> {
+fn widened_event_start(day_start: DateTime<Utc>, earliest: Option<DateTime<Utc>>) -> DateTime<Utc> {
     earliest
         .filter(|start| *start < day_start)
         .unwrap_or(day_start)
@@ -1835,16 +1836,15 @@ pub(crate) fn fetch_core_with_force(
         resolved
     };
 
-    let (day_start, day_end) =
-        effective_period_range_with_data(
-            &client,
-            server_url,
-            &buckets,
-            &query_hosts,
-            request,
-            &settings,
-            force,
-        );
+    let (day_start, day_end) = effective_period_range_with_data(
+        &client,
+        server_url,
+        &buckets,
+        &query_hosts,
+        request,
+        &settings,
+        force,
+    );
     let mut events_by_bucket = HashMap::new();
     let mut event_errors = HashMap::new();
     let all_time = request.period_length.as_deref() == Some("all");
@@ -1860,7 +1860,9 @@ pub(crate) fn fetch_core_with_force(
         // no widening here; the bucket's own event fetch error is still
         // reported through `event_errors` below.
         let earliest = if all_time && !standard_bucket_ids.iter().any(|id| id == &bucket.id) {
-            earliest_bucket_event_cached(&client, server_url, bucket, force).ok().flatten()
+            earliest_bucket_event_cached(&client, server_url, bucket, force)
+                .ok()
+                .flatten()
         } else {
             bucket.metadata.start
         };

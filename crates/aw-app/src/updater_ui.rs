@@ -10,17 +10,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rune::tok::TextStyle;
 use rune::{
-    col, el, row, spacer, text, Cursor, Cx, El, Latest, SharedWindowSpec, Tx, WindowHandle,
+    Cursor, Cx, El, Latest, SharedWindowSpec, Tx, WindowHandle, col, el, row, spacer, text,
 };
 
-use crate::theme::{self, awtype, AwTheme};
+use crate::AppState;
+use crate::theme::{self, AwTheme, awtype};
 use crate::updater::{
-    action_for_offer, check_for_update, download_and_verify_offer, eligibility, Eligibility,
-    UpdateAvailability, UpdateOffer, UpdaterConfig,
+    Eligibility, UpdateAvailability, UpdateOffer, UpdaterConfig, action_for_offer,
+    check_for_update, download_and_verify_offer, eligibility,
 };
 use crate::updater_install::install_verified_download;
 use crate::updater_runtime::{MinisignVerifier, ReqwestUpdateTransport};
-use crate::AppState;
 
 pub const WINDOW_KEY: &str = "update-progress";
 

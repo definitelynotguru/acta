@@ -39,7 +39,9 @@ pub enum Route {
         host: Option<String>,
     },
     Report,
-    Query { query: Option<String> },
+    Query {
+        query: Option<String>,
+    },
     Alerts,
     Timespiral,
     Settings {
@@ -94,8 +96,7 @@ impl Route {
                 |query| {
                     format!(
                         "/query?q={}",
-                        url::form_urlencoded::byte_serialize(query.as_bytes())
-                            .collect::<String>()
+                        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
                     )
                 },
             ),
@@ -272,7 +273,7 @@ pub fn parse_route(path: &str) -> Route {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_route, Route, SettingsGroup};
+    use super::{Route, SettingsGroup, parse_route};
 
     #[test]
     fn parse_upstream_paths() {
@@ -311,12 +312,7 @@ mod tests {
             .path(),
             "/query?q=RETURN+%3D+%5B%5D%3B"
         );
-        assert_eq!(
-            parse_route("/query"),
-            Route::Query {
-                query: None
-            }
-        );
+        assert_eq!(parse_route("/query"), Route::Query { query: None });
     }
 
     #[test]

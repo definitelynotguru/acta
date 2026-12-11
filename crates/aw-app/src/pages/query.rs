@@ -5,21 +5,21 @@ use std::cell::{Cell, RefCell};
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
-use rune::{col, el, row, text, text_input, Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx};
+use rune::{Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, DateValue, Kit, Select, SelectAppearance,
     SelectOption, SelectState,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AppState;
 use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
-use crate::AppState;
 use controls::{
-    alert, button, editor_box, field_box, field_box_fill, form_label, icon_button, icon_chip,
-    localized_summary_chart, localized_timeline_chart, rule, small_button, ButtonKind, AW_CALENDAR,
-    AW_CLOCK, AW_TAGS, AW_TRASH,
+    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, alert, button, editor_box, field_box,
+    field_box_fill, form_label, icon_button, icon_chip, localized_summary_chart,
+    localized_timeline_chart, rule, small_button,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));

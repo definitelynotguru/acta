@@ -315,9 +315,11 @@ fn activity_nav_views(
         .into_iter()
         .filter_map(|(host, (_afk, window))| {
             let android = window
-                && buckets
-                    .values()
-                    .any(|bucket| bucket.hostname == host && bucket._type == "currentwindow" && bucket.id.contains("android"));
+                && buckets.values().any(|bucket| {
+                    bucket.hostname == host
+                        && bucket._type == "currentwindow"
+                        && bucket.id.contains("android")
+                });
             if android {
                 Some(ActivityNavView {
                     name: format!("{host} (Android)"),
@@ -386,7 +388,13 @@ fn brand(t: AwTheme) -> El {
         })
 }
 
-fn nav_menu_trigger(key: &'static str, glyph: &'static Icon, label: &'static str, open: bool, t: AwTheme) -> El {
+fn nav_menu_trigger(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: &'static str,
+    open: bool,
+    t: AwTheme,
+) -> El {
     row()
         .center_y()
         .child(icon(glyph, 16.0).color(t.nav_text).ml(4.0).mr(4.0))
@@ -436,27 +444,65 @@ fn tools_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<E
     let open = s.open_nav_menu.as_deref() == Some(KEY);
     let devmode = crate::pages::settings::categories::effective_bool(s, "devmode", false);
     let mut menu = Menu::new(KEY)
-        .trigger(nav_menu_trigger(KEY, &TOOLS, localized_shell_label(locale, "nav.tools"), open, t))
+        .trigger(nav_menu_trigger(
+            KEY,
+            &TOOLS,
+            localized_shell_label(locale, "nav.tools"),
+            open,
+            t,
+        ))
         .min_width(220.0)
         .placement(Placement::BottomEnd)
-        .item(menu_route(localized_shell_label(locale, "nav.search"), Route::Search))
-        .item(menu_route(localized_shell_label(locale, "nav.categoryBuilder"), Route::CategoryBuilder))
-        .item(menu_route(localized_shell_label(locale, "nav.workReport"), Route::WorkReport))
-        .item(menu_route(localized_shell_label(locale, "ui.header.billableHours"), Route::Billing));
+        .item(menu_route(
+            localized_shell_label(locale, "nav.search"),
+            Route::Search,
+        ))
+        .item(menu_route(
+            localized_shell_label(locale, "nav.categoryBuilder"),
+            Route::CategoryBuilder,
+        ))
+        .item(menu_route(
+            localized_shell_label(locale, "nav.workReport"),
+            Route::WorkReport,
+        ))
+        .item(menu_route(
+            localized_shell_label(locale, "ui.header.billableHours"),
+            Route::Billing,
+        ));
     if !dev_tools_visible(devmode).is_empty() {
         menu = menu
-            .item(menu_route(localized_shell_label(locale, "nav.aiSummary"), Route::AISummary))
-            .item(menu_route(localized_shell_label(locale, "nav.trends"), Route::Trends { host: None }))
-            .item(menu_route(localized_shell_label(locale, "nav.report"), Route::Report))
-            .item(menu_route(localized_shell_label(locale, "nav.alerts"), Route::Alerts))
-            .item(menu_route(localized_shell_label(locale, "nav.timespiral"), Route::Timespiral));
+            .item(menu_route(
+                localized_shell_label(locale, "nav.aiSummary"),
+                Route::AISummary,
+            ))
+            .item(menu_route(
+                localized_shell_label(locale, "nav.trends"),
+                Route::Trends { host: None },
+            ))
+            .item(menu_route(
+                localized_shell_label(locale, "nav.report"),
+                Route::Report,
+            ))
+            .item(menu_route(
+                localized_shell_label(locale, "nav.alerts"),
+                Route::Alerts,
+            ))
+            .item(menu_route(
+                localized_shell_label(locale, "nav.timespiral"),
+                Route::Timespiral,
+            ));
     }
-    menu = menu.item(menu_route(localized_shell_label(locale, "nav.query"), Route::Query { query: None }));
+    menu = menu.item(menu_route(
+        localized_shell_label(locale, "nav.query"),
+        Route::Query { query: None },
+    ));
     if devmode {
-        menu = menu.item(menu_route(localized_shell_label(locale, "nav.graph"), Route::Graph));
+        menu = menu.item(menu_route(
+            localized_shell_label(locale, "nav.graph"),
+            Route::Graph,
+        ));
     }
-    menu
-        .open(open)
+    menu.open(open)
         .on_close(|s: &mut AppState| {
             s.open_nav_menu = None;
         })
@@ -503,14 +549,15 @@ fn activity_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Ve
             menu = menu.item(menu_route(view.name.clone(), activity_route(&view.host)));
         }
         if views.len() > 1 {
-            menu = menu.separator_keyed("nav-activity-all-separator").item(menu_route(
-                localized_shell_label(locale, "activity.allDevices"),
-                activity_route(crate::model::ALL_DEVICES),
-            ));
+            menu = menu
+                .separator_keyed("nav-activity-all-separator")
+                .item(menu_route(
+                    localized_shell_label(locale, "activity.allDevices"),
+                    activity_route(crate::model::ALL_DEVICES),
+                ));
         }
     }
-    menu
-        .open(open)
+    menu.open(open)
         .on_close(|s: &mut AppState| {
             s.open_nav_menu = None;
         })
@@ -635,7 +682,11 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
             row()
                 .w_full()
                 .center_y()
-                .child(text(localized_shell_label(&locale, "footer.madeWith")).font(type_::FOOTER).color(t.footer_text))
+                .child(
+                    text(localized_shell_label(&locale, "footer.madeWith"))
+                        .font(type_::FOOTER)
+                        .color(t.footer_text),
+                )
                 .child(
                     icon(&HEART, 12.0)
                         .color(t.footer_heart)
@@ -693,9 +744,24 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                     row()
                         .gap(16.0)
                         .center_y()
-                        .child(footer_link(localized_shell_label(&locale, "footer.twitter"), footer_links()[0].1, &TWITTER, t))
-                        .child(footer_link(localized_shell_label(&locale, "footer.github"), footer_links()[1].1, &GITHUB, t))
-                        .child(footer_link(localized_shell_label(&locale, "footer.reddit"), footer_links()[2].1, &REDDIT, t))
+                        .child(footer_link(
+                            localized_shell_label(&locale, "footer.twitter"),
+                            footer_links()[0].1,
+                            &TWITTER,
+                            t,
+                        ))
+                        .child(footer_link(
+                            localized_shell_label(&locale, "footer.github"),
+                            footer_links()[1].1,
+                            &GITHUB,
+                            t,
+                        ))
+                        .child(footer_link(
+                            localized_shell_label(&locale, "footer.reddit"),
+                            footer_links()[2].1,
+                            &REDDIT,
+                            t,
+                        ))
                         .child(footer_link(
                             localized_shell_label(&locale, "footer.donate"),
                             footer_links()[3].1,
@@ -707,7 +773,12 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                     row()
                         .gap(16.0)
                         .center_y()
-                        .child(footer_link(localized_shell_label(&locale, "footer.reportBug"), footer_links()[4].1, &BUG, t))
+                        .child(footer_link(
+                            localized_shell_label(&locale, "footer.reportBug"),
+                            footer_links()[4].1,
+                            &BUG,
+                            t,
+                        ))
                         .child(footer_link(
                             localized_shell_label(&locale, "footer.askHelp"),
                             footer_links()[5].1,
@@ -745,30 +816,22 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .items_center()
                 .child({
                     let full_container = crate::route_uses_full_container(&s.route);
-                    let setting = crate::pages::settings::categories::effective_f64(
-                        s,
-                        "contentWidth",
-                        0.0,
-                    );
-                    let max_width = crate::resolved_content_width(
-                        setting,
-                        full_container,
-                        cx.window_size().0,
-                    );
+                    let setting =
+                        crate::pages::settings::categories::effective_f64(s, "contentWidth", 0.0);
+                    let max_width =
+                        crate::resolved_content_width(setting, full_container, cx.window_size().0);
                     let mut container = col().key("main-container").w_full();
                     if let Some(max_width) = max_width {
                         container = container.max_w(max_width);
                     }
-                    container
-                        .pt(16.0)
-                        .child(
-                            col()
-                                .key("content-inset")
-                                .w_full()
-                                .px(8.0)
-                                .child(crate::pages::notifications::view(s, t))
-                                .child(content),
-                        )
+                    container.pt(16.0).child(
+                        col()
+                            .key("content-inset")
+                            .w_full()
+                            .px(8.0)
+                            .child(crate::pages::notifications::view(s, t))
+                            .child(content),
+                    )
                 })
                 .child({
                     // Upstream's footer is a separate Bootstrap `.container`,
@@ -820,23 +883,34 @@ mod tests {
             ("aw-watcher-android_phone", "currentwindow", "phone"),
             ("aw-watcher-window_unknown", "currentwindow", "unknown"),
         ] {
-            buckets.insert(id.to_string(), aw_models::Bucket {
-                bid: None,
-                id: id.into(),
-                created: None,
-                _type: bucket_type.into(),
-                client: "test".into(),
-                hostname: host.into(),
-                data: Default::default(),
-                metadata: Default::default(),
-                events: None,
-                last_updated: None,
-            });
+            buckets.insert(
+                id.to_string(),
+                aw_models::Bucket {
+                    bid: None,
+                    id: id.into(),
+                    created: None,
+                    _type: bucket_type.into(),
+                    client: "test".into(),
+                    hostname: host.into(),
+                    data: Default::default(),
+                    metadata: Default::default(),
+                    events: None,
+                    last_updated: None,
+                },
+            );
         }
         let views = activity_nav_views(&buckets);
         assert_eq!(views.len(), 2);
-        assert!(views.iter().any(|view| view.name == "laptop" && view.host == "laptop" && !view.android));
-        assert!(views.iter().any(|view| view.name == "phone (Android)" && view.host == "phone" && view.android));
+        assert!(
+            views
+                .iter()
+                .any(|view| view.name == "laptop" && view.host == "laptop" && !view.android)
+        );
+        assert!(
+            views
+                .iter()
+                .any(|view| view.name == "phone (Android)" && view.host == "phone" && view.android)
+        );
     }
 
     #[test]
@@ -844,7 +918,14 @@ mod tests {
         assert!(dev_tools_visible(false).is_empty());
         assert_eq!(
             dev_tools_visible(true),
-            ["nav.aiSummary", "nav.trends", "nav.report", "nav.alerts", "nav.timespiral", "nav.graph"]
+            [
+                "nav.aiSummary",
+                "nav.trends",
+                "nav.report",
+                "nav.alerts",
+                "nav.timespiral",
+                "nav.graph"
+            ]
         );
     }
 
@@ -852,7 +933,10 @@ mod tests {
     fn shell_labels_come_from_upstream_locale_catalogs() {
         assert_eq!(localized_shell_label("de", "nav.activity"), "Aktivität");
         assert_eq!(localized_shell_label("fr", "nav.rawData"), "Données brutes");
-        assert_eq!(localized_shell_label("en", "footer.reportBug"), "Report a bug");
+        assert_eq!(
+            localized_shell_label("en", "footer.reportBug"),
+            "Report a bug"
+        );
     }
 
     #[test]

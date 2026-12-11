@@ -1,21 +1,22 @@
 use crate::theme::awtype as type_;
 use chrono::Local;
 use rune::tok::TextStyle;
-use rune::{col, hairline, row, text, text_input, Cx, El, Latest, ScrollSpec, TextEdit, Tx};
+use rune::{Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, hairline, row, text, text_input};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AppState;
 use crate::canonical_queries::{
-    browser_search_query, canonical_events, BaseQueryParams, CanonicalQueryParams,
-    DesktopQueryParams,
+    BaseQueryParams, CanonicalQueryParams, DesktopQueryParams, browser_search_query,
+    canonical_events,
 };
 use crate::pages::query::controls::{
-    alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
-    localized_summary_chart, localized_timeline_chart, small_button, ButtonKind,
     AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP, AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
+    ButtonKind, alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
+    localized_summary_chart, localized_timeline_chart, small_button,
 };
 use crate::pages::query::{
     date_value, event_friendly_duration, friendly_event_time, naive_date, parse_date_field,
@@ -24,7 +25,6 @@ use crate::pages::query::{
 };
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
-use crate::AppState;
 
 pub struct State {
     pub pattern: TextEdit,
@@ -994,9 +994,11 @@ mod tests {
         assert!(joined.contains("split_url_events(events_b0);"));
         assert!(joined.contains("filter_keyvals_regex(events_b0, \"url\", \"(?i)foo\\d\")"));
         assert!(joined.contains("filter_keyvals_regex(events_b0, \"title\", \"(?i)foo\\d\")"));
-        assert!(statements
-            .last()
-            .is_some_and(|last| last == "RETURN = browser_results;"));
+        assert!(
+            statements
+                .last()
+                .is_some_and(|last| last == "RETURN = browser_results;")
+        );
     }
 
     #[test]

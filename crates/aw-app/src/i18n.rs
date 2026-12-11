@@ -83,7 +83,10 @@ pub fn detect_system_locale() -> &'static str {
         .unwrap_or("en")
 }
 
-fn parse_catalog(locale: &'static str, json: &'static str) -> (&'static str, HashMap<String, String>) {
+fn parse_catalog(
+    locale: &'static str,
+    json: &'static str,
+) -> (&'static str, HashMap<String, String>) {
     let catalog = serde_json::from_str(json).unwrap_or_else(|err| {
         panic!("invalid embedded ActivityWatch locale catalog {locale}: {err}")
     });

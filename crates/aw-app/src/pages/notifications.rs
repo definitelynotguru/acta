@@ -175,12 +175,15 @@ pub fn enqueue_startup_write(s: &mut AppState, key: &str, value: Value) {
     if let Load::Ready(core) = &mut s.core {
         upsert_settings_value(&mut core.settings, key, value.clone());
     }
-    s.pages.notifications.startup_write_queue.push(StartupWriteInput {
-        server_url: s.server_url.clone(),
-        key: key.to_string(),
-        value,
-        previous,
-    });
+    s.pages
+        .notifications
+        .startup_write_queue
+        .push(StartupWriteInput {
+            server_url: s.server_url.clone(),
+            key: key.to_string(),
+            value,
+            previous,
+        });
     pump_startup_writes(s);
 }
 
@@ -195,8 +198,11 @@ pub fn pump_startup_writes(s: &mut AppState) {
         .notifications
         .startup_write_loader
         .request(input, |input| {
-            let result = crate::api::client_for(&input.server_url)
-                .and_then(|client| client.set_setting(&input.key, &input.value).map_err(|err| err.to_string()));
+            let result = crate::api::client_for(&input.server_url).and_then(|client| {
+                client
+                    .set_setting(&input.key, &input.value)
+                    .map_err(|err| err.to_string())
+            });
             StartupWriteAnswer { input, result }
         });
 }
@@ -907,7 +913,10 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
                 open_url_action("https://activitywatch.net/downloads/"),
             ))
             .child(body_text(
-                format!(", {} ", notification_label(locale, "ui.release.disablePrefix")),
+                format!(
+                    ", {} ",
+                    notification_label(locale, "ui.release.disablePrefix")
+                ),
                 color,
             ))
             .child(alert_link(
@@ -917,7 +926,10 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
                 |s: &mut AppState, _tx: &mut Tx| disable_release_check(s),
             ))
             .child(body_text(
-                format!(" {}", notification_label(locale, "ui.release.disableSuffix")),
+                format!(
+                    " {}",
+                    notification_label(locale, "ui.release.disableSuffix")
+                ),
                 color,
             ));
         root = root.child(
@@ -1046,14 +1058,19 @@ fn positive_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
                 notification_label(locale, "ui.userPoll.positiveIntro"),
                 notification_label(locale, "ui.userPoll.positiveHelp")
             ))
-                .font(type_::BODY)
-                .color(color)
-                .wrap(),
+            .font(type_::BODY)
+            .color(color)
+            .wrap(),
         )
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.support")), Part::Word(" "),
-                Part::Link("poll-patreon", "Patreon", "https://www.patreon.com/erikbjare"),
+                Part::Word(notification_label(locale, "ui.userPoll.support")),
+                Part::Word(" "),
+                Part::Link(
+                    "poll-patreon",
+                    "Patreon",
+                    "https://www.patreon.com/erikbjare",
+                ),
                 Part::Word(" / "),
                 Part::Link(
                     "poll-open-collective",
@@ -1064,20 +1081,37 @@ fn positive_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
             color,
             link,
         ))
-        .child(bullet(&[Part::Word(notification_label(locale, "ui.userPoll.tellFriends"))], color, link))
+        .child(bullet(
+            &[Part::Word(notification_label(
+                locale,
+                "ui.userPoll.tellFriends",
+            ))],
+            color,
+            link,
+        ))
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.social")), Part::Word(" "),
-                Part::Link("poll-twitter", "Twitter", "https://twitter.com/ActivityWatchIt"),
+                Part::Word(notification_label(locale, "ui.userPoll.social")),
+                Part::Word(" "),
+                Part::Link(
+                    "poll-twitter",
+                    "Twitter",
+                    "https://twitter.com/ActivityWatchIt",
+                ),
                 Part::Word(" / "),
-                Part::Link("poll-facebook", "Facebook", "https://www.facebook.com/ActivityWatch"),
+                Part::Link(
+                    "poll-facebook",
+                    "Facebook",
+                    "https://www.facebook.com/ActivityWatch",
+                ),
             ],
             color,
             link,
         ))
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.rate")), Part::Word(" "),
+                Part::Word(notification_label(locale, "ui.userPoll.rate")),
+                Part::Word(" "),
                 Part::Link(
                     "poll-alternativeto",
                     "AlternativeTo",
@@ -1095,7 +1129,8 @@ fn positive_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
         ))
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.join")), Part::Word(" "),
+                Part::Word(notification_label(locale, "ui.userPoll.join")),
+                Part::Word(" "),
                 Part::Link("poll-discord", "Discord", "https://discord.gg/vDskV9q"),
             ],
             color,
@@ -1103,7 +1138,8 @@ fn positive_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
         ))
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.newsletter")), Part::Word(" "),
+                Part::Word(notification_label(locale, "ui.userPoll.newsletter")),
+                Part::Word(" "),
                 Part::Link("poll-newsletter", "newsletter", "http://eepurl.com/cTU6QX"),
             ],
             color,
@@ -1123,7 +1159,8 @@ fn negative_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
         )
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.feedback")), Part::Word(" "),
+                Part::Word(notification_label(locale, "ui.userPoll.feedback")),
+                Part::Word(" "),
                 Part::Link(
                     "poll-feedback-form",
                     "feedback form",
@@ -1135,8 +1172,13 @@ fn negative_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
         ))
         .child(bullet(
             &[
-                Part::Word(notification_label(locale, "ui.userPoll.vote")), Part::Word(" "),
-                Part::Link("poll-forum", "forum", "https://forum.activitywatch.net/c/features"),
+                Part::Word(notification_label(locale, "ui.userPoll.vote")),
+                Part::Word(" "),
+                Part::Link(
+                    "poll-forum",
+                    "forum",
+                    "https://forum.activitywatch.net/c/features",
+                ),
             ],
             color,
             link,
@@ -1162,20 +1204,23 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
         root = root.child(
             alert_shell("user-satisfaction-poll", AlertVariant::Info)
                 .child(
-                    row().w_full().items_start().child(
-                        text(notification_label(locale, "ui.userPoll.question"))
-                            .font(type_::BODY)
-                            .color(color)
-                            .wrap()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0),
-                    )
-                    .child(close_button(
-                        "user-poll-close",
-                        color,
-                        |s: &mut AppState, _tx: &mut Tx| acknowledge_poll_banner(s),
-                    )),
+                    row()
+                        .w_full()
+                        .items_start()
+                        .child(
+                            text(notification_label(locale, "ui.userPoll.question"))
+                                .font(type_::BODY)
+                                .color(color)
+                                .wrap()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0),
+                        )
+                        .child(close_button(
+                            "user-poll-close",
+                            color,
+                            |s: &mut AppState, _tx: &mut Tx| acknowledge_poll_banner(s),
+                        )),
                 )
                 .child(options)
                 .child(
@@ -1482,7 +1527,10 @@ mod tests {
             "Eine neue Version, v0.9.0, ist verfügbar zum"
         );
         assert_eq!(notification_label("fr", "ui.userPoll.submit"), "Envoyer");
-        assert_eq!(notification_label("en", "ui.userPoll.dontShowAgain"), "Don't show again");
+        assert_eq!(
+            notification_label("en", "ui.userPoll.dontShowAgain"),
+            "Don't show again"
+        );
     }
 
     #[test]
@@ -1510,7 +1558,16 @@ mod tests {
         assert_eq!(waiting.writes.len(), 1);
         assert!(!waiting.release_evaluated);
         assert!(waiting.poll_evaluated);
-        let settled = startup_write_plan(&existing, "v0.8.0", Some("v0.9.0"), Some(now - Duration::days(8)), now, true, false, false);
+        let settled = startup_write_plan(
+            &existing,
+            "v0.8.0",
+            Some("v0.9.0"),
+            Some(now - Duration::days(8)),
+            now,
+            true,
+            false,
+            false,
+        );
         assert_eq!(settled.writes.len(), 2);
         assert!(settled.release_evaluated);
     }
@@ -1518,7 +1575,11 @@ mod tests {
     #[test]
     fn optimistic_settings_write_rolls_back_missing_and_previous_values() {
         let mut settings = serde_json::json!({"existing": 1});
-        upsert_settings_value(&mut settings, "newReleaseCheckData", serde_json::json!({"x": 2}));
+        upsert_settings_value(
+            &mut settings,
+            "newReleaseCheckData",
+            serde_json::json!({"x": 2}),
+        );
         assert_eq!(settings["newReleaseCheckData"], serde_json::json!({"x": 2}));
         rollback_settings_value(&mut settings, "newReleaseCheckData", None);
         assert!(settings.get("newReleaseCheckData").is_none());

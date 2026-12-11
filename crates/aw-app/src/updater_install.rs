@@ -244,13 +244,13 @@ pub fn windows_artifact_bytes(bytes: &[u8]) -> WindowsArtifactBytes {
 
 #[cfg(target_os = "windows")]
 mod windows_install {
-    use super::{windows_artifact_bytes, InstallError, WindowsArtifactBytes};
+    use super::{InstallError, WindowsArtifactBytes, windows_artifact_bytes};
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::{Cursor, Write};
     use std::path::PathBuf;
-    use windows_sys::w;
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOW};
+    use windows_sys::w;
 
     enum WindowsUpdaterType {
         Nsis { path: PathBuf },
