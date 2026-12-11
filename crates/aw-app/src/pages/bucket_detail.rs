@@ -1676,7 +1676,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         page = page.child(editor_modal(&id, draft, t));
     }
 
-    page
+    page.on_mount(|s: &mut AppState, _tx: &mut Tx| {
+        let bucket_id = match &s.route {
+            Route::Bucket { id } => id.clone(),
+            _ => return,
+        };
+        if s.pages.bucket_detail.loaded_for.as_deref() != Some(bucket_id.as_str()) {
+            prefetch(s, &bucket_id);
+        }
+    })
 }
 
 // Keep Load referenced: view uses core_ready but error/loading states share it.
