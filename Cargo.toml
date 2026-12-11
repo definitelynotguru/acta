@@ -20,6 +20,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "76271df103869e47017b6a0a32879c745e18b0ff" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "76271df103869e47017b6a0a32879c745e18b0ff", features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }

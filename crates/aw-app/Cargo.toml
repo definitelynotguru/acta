@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 rune.workspace = true
+rune-kit.workspace = true
 aw-client-rust.workspace = true
 aw-models.workspace = true
 aw-datastore.workspace = true
@@ -17,3 +18,4 @@ log = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+regex.workspace = true
