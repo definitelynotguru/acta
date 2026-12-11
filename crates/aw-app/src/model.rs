@@ -59,6 +59,7 @@ pub struct ActiveHistoryPeriod {
     pub events: Vec<Event>,
 }
 
+#[derive(Clone)]
 pub struct CoreData {
     pub server_version: String,
     pub hostname: String,

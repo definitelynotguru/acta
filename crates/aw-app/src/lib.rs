@@ -259,8 +259,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some((bucket_id, start_ms, end_ms, result)) = s.pages.bucket_detail.range_loader.take()
-    {
+    if let Some((bucket_id, start_ms, end_ms, result)) = s.pages.bucket_detail.range_loader.take() {
         let state = &mut s.pages.bucket_detail;
         match result {
             Ok(events) => {
@@ -375,6 +374,35 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 state.edit = Some(draft);
             }
         }
+        tx.instant();
+        changed = true;
+    }
+    if let Some((version, result)) = s.pages.ai_summary.loader.take() {
+        crate::pages::ai_summary::apply_result(&mut s.pages.ai_summary, version, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(fingerprint) = s
+        .core_ready()
+        .map(|core| crate::pages::ai_summary::invocation_fingerprint(&s.pages.ai_summary, core))
+    {
+        let changed_inputs = crate::pages::ai_summary::observe_invocation_inputs(
+            &mut s.pages.ai_summary,
+            fingerprint,
+        );
+        if changed_inputs {
+            tx.instant();
+            changed = true;
+        }
+    }
+    if s.pages.ai_summary.copied
+        && s.pages
+            .ai_summary
+            .copied_at
+            .is_some_and(|copied_at| copied_at.elapsed() >= std::time::Duration::from_secs(2))
+    {
+        s.pages.ai_summary.copied = false;
+        s.pages.ai_summary.copied_at = None;
         tx.instant();
         changed = true;
     }
@@ -500,9 +528,15 @@ pub fn spec() -> AppSpec<AppState> {
             s.core_loader.set_waker(waker.clone());
             s.pages.timeline.category_loader.set_waker(waker.clone());
             s.pages.timeline.afk_loader.set_waker(waker.clone());
-            s.pages.timeline.range_events_loader.set_waker(waker.clone());
+            s.pages
+                .timeline
+                .range_events_loader
+                .set_waker(waker.clone());
             s.pages.timeline.edit_load_loader.set_waker(waker.clone());
-            s.pages.timeline.edit_mutation_loader.set_waker(waker.clone());
+            s.pages
+                .timeline
+                .edit_mutation_loader
+                .set_waker(waker.clone());
             s.pages.trends.loader.set_waker(waker.clone());
             s.pages.graph.loader.set_waker(waker.clone());
             s.pages.query.query_loader.set_waker(waker.clone());
@@ -510,8 +544,15 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.timespiral.loader.set_waker(waker.clone());
             s.pages.bucket_detail.detail_loader.set_waker(waker.clone());
             s.pages.bucket_detail.range_loader.set_waker(waker.clone());
-            s.pages.bucket_detail.edit_load_loader.set_waker(waker.clone());
-            s.pages.bucket_detail.edit_mutation_loader.set_waker(waker);
+            s.pages
+                .bucket_detail
+                .edit_load_loader
+                .set_waker(waker.clone());
+            s.pages
+                .bucket_detail
+                .edit_mutation_loader
+                .set_waker(waker.clone());
+            s.pages.ai_summary.loader.set_waker(waker);
         }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)

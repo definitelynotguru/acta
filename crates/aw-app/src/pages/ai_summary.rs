@@ -1,11 +1,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::time::Instant;
 
 use crate::theme::awtype as type_;
-use chrono::{Local, Utc};
+use chrono::{Local, TimeZone, Utc};
 use regex::Regex;
 use rune::prefs::Prefs;
-use rune::{Cx, El, TextEdit, col, el, row, spacer, text};
+use rune::{Cx, El, Latest, TextEdit, col, el, row, spacer, text};
 use serde_json::json;
 
 use crate::AppState;
@@ -31,12 +33,16 @@ pub struct State {
     pub prompt: TextEdit,
     pub exclude_uncategorized: bool,
     pub exclude_private: bool,
-    loading: RefCell<bool>,
-    error: RefCell<String>,
-    aggregated: RefCell<String>,
-    response: RefCell<String>,
+    pub(crate) loading: RefCell<bool>,
+    pub(crate) error: RefCell<String>,
+    pub(crate) aggregated: RefCell<String>,
+    pub(crate) response: RefCell<String>,
     pub data_visible: bool,
     pub copied: bool,
+    pub(crate) copied_at: Option<Instant>,
+    pub loader: Latest<(u64, Result<(String, String), String>)>,
+    invocation_version: u64,
+    invocation_fingerprint: Option<u64>,
 }
 
 fn prefs() -> Prefs {
@@ -84,6 +90,10 @@ impl Default for State {
             response: RefCell::new(String::new()),
             data_visible: false,
             copied: false,
+            copied_at: None,
+            loader: Latest::default(),
+            invocation_version: 0,
+            invocation_fingerprint: None,
         }
     }
 }
@@ -118,21 +128,27 @@ fn checkbox_line(
 }
 
 fn window_bucket(core: &crate::model::CoreData, host: &str) -> Option<String> {
-    core.buckets
+    let mut buckets = core
+        .buckets
         .values()
-        .find(|bucket| {
+        .filter(|bucket| {
             bucket.hostname == host
                 && bucket._type == "currentwindow"
                 && !bucket.id.starts_with("aw-watcher-android")
         })
-        .map(|bucket| bucket.id.clone())
+        .collect::<Vec<_>>();
+    buckets.sort_by(|left, right| left.id.cmp(&right.id));
+    buckets.first().map(|bucket| bucket.id.clone())
 }
 
 fn afk_bucket(core: &crate::model::CoreData, host: &str) -> Option<String> {
-    core.buckets
+    let mut buckets = core
+        .buckets
         .values()
-        .find(|bucket| bucket.hostname == host && bucket._type == "afkstatus")
-        .map(|bucket| bucket.id.clone())
+        .filter(|bucket| bucket.hostname == host && bucket._type == "afkstatus")
+        .collect::<Vec<_>>();
+    buckets.sort_by(|left, right| left.id.cmp(&right.id));
+    buckets.first().map(|bucket| bucket.id.clone())
 }
 
 fn browser_buckets(core: &crate::model::CoreData, host: &str) -> (Vec<String>, bool) {
@@ -227,15 +243,46 @@ fn under(category: &[String], parent: &[String]) -> bool {
             .all(|(i, p)| category.get(i) == Some(p))
 }
 
-fn build_context(s: &AppState, host: &str, days: i64) -> Result<String, String> {
-    let core = s
-        .core_ready()
-        .ok_or_else(|| "The request failed.".to_string())?;
+fn add_daily_seconds(
+    daily: &mut BTreeMap<String, f64>,
+    start: chrono::DateTime<Utc>,
+    duration: chrono::Duration,
+) {
+    let mut cursor = start;
+    let mut remaining_ms = duration.num_milliseconds().max(0);
+    while remaining_ms > 0 {
+        let local = cursor.with_timezone(&Local);
+        let next_date = local.date_naive() + chrono::Duration::days(1);
+        let next_midnight = next_date
+            .and_hms_opt(0, 0, 0)
+            .and_then(|naive| Local.from_local_datetime(&naive).single())
+            .map(|midnight| midnight.with_timezone(&Utc));
+        let until_midnight = next_midnight
+            .map(|midnight| (midnight - cursor).num_milliseconds())
+            .filter(|milliseconds| *milliseconds > 0)
+            .unwrap_or(remaining_ms);
+        let segment_ms = remaining_ms.min(until_midnight).max(1);
+        *daily
+            .entry(local.format("%Y-%m-%d").to_string())
+            .or_default() += segment_ms as f64 / 1000.0;
+        cursor += chrono::Duration::milliseconds(segment_ms);
+        remaining_ms -= segment_ms;
+    }
+}
+
+fn build_context(
+    core: &crate::model::CoreData,
+    server_url: &str,
+    host: &str,
+    days: i64,
+    exclude_uncategorized: bool,
+    exclude_private: bool,
+) -> Result<String, String> {
     let bucket = window_bucket(core, host)
         .ok_or_else(|| format!("No window-watcher bucket found for host: {host}"))?;
     let end = Utc::now();
     let start = end - chrono::Duration::days(days);
-    let client = client_for(&s.server_url)?;
+    let client = client_for(server_url)?;
     let mut events = client
         .get_events(&bucket, Some(start), Some(end), Some(50_000))
         .map_err(|err| err.to_string())?;
@@ -275,8 +322,7 @@ fn build_context(s: &AppState, host: &str, days: i64) -> Result<String, String> 
                 .collect();
         }
     }
-    let state = &s.pages.ai_summary;
-    let privacy_filter_active = state.exclude_uncategorized || state.exclude_private;
+    let privacy_filter_active = exclude_uncategorized || exclude_private;
     let (browser_bucket_ids, browser_fallback_used) = browser_buckets(core, host);
     let mut domain_totals: BTreeMap<String, f64> = BTreeMap::new();
     if !privacy_filter_active {
@@ -291,7 +337,7 @@ fn build_context(s: &AppState, host: &str, days: i64) -> Result<String, String> 
             }
         }
     }
-    let private = if state.exclude_private {
+    let private = if exclude_private {
         private_categories(&core.settings)
     } else {
         Vec::new()
@@ -320,22 +366,14 @@ fn build_context(s: &AppState, host: &str, days: i64) -> Result<String, String> 
         let category = category_for(&core.settings, &app, &title);
         let uncategorized = category == ["Uncategorized"];
         let private_hit = private.iter().any(|p| under(&category, p));
-        if (state.exclude_uncategorized && uncategorized) || private_hit {
+        if (exclude_uncategorized && uncategorized) || private_hit {
             excluded += seconds;
         } else {
             exported += seconds;
             app_totals.entry(app.clone()).or_default().0 += seconds;
             app_totals.entry(app.clone()).or_default().1.insert(title);
             *cat_totals.entry(category.join(" > ")).or_default() += seconds;
-            *daily
-                .entry(
-                    event
-                        .timestamp
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d")
-                        .to_string(),
-                )
-                .or_default() += seconds;
+            add_daily_seconds(&mut daily, event.timestamp, event.duration);
         }
         let event_start = event.timestamp.timestamp_millis() as f64 / 1000.0;
         let contiguous =
@@ -523,54 +561,157 @@ fn call_llm(provider: usize, api_key: &str, model: &str, prompt: &str) -> Result
     }
 }
 
-fn invalidate(state: &State) {
-    state.error.borrow_mut().clear();
-    state.response.borrow_mut().clear();
-    state.aggregated.borrow_mut().clear();
-}
-
-fn generate(s: &mut AppState) {
-    let state = &s.pages.ai_summary;
-    state.loading.replace(true);
-    invalidate(state);
-    let hosts = s
-        .core_ready()
-        .map(|core| core.hostnames())
-        .unwrap_or_default();
+pub(crate) fn invocation_fingerprint(state: &State, core: &crate::model::CoreData) -> u64 {
+    let hosts = core.hostnames();
     let host = hosts
         .get(state.host_index)
         .or_else(|| hosts.first())
         .cloned()
         .unwrap_or_default();
-    if host.is_empty() {
-        *state.error.borrow_mut() = "No host with a window-watcher bucket found.".into();
-        state.loading.replace(false);
-        return;
-    }
-    if state.api_key.text.trim().is_empty() {
-        *state.error.borrow_mut() = "Please enter your LLM API key.".into();
-        state.loading.replace(false);
-        return;
-    }
+    let (browser_bucket_ids, browser_fallback_used) = browser_buckets(core, &host);
     let days = [7, 30, 90][state.date_range.min(2)];
-    let result = build_context(s, &host, days).and_then(|context| {
-        let prompt = format!("{}\n\n{}", state.prompt.text, context);
-        let response = call_llm(
-            state.provider,
-            state.api_key.text.trim(),
-            &state.model.text,
-            &prompt,
-        )?;
-        Ok((context, response))
+    let invocation = json!({
+        "host": host,
+        "days": days,
+        "provider": state.provider,
+        "apiKey": state.api_key.text,
+        "model": state.model.text,
+        "prompt": state.prompt.text,
+        "excludeUncategorized": state.exclude_uncategorized,
+        "privateCategories": private_categories(&core.settings),
+        "excludePrivateCategories": state.exclude_private,
+        "categories": core.settings.get("classes").cloned().unwrap_or_else(|| json!([])),
+        "windowBucketId": window_bucket(core, &host).unwrap_or_default(),
+        "afkBucketId": afk_bucket(core, &host).unwrap_or_default(),
+        "browserBuckets": browser_bucket_ids,
+        "browserFallbackUsed": browser_fallback_used,
     });
-    match result {
-        Ok((context, response)) => {
-            *state.aggregated.borrow_mut() = context;
-            *state.response.borrow_mut() = response;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    invocation.to_string().hash(&mut hasher);
+    let fingerprint = hasher.finish();
+    fingerprint
+}
+
+pub(crate) fn observe_invocation_inputs(state: &mut State, fingerprint: u64) -> bool {
+    let changed = state
+        .invocation_fingerprint
+        .is_some_and(|previous| previous != fingerprint);
+    if changed {
+        invalidate(state);
+    }
+    state.invocation_fingerprint = Some(fingerprint);
+    changed
+}
+
+pub(crate) fn apply_result(
+    state: &mut State,
+    version: u64,
+    result: Result<(String, String), String>,
+) {
+    if version == state.invocation_version {
+        match result {
+            Ok((context, response)) => {
+                *state.aggregated.borrow_mut() = context;
+                *state.response.borrow_mut() = response;
+            }
+            Err(error) => *state.error.borrow_mut() = error,
         }
-        Err(err) => *state.error.borrow_mut() = err,
     }
     state.loading.replace(false);
+}
+
+fn invalidate(state: &mut State) {
+    state.invocation_version = state.invocation_version.wrapping_add(1);
+    state.error.borrow_mut().clear();
+    state.response.borrow_mut().clear();
+    state.aggregated.borrow_mut().clear();
+    state.data_visible = false;
+    state.copied = false;
+    state.copied_at = None;
+}
+
+fn generate(s: &mut AppState) {
+    if *s.pages.ai_summary.loading.borrow() {
+        return;
+    }
+    invalidate(&mut s.pages.ai_summary);
+    let hosts = s
+        .core_ready()
+        .map(|core| core.hostnames())
+        .unwrap_or_default();
+    let host = hosts
+        .get(s.pages.ai_summary.host_index)
+        .or_else(|| hosts.first())
+        .cloned()
+        .unwrap_or_default();
+    if host.is_empty() {
+        s.pages.ai_summary.loader.cancel();
+        s.pages.ai_summary.loading.replace(false);
+        *s.pages.ai_summary.error.borrow_mut() =
+            "No host with a window-watcher bucket found.".into();
+        return;
+    }
+    if s.pages.ai_summary.api_key.text.trim().is_empty() {
+        s.pages.ai_summary.loader.cancel();
+        s.pages.ai_summary.loading.replace(false);
+        *s.pages.ai_summary.error.borrow_mut() = "Please enter your LLM API key.".into();
+        return;
+    }
+    let Some(core) = s.core_ready().cloned() else {
+        s.pages.ai_summary.loader.cancel();
+        s.pages.ai_summary.loading.replace(false);
+        *s.pages.ai_summary.error.borrow_mut() = "The request failed.".into();
+        return;
+    };
+    let days = [7, 30, 90][s.pages.ai_summary.date_range.min(2)];
+    let input = {
+        let state = &s.pages.ai_summary;
+        (
+            state.invocation_version,
+            s.server_url.clone(),
+            core,
+            host,
+            days,
+            state.exclude_uncategorized,
+            state.exclude_private,
+            state.provider,
+            state.api_key.text.trim().to_string(),
+            state.model.text.clone(),
+            state.prompt.text.clone(),
+        )
+    };
+    s.pages.ai_summary.loading.replace(true);
+    s.pages.ai_summary.loader.request(
+        input,
+        |(
+            version,
+            server_url,
+            core,
+            host,
+            days,
+            exclude_uncategorized,
+            exclude_private,
+            provider,
+            api_key,
+            model,
+            prompt_text,
+        )| {
+            let result = build_context(
+                &core,
+                &server_url,
+                &host,
+                days,
+                exclude_uncategorized,
+                exclude_private,
+            )
+            .and_then(|context| {
+                let prompt = format!("{}\n\n{}", prompt_text, context);
+                let response = call_llm(provider, &api_key, &model, &prompt)?;
+                Ok((context, response))
+            });
+            (version, result)
+        },
+    );
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -671,13 +812,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 ))))
         .child(row().w_full().items_start().gap(24.0).mt(10.0)
             .child(col().w(424.0).gap(7.0).child(field_label("API Key", None, t)).child(input("ai-api-key", &state.api_key, "sk-...", 424.0, t, |s: &mut AppState| {
-                invalidate(&s.pages.ai_summary);
+                invalidate(&mut s.pages.ai_summary);
                 s.pages.ai_summary.data_visible = false;
                 s.pages.ai_summary.copied = false;
                 &mut s.pages.ai_summary.api_key
             }).secure()))
             .child(col().w(424.0).gap(7.0).child(field_label("Model", None, t)).child(input("ai-model", &state.model, "e.g. gpt-4o-mini", 424.0, t, |s: &mut AppState| {
-                invalidate(&s.pages.ai_summary);
+                invalidate(&mut s.pages.ai_summary);
                 s.pages.ai_summary.data_visible = false;
                 s.pages.ai_summary.copied = false;
                 persist_ai_config(s.pages.ai_summary.provider, &s.pages.ai_summary.model.text);
@@ -728,7 +869,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .border(1.0, t.border)
                         .radius(4.0)
                         .on_edit(rune::edit_access(|s: &mut AppState| {
-                            invalidate(&s.pages.ai_summary);
+                            invalidate(&mut s.pages.ai_summary);
                             s.pages.ai_summary.data_visible = false;
                             s.pages.ai_summary.copied = false;
                             &mut s.pages.ai_summary.prompt
@@ -786,6 +927,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             |s: &mut AppState, tx| {
                                 tx.copy(s.pages.ai_summary.response.borrow().clone());
                                 s.pages.ai_summary.copied = true;
+                                s.pages.ai_summary.copied_at = Some(Instant::now());
                             },
                         )),
                 )
@@ -797,7 +939,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::url_domain;
+    use super::{State, add_daily_seconds, apply_result, url_domain};
+    use chrono::{Local, TimeZone, Utc};
+    use std::collections::BTreeMap;
 
     #[test]
     fn browser_domains_strip_scheme_path_port_and_credentials() {
@@ -806,5 +950,36 @@ mod tests {
             Some("example.com".into())
         );
         assert_eq!(url_domain("notaurl"), Some("notaurl".into()));
+    }
+
+    #[test]
+    fn stale_invocation_result_is_discarded() {
+        let mut state = State::default();
+        state.invocation_version = 2;
+        apply_result(
+            &mut state,
+            1,
+            Ok(("old context".into(), "old response".into())),
+        );
+        assert!(state.aggregated.borrow().is_empty());
+        assert!(state.response.borrow().is_empty());
+
+        apply_result(&mut state, 2, Ok(("context".into(), "response".into())));
+        assert_eq!(*state.aggregated.borrow(), "context");
+        assert_eq!(*state.response.borrow(), "response");
+    }
+
+    #[test]
+    fn daily_time_splits_events_at_local_midnight() {
+        let mut daily = BTreeMap::new();
+        let start = Local
+            .with_ymd_and_hms(2026, 12, 10, 23, 59, 30)
+            .single()
+            .unwrap()
+            .with_timezone(&Utc);
+        add_daily_seconds(&mut daily, start, chrono::Duration::seconds(120));
+        let total: f64 = daily.values().sum();
+        assert!((total - 120.0).abs() < 0.001);
+        assert_eq!(daily.len(), 2);
     }
 }
