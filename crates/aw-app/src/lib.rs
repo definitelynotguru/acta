@@ -277,6 +277,51 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((event_id, result)) = s.pages.bucket_detail.edit_load_loader.take() {
+        let state = &mut s.pages.bucket_detail;
+        state.edit_loading = false;
+        state.edit = Some(match result {
+            Ok(Some(event)) => crate::pages::bucket_detail::draft_from_event(&event),
+            Ok(None) => crate::pages::bucket_detail::EditDraft {
+                event_id,
+                error: Some("Failed to load event: event no longer exists".into()),
+                ..crate::pages::bucket_detail::EditDraft::default()
+            },
+            Err(error) => crate::pages::bucket_detail::EditDraft {
+                event_id,
+                error: Some(error),
+                ..crate::pages::bucket_detail::EditDraft::default()
+            },
+        });
+        tx.instant();
+        changed = true;
+    }
+    if let Some((bucket_id, is_save, result)) = s.pages.bucket_detail.edit_mutation_loader.take() {
+        let mut refresh = false;
+        {
+            let state = &mut s.pages.bucket_detail;
+            state.edit_busy = false;
+            match result {
+                Ok(()) => {
+                    state.edit = None;
+                    state.edit_busy_backup = None;
+                    refresh = true;
+                }
+                Err(error) => {
+                    let mut draft = state.edit_busy_backup.take().unwrap_or_default();
+                    let _ = is_save;
+                    draft.error = Some(error);
+                    state.edit = Some(draft);
+                }
+            }
+        }
+        if refresh {
+            s.force_refresh = true;
+            crate::pages::bucket_detail::prefetch(s, &bucket_id);
+        }
+        tx.instant();
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -406,7 +451,9 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.search.search_loader.set_waker(waker.clone());
             s.pages.timespiral.loader.set_waker(waker.clone());
             s.pages.bucket_detail.detail_loader.set_waker(waker.clone());
-            s.pages.bucket_detail.range_loader.set_waker(waker);
+            s.pages.bucket_detail.range_loader.set_waker(waker.clone());
+            s.pages.bucket_detail.edit_load_loader.set_waker(waker.clone());
+            s.pages.bucket_detail.edit_mutation_loader.set_waker(waker);
         }),
         poll: Some(poll),
         ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)

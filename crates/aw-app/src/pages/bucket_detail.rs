@@ -55,6 +55,7 @@ fn duration_label(hours: f64) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct EditDraft {
     pub event_id: i64,
     pub start: TextEdit,
@@ -80,6 +81,11 @@ pub struct State {
     pub range_events_failed: bool,
     pub detail_loader: Latest<(String, Option<i64>, Vec<Event>)>,
     pub range_loader: Latest<(String, i64, i64, Result<Vec<Event>, String>)>,
+    pub edit_load_loader: Latest<(i64, Result<Option<Event>, String>)>,
+    pub edit_mutation_loader: Latest<(String, bool, Result<(), String>)>,
+    pub edit_loading: bool,
+    pub edit_busy: bool,
+    pub edit_busy_backup: Option<EditDraft>,
     pub edit: Option<EditDraft>,
     // input-timeinterval state: `last_duration` mode with quick durations is
     // the upstream default; `range` mode edits explicit start/end dates.
@@ -112,6 +118,11 @@ impl Default for State {
             range_events_failed: false,
             detail_loader: Latest::default(),
             range_loader: Latest::default(),
+            edit_load_loader: Latest::default(),
+            edit_mutation_loader: Latest::default(),
+            edit_loading: false,
+            edit_busy: false,
+            edit_busy_backup: None,
             edit: None,
             duration_hours: 1.0,
             last_duration_mode: true,
@@ -145,6 +156,11 @@ impl State {
         self.loaded_for = Some(bucket_id.to_string());
         self.limit = PAGE_SIZE;
         self.edit = None;
+        self.edit_loading = false;
+        self.edit_busy = false;
+        self.edit_busy_backup = None;
+        self.edit_load_loader.cancel();
+        self.edit_mutation_loader.cancel();
         self.range_events.clear();
         self.range_events_key = None;
         self.range_events_failed = false;
@@ -625,29 +641,13 @@ fn event_row(event: &Event, index: usize, editable: bool, t: AwTheme) -> El {
                         return;
                     };
                     // EventEditor.vue reads the authoritative event before editing; the row can be
-                    // a stale or range-clipped snapshot. The port's API seam is blocking, so the
-                    // read happens here rather than after opening a loading modal.
-                    let draft = match &s.route {
-                        crate::routes::Route::Bucket { id } => {
-                            match util::get_event(&s.server_url, id, event_id) {
-                                Ok(Some(fresh)) => draft_from_event(&fresh),
-                                Ok(None) => EditDraft {
-                                    event_id,
-                                    error: Some(
-                                        "Failed to load event: event no longer exists".into(),
-                                    ),
-                                    ..EditDraft::default()
-                                },
-                                Err(err) => EditDraft {
-                                    event_id,
-                                    error: Some(err),
-                                    ..EditDraft::default()
-                                },
-                            }
-                        }
-                        _ => draft_from_event(&event),
-                    };
-                    s.pages.bucket_detail.edit = Some(draft);
+                    // a stale or range-clipped snapshot. Load it in the background and keep the
+                    // modal in its upstream loading state until the answer arrives.
+                    if let crate::routes::Route::Bucket { id } = s.route.clone() {
+                        load_event_draft(s, &id, event_id);
+                    } else {
+                        s.pages.bucket_detail.edit = Some(draft_from_event(&event));
+                    }
                 }),
         );
     }
@@ -657,7 +657,52 @@ fn event_row(event: &Event, index: usize, editable: bool, t: AwTheme) -> El {
         .child(chips)
 }
 
-fn draft_from_event(event: &Event) -> EditDraft {
+fn load_event_draft(s: &mut AppState, bucket_id: &str, event_id: i64) {
+    s.pages.bucket_detail.edit = None;
+    s.pages.bucket_detail.edit_loading = true;
+    s.pages.bucket_detail.edit_load_loader.request(
+        (s.server_url.clone(), bucket_id.to_string(), event_id),
+        |(server_url, bucket_id, event_id)| {
+            (event_id, util::get_event(&server_url, &bucket_id, event_id))
+        },
+    );
+}
+
+#[derive(Clone)]
+enum EditMutation {
+    Save(Event),
+    Delete(i64),
+}
+
+fn start_edit_mutation(
+    s: &mut AppState,
+    bucket_id: &str,
+    draft: EditDraft,
+    mutation: EditMutation,
+    is_save: bool,
+) {
+    s.pages.bucket_detail.edit_busy = true;
+    s.pages.bucket_detail.edit_busy_backup = Some(draft);
+    s.pages.bucket_detail.edit_mutation_loader.request(
+        (
+            s.server_url.clone(),
+            bucket_id.to_string(),
+            mutation,
+            is_save,
+        ),
+        |(server_url, bucket_id, mutation, is_save)| {
+            let result = match mutation {
+                EditMutation::Save(event) => util::save_event(&server_url, &bucket_id, &event),
+                EditMutation::Delete(event_id) => {
+                    util::delete_event(&server_url, &bucket_id, event_id)
+                }
+            };
+            (bucket_id, is_save, result)
+        },
+    );
+}
+
+pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
     let start = event.timestamp.to_rfc3339();
     let end = (event.timestamp + event.duration).to_rfc3339();
     let data_fields = event
@@ -750,10 +795,19 @@ fn data_value_editor(
         )
 }
 
-fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
+fn editor_modal(bucket_id: &str, draft: &EditDraft, busy: bool, t: AwTheme) -> El {
     let mut rows = col().px(16.0).py(12.0).gap(6.0);
     rows = rows.child(meta_row("Bucket", bucket_id.to_string(), true, t));
     rows = rows.child(meta_row("ID", draft.event_id.to_string(), false, t));
+    if busy {
+        rows = rows.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                .child(text("Saving event…").font(type_::LABEL).color(t.text_muted)),
+        );
+    }
     if let Some(err) = &draft.error {
         rows = rows.child(
             row()
@@ -784,22 +838,7 @@ fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
                             return;
                         };
                         if let Route::Bucket { id } = s.route.clone() {
-                            let retry = match util::get_event(&s.server_url, &id, event_id) {
-                                Ok(Some(fresh)) => draft_from_event(&fresh),
-                                Ok(None) => EditDraft {
-                                    event_id,
-                                    error: Some(
-                                        "Failed to load event: event no longer exists".into(),
-                                    ),
-                                    ..EditDraft::default()
-                                },
-                                Err(err) => EditDraft {
-                                    event_id,
-                                    error: Some(err),
-                                    ..EditDraft::default()
-                                },
-                            };
-                            s.pages.bucket_detail.edit = Some(retry);
+                            load_event_draft(s, &id, event_id);
                         }
                     },
                 )),
@@ -915,20 +954,20 @@ fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
             Some(t.danger),
             t,
             |s, _tx| {
-                let Some(draft) = s.pages.bucket_detail.edit.take() else {
+                if s.pages.bucket_detail.edit_busy {
+                    return;
+                }
+                let Some(draft) = s.pages.bucket_detail.edit.clone() else {
                     return;
                 };
                 if let Route::Bucket { id } = s.route.clone() {
-                    let server = s.server_url.clone();
-                    if let Err(err) = util::delete_event(&server, &id, draft.event_id) {
-                        // Upstream keeps the confirmed-failure draft open and retryable.
-                        let mut failed = draft;
-                        failed.error = Some(err);
-                        s.pages.bucket_detail.edit = Some(failed);
-                        return;
-                    }
-                    prefetch(s, &id);
-                    s.force_refresh = true;
+                    start_edit_mutation(
+                        s,
+                        &id,
+                        draft.clone(),
+                        EditMutation::Delete(draft.event_id),
+                        false,
+                    );
                 }
             },
         ))
@@ -941,7 +980,9 @@ fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
                     None,
                     t,
                     |s, _tx| {
-                        s.pages.bucket_detail.edit = None;
+                        if !s.pages.bucket_detail.edit_busy {
+                            s.pages.bucket_detail.edit = None;
+                        }
                     },
                 ))
                 .child(editor_button(
@@ -950,28 +991,28 @@ fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
                     Some(t.primary),
                     t,
                     |s, _tx| {
-                        let state = &mut s.pages.bucket_detail;
-                        let Some(draft) = state.edit.take() else {
+                        if s.pages.bucket_detail.edit_busy {
+                            return;
+                        }
+                        let Some(draft) = s.pages.bucket_detail.edit.clone() else {
                             return;
                         };
                         match build_event(&draft) {
                             Ok(event) => {
                                 if let Route::Bucket { id } = s.route.clone() {
-                                    let server = s.server_url.clone();
-                                    if let Err(err) = util::save_event(&server, &id, &event) {
-                                        let mut failed = draft;
-                                        failed.error = Some(err);
-                                        s.pages.bucket_detail.edit = Some(failed);
-                                        return;
-                                    }
-                                    prefetch(s, &id);
-                                    s.force_refresh = true;
+                                    start_edit_mutation(
+                                        s,
+                                        &id,
+                                        draft,
+                                        EditMutation::Save(event),
+                                        true,
+                                    );
                                 }
                             }
                             Err(message) => {
-                                let mut failed = draft;
-                                failed.error = Some(message);
-                                s.pages.bucket_detail.edit = Some(failed);
+                                if let Some(failed) = s.pages.bucket_detail.edit.as_mut() {
+                                    failed.error = Some(message);
+                                }
                             }
                         }
                     },
@@ -981,7 +1022,9 @@ fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
     el().key("editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .modal(true, |s: &mut AppState| {
-            s.pages.bucket_detail.edit = None;
+            if !s.pages.bucket_detail.edit_busy {
+                s.pages.bucket_detail.edit = None;
+            }
         })
         .fill(Color {
             r: 0.0,
@@ -1705,7 +1748,48 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page = page.child(card);
 
     if let Some(draft) = &state.edit {
-        page = page.child(editor_modal(&id, draft, t));
+        page = page.child(editor_modal(&id, draft, state.edit_busy, t));
+    } else if state.edit_loading {
+        page = page.child(
+            el().key("editor-loading-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.45,
+                })
+                .center()
+                .child(
+                    col()
+                        .key("editor-loading-dialog")
+                        .role("dialog")
+                        .label("Loading event")
+                        .w(320.0)
+                        .padding(16.0)
+                        .radius(6.0)
+                        .fill(t.surface)
+                        .border(1.0, t.border_light)
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(8.0)
+                                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                                .child(text("Loading event…").font(type_::BODY).color(t.text)),
+                        )
+                        .child(row().w_full().justify_end().child(small_button(
+                            "editor-loading-cancel".into(),
+                            "Cancel".into(),
+                            true,
+                            t,
+                            |s, _tx| {
+                                s.pages.bucket_detail.edit_load_loader.cancel();
+                                s.pages.bucket_detail.edit_loading = false;
+                            },
+                        ))),
+                ),
+        );
     }
 
     page.on_mount(|s: &mut AppState, _tx: &mut Tx| {
