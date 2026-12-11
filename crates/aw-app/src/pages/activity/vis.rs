@@ -1673,7 +1673,7 @@ pub fn render_activity_view(
         .get("hideUnsupportedVisualizations")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut current_row = row().w_full().items_start().gap(32.0);
+    let mut current_row = row().w_full().items_start().gap(32.0).wrap();
     let mut columns = 0usize;
     let mut row_count = 0usize;
     for (index, element) in view.elements.iter().enumerate() {
@@ -1684,7 +1684,7 @@ pub fn render_activity_view(
         if columns == 3 || (large && columns > 0) {
             out = out.child(current_row);
             out = out.child(el().h(45.0));
-            current_row = row().w_full().items_start().gap(32.0);
+            current_row = row().w_full().items_start().gap(32.0).wrap();
             columns = 0;
             row_count += 1;
         }
@@ -1709,7 +1709,7 @@ pub fn render_activity_view(
             }));
             out = out.child(card);
             out = out.child(el().h(25.0));
-            current_row = row().w_full().items_start().gap(32.0);
+            current_row = row().w_full().items_start().gap(32.0).wrap();
             columns = 0;
         } else {
             current_row = current_row.child(card);
