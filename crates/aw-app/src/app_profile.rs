@@ -74,7 +74,13 @@ fn resolve_profile_from(
 #[allow(unsafe_code)]
 pub fn export_profile(profile: &str) {
     unsafe {
-        std::env::set_var(ENV_VAR, profile);
+        if is_default(profile) {
+            // Upstream deliberately leaves the default profile unset: aw-core treats
+            // any non-empty value, including "default", as a directory suffix.
+            std::env::remove_var(ENV_VAR);
+        } else {
+            std::env::set_var(ENV_VAR, profile);
+        }
     }
 }
 
@@ -146,5 +152,15 @@ mod tests {
             single_instance_id("testing"),
             "net.activitywatch.app.testing"
         );
+    }
+
+    #[test]
+    fn default_profile_unsets_env_while_named_profile_sets_it() {
+        // This test mutates process-wide state, but tests in this binary run in one
+        // process only for pure profile logic and do not depend on AW_PROFILE.
+        export_profile("research");
+        assert_eq!(std::env::var(ENV_VAR).as_deref(), Ok("research"));
+        export_profile("default");
+        assert!(std::env::var(ENV_VAR).is_err());
     }
 }
