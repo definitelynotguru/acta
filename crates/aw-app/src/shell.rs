@@ -278,6 +278,15 @@ fn logo_pixels() -> &'static Pixels {
     })
 }
 
+fn shell_locale(s: &AppState) -> String {
+    let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
+    crate::resolve_locale(&configured, crate::i18n::detect_system_locale())
+}
+
+fn localized_shell_label(locale: &str, key: &'static str) -> &'static str {
+    crate::i18n::tr(locale, key)
+}
+
 fn nav_item(
     key: &'static str,
     glyph: &'static Icon,
@@ -357,24 +366,24 @@ fn menu_route(label: &'static str, route: Route) -> MenuItem {
     })
 }
 
-fn tools_menu(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
+fn tools_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
     const KEY: &str = "nav-tools-menu";
     let open = s.open_nav_menu.as_deref() == Some(KEY);
     Menu::new(KEY)
-        .trigger(nav_menu_trigger(KEY, "Tools", open, t))
+        .trigger(nav_menu_trigger(KEY, localized_shell_label(locale, "nav.tools"), open, t))
         .min_width(220.0)
         .placement(Placement::BottomEnd)
-        .item(menu_route("Search", Route::Search))
-        .item(menu_route("Category Builder", Route::CategoryBuilder))
-        .item(menu_route("Work Report", Route::WorkReport))
-        .item(menu_route("Billing", Route::Billing))
-        .item(menu_route("AI Summary", Route::AISummary))
-        .item(menu_route("Trends", Route::Trends { host: None }))
-        .item(menu_route("Report", Route::Report))
-        .item(menu_route("Alerts", Route::Alerts))
-        .item(menu_route("Timespiral", Route::Timespiral))
-        .item(menu_route("Query", Route::Query { query: None }))
-        .item(menu_route("Graph", Route::Graph))
+        .item(menu_route(localized_shell_label(locale, "nav.search"), Route::Search))
+        .item(menu_route(localized_shell_label(locale, "nav.categoryBuilder"), Route::CategoryBuilder))
+        .item(menu_route(localized_shell_label(locale, "nav.workReport"), Route::WorkReport))
+        .item(menu_route(localized_shell_label(locale, "ui.header.billableHours"), Route::Billing))
+        .item(menu_route(localized_shell_label(locale, "nav.aiSummary"), Route::AISummary))
+        .item(menu_route(localized_shell_label(locale, "nav.trends"), Route::Trends { host: None }))
+        .item(menu_route(localized_shell_label(locale, "nav.report"), Route::Report))
+        .item(menu_route(localized_shell_label(locale, "nav.alerts"), Route::Alerts))
+        .item(menu_route(localized_shell_label(locale, "nav.timespiral"), Route::Timespiral))
+        .item(menu_route(localized_shell_label(locale, "nav.query"), Route::Query { query: None }))
+        .item(menu_route(localized_shell_label(locale, "nav.graph"), Route::Graph))
         .open(open)
         .on_close(|s: &mut AppState| {
             s.open_nav_menu = None;
@@ -388,6 +397,7 @@ fn nav_kit() -> &'static Kit {
 }
 
 pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
+    let locale = shell_locale(s);
     let host = s
         .core_ready()
         .map(|core| core.hostname.clone())
@@ -407,7 +417,7 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                 .child(nav_item(
                     "nav-activity",
                     &CALENDAR_DAY,
-                    "Activity",
+                    localized_shell_label(&locale, "nav.activity"),
                     activity_route(&host),
                     &s.route,
                     t,
@@ -415,7 +425,7 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                 .child(nav_item(
                     "nav-timeline",
                     &STREAM,
-                    "Timeline",
+                    localized_shell_label(&locale, "nav.timeline"),
                     Route::Timeline,
                     &s.route,
                     t,
@@ -423,7 +433,7 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                 .child(nav_item(
                     "nav-stopwatch",
                     &STOPWATCH,
-                    "Stopwatch",
+                    localized_shell_label(&locale, "nav.stopwatch"),
                     Route::Stopwatch,
                     &s.route,
                     t,
@@ -437,11 +447,11 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                 .w(330.0)
                 .center_y()
                 .justify_end()
-                .child(tools_menu(s, t, k, layer))
+                .child(tools_menu(s, &locale, t, k, layer))
                 .child(nav_item(
                     "nav-raw-data",
                     &DATABASE,
-                    "Raw Data",
+                    localized_shell_label(&locale, "nav.rawData"),
                     Route::Buckets,
                     &s.route,
                     t,
@@ -449,7 +459,7 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                 .child(nav_item(
                     "nav-settings",
                     &COG,
-                    "Settings",
+                    localized_shell_label(&locale, "nav.settings"),
                     Route::Settings {
                         group: SettingsGroup::General,
                     },
@@ -495,6 +505,7 @@ fn footer_link(label: &'static str, url: &'static str, glyph: &'static Icon, t: 
 }
 
 pub fn footer(s: &AppState, t: AwTheme) -> El {
+    let locale = shell_locale(s);
     let (host, version) = s
         .core_ready()
         .map(|core| (core.hostname.clone(), core.server_version.clone()))
@@ -510,7 +521,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
             row()
                 .w_full()
                 .center_y()
-                .child(text("Made with").font(type_::FOOTER).color(t.footer_text))
+                .child(text(localized_shell_label(&locale, "footer.madeWith")).font(type_::FOOTER).color(t.footer_text))
                 .child(
                     icon(&HEART, 12.0)
                         .color(t.footer_heart)
@@ -518,7 +529,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                         .mr(5.0)
                         .cursor(Cursor::Pointer)
                         .role("link")
-                        .label("Donate")
+                        .label(localized_shell_label(&locale, "footer.donate"))
                         .focusable(true)
                         .focus_on_press()
                         .press_on_return()
@@ -527,7 +538,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                         }),
                 )
                 .child(
-                    text("by the ActivityWatch developers")
+                    text(localized_shell_label(&locale, "footer.byDevs"))
                         .font(type_::FOOTER)
                         .color(t.footer_text),
                 ),
@@ -538,7 +549,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                 .center_y()
                 .pt(9.0)
                 .child(
-                    text("Host:")
+                    text(localized_shell_label(&locale, "footer.host"))
                         .font(type_::FOOTER_META_BOLD)
                         .color(t.footer_muted),
                 )
@@ -549,7 +560,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                 )
                 .child(el().w(8.0).h(1.0))
                 .child(
-                    text("Version:")
+                    text(localized_shell_label(&locale, "footer.version"))
                         .font(type_::FOOTER_META_BOLD)
                         .color(t.footer_muted),
                 )
@@ -568,11 +579,11 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                     row()
                         .gap(16.0)
                         .center_y()
-                        .child(footer_link("Twitter", footer_links()[0].1, &TWITTER, t))
-                        .child(footer_link("GitHub", footer_links()[1].1, &GITHUB, t))
-                        .child(footer_link("Reddit", footer_links()[2].1, &REDDIT, t))
+                        .child(footer_link(localized_shell_label(&locale, "footer.twitter"), footer_links()[0].1, &TWITTER, t))
+                        .child(footer_link(localized_shell_label(&locale, "footer.github"), footer_links()[1].1, &GITHUB, t))
+                        .child(footer_link(localized_shell_label(&locale, "footer.reddit"), footer_links()[2].1, &REDDIT, t))
                         .child(footer_link(
-                            "Donate",
+                            localized_shell_label(&locale, "footer.donate"),
                             footer_links()[3].1,
                             &HAND_HOLDING_HEART,
                             t,
@@ -582,15 +593,15 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                     row()
                         .gap(16.0)
                         .center_y()
-                        .child(footer_link("Report a bug", footer_links()[4].1, &BUG, t))
+                        .child(footer_link(localized_shell_label(&locale, "footer.reportBug"), footer_links()[4].1, &BUG, t))
                         .child(footer_link(
-                            "Ask for help",
+                            localized_shell_label(&locale, "footer.askHelp"),
                             footer_links()[5].1,
                             &QUESTION_CIRCLE,
                             t,
                         ))
                         .child(footer_link(
-                            "Vote on features",
+                            localized_shell_label(&locale, "footer.voteFeatures"),
                             footer_links()[6].1,
                             &VOTE_YEA,
                             t,
@@ -618,11 +629,23 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .items_center()
-                .child(
-                    col()
-                        .key("main-container")
-                        .w_full()
-                        .max_w(1140.0)
+                .child({
+                    let full_container = crate::route_uses_full_container(&s.route);
+                    let setting = crate::pages::settings::categories::effective_f64(
+                        s,
+                        "contentWidth",
+                        0.0,
+                    );
+                    let max_width = crate::resolved_content_width(
+                        setting,
+                        full_container,
+                        cx.window_size().0,
+                    );
+                    let mut container = col().key("main-container").w_full();
+                    if let Some(max_width) = max_width {
+                        container = container.max_w(max_width);
+                    }
+                    container
                         .pt(16.0)
                         .child(
                             col()
@@ -632,8 +655,8 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .child(crate::pages::notifications::view(s, t))
                                 .child(content),
                         )
-                        .child(footer(s, t)),
-                ),
+                        .child(footer(s, t))
+                }),
         );
     rune_kit::root(frame, overlays)
 }
@@ -662,7 +685,14 @@ pub fn divider(t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::footer_links;
+    use super::{footer_links, localized_shell_label};
+
+    #[test]
+    fn shell_labels_come_from_upstream_locale_catalogs() {
+        assert_eq!(localized_shell_label("de", "nav.activity"), "Aktivität");
+        assert_eq!(localized_shell_label("fr", "nav.rawData"), "Données brutes");
+        assert_eq!(localized_shell_label("en", "footer.reportBug"), "Report a bug");
+    }
 
     #[test]
     fn footer_links_match_upstream_destinations() {

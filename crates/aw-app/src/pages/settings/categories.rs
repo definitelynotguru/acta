@@ -110,6 +110,9 @@ pub fn write_setting(s: &mut AppState, key: &str, value: Value) {
         value,
     };
     write_local_setting(&input.key, &input.value);
+    if input.key == "requestTimeout" {
+        crate::api::update_request_timeout_value(&input.value);
+    }
     s.pages
         .settings
         .overrides

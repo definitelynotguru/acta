@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aw_client_rust::blocking::AwClient;
 use chrono::{DateTime, Duration, Local, TimeZone, Timelike, Utc};
@@ -10,6 +11,37 @@ use crate::model::{
     build_multidevice_host_params, eligible_multidevice_hosts, host_availability, parse_host_param,
     resolve_host_selection, sorted_hosts,
 };
+
+static REQUEST_TIMEOUT_MILLIS: AtomicU64 = AtomicU64::new(30_000);
+
+/// Upstream's `requestTimeout` setting is in seconds and defaults to 30. The
+/// store does not validate corrupt persisted values, but Acta's settings input
+/// only writes positive numbers; invalid legacy data conservatively falls back
+/// to the default rather than disabling every request timeout.
+pub fn request_timeout_millis(value: &serde_json::Value) -> u64 {
+    let seconds = match value {
+        serde_json::Value::Number(number) => number.as_f64(),
+        serde_json::Value::String(raw) => raw.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    seconds
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map(|seconds| (seconds * 1000.0).round().max(1.0) as u64)
+        .unwrap_or(30_000)
+}
+
+pub fn update_request_timeout_from_settings(settings: &serde_json::Value) {
+    let millis = request_timeout_millis(settings.get("requestTimeout").unwrap_or(&serde_json::Value::Null));
+    REQUEST_TIMEOUT_MILLIS.store(millis, Ordering::Relaxed);
+}
+
+pub fn update_request_timeout_value(value: &serde_json::Value) {
+    REQUEST_TIMEOUT_MILLIS.store(request_timeout_millis(value), Ordering::Relaxed);
+}
+
+fn configured_request_timeout() -> std::time::Duration {
+    std::time::Duration::from_millis(REQUEST_TIMEOUT_MILLIS.load(Ordering::Relaxed))
+}
 
 pub fn client_for(server_url: &str) -> Result<AwClient, String> {
     let url = url::Url::parse(server_url).map_err(|err| format!("invalid server URL: {err}"))?;
@@ -24,8 +56,15 @@ pub fn client_for(server_url: &str) -> Result<AwClient, String> {
         .find(|(key, _)| key == "token")
         .map(|(_, value)| value.into_owned())
         .filter(|value| !value.is_empty());
-    AwClient::new_with_protocol_unlocked(url.scheme(), host, port, "aw-app", api_key)
-        .map_err(|err| err.to_string())
+    AwClient::new_with_protocol_unlocked_timeout(
+        url.scheme(),
+        host,
+        port,
+        "aw-app",
+        api_key,
+        configured_request_timeout(),
+    )
+    .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -38,6 +77,15 @@ mod tests {
             client.baseurl.as_str().trim_end_matches('/'),
             "http://127.0.0.1:5600"
         );
+    }
+
+    #[test]
+    fn request_timeout_uses_numeric_seconds_and_falls_back_to_upstream_default() {
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(1.5)), 1500);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!("2")), 2000);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(null)), 30_000);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(0)), 30_000);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(-1)), 30_000);
     }
 
     #[test]
@@ -1626,6 +1674,11 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
     // essential: the core loader must enter Error and retry instead of silently
     // categorizing a successful-looking load with defaults.
     let settings = get_settings_json(&client)?;
+    update_request_timeout_from_settings(&settings);
+    // Like upstream resetting its HTTP client timeout after settings load,
+    // subsequent core queries use the newly loaded value even on the first
+    // refresh that discovered it.
+    let client = client_for(server_url)?;
 
     let all_hosts = sorted_hosts(&buckets, &info.hostname);
     let requested_host = request.host.as_deref().unwrap_or(&info.hostname);

@@ -10,7 +10,7 @@ use aw_models::Bucket;
 use chrono::{DateTime, Duration, Utc};
 use rune::prefs::Prefs;
 use rune::tok::TextStyle;
-use rune::{Cursor, El, Link, Span, Tx, col, el, rich, row, spacer, text};
+use rune::{Cursor, El, Latest, Link, Span, Tx, col, el, rich, row, spacer, text};
 use serde_json::Value;
 
 use crate::AppState;
@@ -36,7 +36,26 @@ pub enum PollFollowUp {
     Negative,
 }
 
+#[derive(Clone, Debug)]
+pub struct StartupWriteInput {
+    pub server_url: String,
+    pub key: String,
+    pub value: Value,
+    pub previous: Option<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StartupWriteAnswer {
+    pub input: StartupWriteInput,
+    pub result: Result<(), String>,
+}
+
 pub struct State {
+    /// One-shot upstream mount-time writes for release/poll backoff state.
+    pub release_startup_evaluated: bool,
+    pub poll_startup_evaluated: bool,
+    pub startup_write_queue: Vec<StartupWriteInput>,
+    pub startup_write_loader: Latest<StartupWriteAnswer>,
     /// Runtime-only close state. Upstream can hide these banners after having
     /// already advanced their server-side backoff in `mounted`; Acta's central
     /// one-shot evaluation seam is not yet wired, so these booleans keep the
@@ -61,6 +80,10 @@ impl Default for State {
         let mut session_prefs = Prefs::open(PREFS_APP_ID);
         let _ = session_prefs.remove(WATCHER_DISMISSALS_KEY);
         Self {
+            release_startup_evaluated: false,
+            poll_startup_evaluated: false,
+            startup_write_queue: Vec::new(),
+            startup_write_loader: Latest::default(),
             release_dismissed_session: false,
             release_follow_up_visible: false,
             poll_dismissed_session: false,
@@ -70,6 +93,127 @@ impl Default for State {
             error_dismissed: HashSet::new(),
         }
     }
+}
+
+fn upsert_settings_value(settings: &mut Value, key: &str, value: Value) {
+    if let Some(object) = settings.as_object_mut() {
+        object.insert(key.to_string(), value);
+    }
+}
+
+fn rollback_settings_value(settings: &mut Value, key: &str, previous: Option<Value>) {
+    if let Some(object) = settings.as_object_mut() {
+        if let Some(previous) = previous {
+            object.insert(key.to_string(), previous);
+        } else {
+            object.remove(key);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartupWritePlan {
+    pub writes: Vec<(String, Value)>,
+    pub release_evaluated: bool,
+    pub poll_evaluated: bool,
+}
+
+/// Decide which mount-time writes upstream's two global notification
+/// components would perform. Missing keys are seeded immediately; an existing
+/// release key waits until the version metadata request has settled, exactly
+/// as the upstream component waits for its independent GitHub request before
+/// advancing backoff.
+pub fn startup_write_plan(
+    settings: &Value,
+    current_version: &str,
+    latest_version: Option<&str>,
+    published_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    updater_settled: bool,
+    release_evaluated: bool,
+    poll_evaluated: bool,
+) -> StartupWritePlan {
+    let mut writes = Vec::new();
+    let mut release_evaluated = release_evaluated;
+    let mut poll_evaluated = poll_evaluated;
+
+    if !poll_evaluated {
+        if let Some(value) = user_poll_startup_write(settings, now) {
+            writes.push(("userSatisfactionPollData".to_string(), value));
+        }
+        poll_evaluated = true;
+    }
+
+    let release_missing = settings.get("newReleaseCheckData").is_none();
+    if !release_evaluated && (release_missing || updater_settled) {
+        if let Some(value) = release_startup_write(
+            settings,
+            Some(current_version),
+            latest_version,
+            published_at,
+            now,
+        ) {
+            writes.push(("newReleaseCheckData".to_string(), value));
+        }
+        release_evaluated = true;
+    }
+
+    StartupWritePlan {
+        writes,
+        release_evaluated,
+        poll_evaluated,
+    }
+}
+
+/// Queue one upstream mount-time settings write and mirror its optimistic
+/// Pinia state immediately. The worker writes one key at a time so concurrent
+/// user settings writes never get replaced by notification bookkeeping.
+pub fn enqueue_startup_write(s: &mut AppState, key: &str, value: Value) {
+    let previous = s
+        .core_ready()
+        .and_then(|core| core.settings.get(key).cloned());
+    if let Load::Ready(core) = &mut s.core {
+        upsert_settings_value(&mut core.settings, key, value.clone());
+    }
+    s.pages.notifications.startup_write_queue.push(StartupWriteInput {
+        server_url: s.server_url.clone(),
+        key: key.to_string(),
+        value,
+        previous,
+    });
+    pump_startup_writes(s);
+}
+
+pub fn pump_startup_writes(s: &mut AppState) {
+    if s.pages.notifications.startup_write_loader.is_pending()
+        || s.pages.notifications.startup_write_queue.is_empty()
+    {
+        return;
+    }
+    let input = s.pages.notifications.startup_write_queue.remove(0);
+    s.pages
+        .notifications
+        .startup_write_loader
+        .request(input, |input| {
+            let result = crate::api::client_for(&input.server_url)
+                .and_then(|client| client.set_setting(&input.key, &input.value).map_err(|err| err.to_string()));
+            StartupWriteAnswer { input, result }
+        });
+}
+
+/// Apply one finished write. Upstream rolls the optimistic object back when
+/// the POST fails; successful writes are already visible in local state.
+pub fn apply_startup_write_answer(s: &mut AppState, answer: StartupWriteAnswer) {
+    if answer.result.is_err() {
+        if let Load::Ready(core) = &mut s.core {
+            rollback_settings_value(
+                &mut core.settings,
+                &answer.input.key,
+                answer.input.previous.clone(),
+            );
+        }
+    }
+    pump_startup_writes(s);
 }
 
 fn prefs() -> Prefs {
@@ -602,17 +746,14 @@ fn setting_with(server_value: Option<&Value>, patch: Value) -> Value {
 }
 
 fn persist_setting(s: &mut AppState, key: &'static str, value: Value) -> bool {
-    let Ok(client) = crate::api::client_for(&s.server_url) else {
-        return false;
-    };
-    if client.set_setting(key, &value).is_err() {
+    if s.core_ready().is_none() {
         return false;
     }
-    if let Load::Ready(core) = &mut s.core {
-        if let Some(settings) = core.settings.as_object_mut() {
-            settings.insert(key.to_string(), value);
-        }
-    }
+    // Upstream awaits the POST before changing its follow-up visibility, but
+    // the Pinia value itself is optimistic. Queueing the write keeps the
+    // native UI non-blocking; the shared rollback path restores the settings
+    // object if the server rejects it.
+    enqueue_startup_write(s, key, value);
     true
 }
 
@@ -1313,6 +1454,48 @@ mod tests {
         assert_eq!(decision.times_poll_is_shown, 3);
         assert!(!decision.is_enabled);
         assert_eq!(decision.next_poll_time, now + Duration::days(7));
+    }
+
+    #[test]
+    fn startup_write_plan_waits_for_release_version_check_but_not_missing_keys() {
+        let now = at(0);
+        let missing = serde_json::json!({});
+        let plan = startup_write_plan(&missing, "v0.8.0", None, None, now, false, false, false);
+        assert_eq!(plan.writes.len(), 2);
+        assert!(plan.release_evaluated);
+        assert!(plan.poll_evaluated);
+
+        let existing = serde_json::json!({
+            "newReleaseCheckData": {
+                "isEnabled": true,
+                "nextCheckTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesChecked": 0
+            },
+            "userSatisfactionPollData": {
+                "isEnabled": true,
+                "nextPollTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesPollIsShown": 0
+            }
+        });
+        let waiting = startup_write_plan(&existing, "v0.8.0", None, None, now, false, false, false);
+        assert_eq!(waiting.writes.len(), 1);
+        assert!(!waiting.release_evaluated);
+        assert!(waiting.poll_evaluated);
+        let settled = startup_write_plan(&existing, "v0.8.0", Some("v0.9.0"), Some(now - Duration::days(8)), now, true, false, false);
+        assert_eq!(settled.writes.len(), 2);
+        assert!(settled.release_evaluated);
+    }
+
+    #[test]
+    fn optimistic_settings_write_rolls_back_missing_and_previous_values() {
+        let mut settings = serde_json::json!({"existing": 1});
+        upsert_settings_value(&mut settings, "newReleaseCheckData", serde_json::json!({"x": 2}));
+        assert_eq!(settings["newReleaseCheckData"], serde_json::json!({"x": 2}));
+        rollback_settings_value(&mut settings, "newReleaseCheckData", None);
+        assert!(settings.get("newReleaseCheckData").is_none());
+        upsert_settings_value(&mut settings, "existing", serde_json::json!(3));
+        rollback_settings_value(&mut settings, "existing", Some(serde_json::json!(1)));
+        assert_eq!(settings["existing"], serde_json::json!(1));
     }
 
     #[test]

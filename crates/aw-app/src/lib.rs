@@ -297,6 +297,41 @@ pub fn window_visibility_changed(s: &mut AppState, visible: bool, _tx: &mut Tx) 
     update_home_engagement(s);
 }
 
+fn evaluate_notification_startup_writes(s: &mut AppState) {
+    let Some((settings, current_version)) = s
+        .core_ready()
+        .map(|core| (core.settings.clone(), core.server_version.clone()))
+    else {
+        return;
+    };
+    let latest_version = s.updater.offer.as_ref().map(|offer| offer.version_text.clone());
+    let published_at = s
+        .updater
+        .offer
+        .as_ref()
+        .and_then(|offer| offer.pub_date.as_deref())
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|time| time.with_timezone(&chrono::Utc));
+    let updater_settled = !s.updater.check_loader.is_pending()
+        && s.updater.phase != crate::updater_ui::UpdaterPhase::Checking;
+    let plan = crate::pages::notifications::startup_write_plan(
+        &settings,
+        &current_version,
+        latest_version.as_deref(),
+        published_at,
+        chrono::Utc::now(),
+        updater_settled,
+        s.pages.notifications.release_startup_evaluated,
+        s.pages.notifications.poll_startup_evaluated,
+    );
+    s.pages.notifications.release_startup_evaluated = plan.release_evaluated;
+    s.pages.notifications.poll_startup_evaluated = plan.poll_evaluated;
+    for (key, value) in plan.writes {
+        crate::pages::notifications::enqueue_startup_write(s, &key, value);
+    }
+    crate::pages::notifications::pump_startup_writes(s);
+}
+
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if matches!(s.route, Route::Home) {
         crate::pages::home::flush_engagement(&mut s.pages.home);
@@ -666,6 +701,13 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some(answer) = s.pages.notifications.startup_write_loader.take() {
+        crate::pages::notifications::apply_startup_write_answer(s, answer);
+        tx.instant();
+        changed = true;
+    }
+    evaluate_notification_startup_writes(s);
+
     if s.pages.ai_summary.copied
         && s.pages
             .ai_summary
@@ -732,6 +774,7 @@ pub fn async_work_pending(s: &AppState) -> bool {
         || s.pages.buckets.import_loader.is_pending()
         || s.pages.buckets.delete_loader.is_pending()
         || s.pages.query.saved_query_mutation_loader.is_pending()
+        || s.pages.notifications.startup_write_loader.is_pending()
         || s.pages
             .category_builder
             .editor
@@ -764,14 +807,30 @@ pub(crate) fn route_uses_full_container(route: &Route) -> bool {
 /// Automatic mode (`0`) preserves Bootstrap's normal 1140px container while
 /// full-container routes remain fluid. Invalid persisted values fall back to
 /// automatic rather than clamping user data into a valid but unintended width.
-pub(crate) fn resolved_content_width(setting: f64, full_container: bool) -> Option<f32> {
+pub(crate) fn resolved_content_width(
+    setting: f64,
+    full_container: bool,
+    window_width: f32,
+) -> Option<f32> {
     let valid_custom = setting.fract() == 0.0 && (600.0..=2400.0).contains(&setting);
     if valid_custom {
-        Some(setting as f32)
-    } else if full_container {
-        None
-    } else {
+        return Some(setting as f32);
+    }
+    if full_container {
+        return None;
+    }
+    // Bootstrap 4's `.container` breakpoints. Below `sm` the container is
+    // fluid and therefore has no max-width at all.
+    if window_width >= 1200.0 {
         Some(1140.0)
+    } else if window_width >= 992.0 {
+        Some(960.0)
+    } else if window_width >= 768.0 {
+        Some(720.0)
+    } else if window_width >= 576.0 {
+        Some(540.0)
+    } else {
+        None
     }
 }
 
@@ -960,6 +1019,10 @@ pub fn spec() -> AppSpec<AppState> {
                 .saved_query_mutation_loader
                 .set_waker(waker.clone());
             s.pages
+                .notifications
+                .startup_write_loader
+                .set_waker(waker.clone());
+            s.pages
                 .category_builder
                 .editor
                 .settings_write_loader
@@ -1108,12 +1171,16 @@ mod tests {
 
     #[test]
     fn content_width_uses_route_defaults_in_automatic_mode() {
-        assert_eq!(resolved_content_width(0.0, false), Some(1140.0));
-        assert_eq!(resolved_content_width(0.0, true), None);
-        assert_eq!(resolved_content_width(900.0, false), Some(900.0));
-        assert_eq!(resolved_content_width(900.0, true), Some(900.0));
-        assert_eq!(resolved_content_width(599.0, false), Some(1140.0));
-        assert_eq!(resolved_content_width(900.5, false), Some(1140.0));
+        assert_eq!(resolved_content_width(0.0, false, 1280.0), Some(1140.0));
+        assert_eq!(resolved_content_width(0.0, false, 1100.0), Some(960.0));
+        assert_eq!(resolved_content_width(0.0, false, 800.0), Some(720.0));
+        assert_eq!(resolved_content_width(0.0, false, 600.0), Some(540.0));
+        assert_eq!(resolved_content_width(0.0, false, 500.0), None);
+        assert_eq!(resolved_content_width(0.0, true, 1280.0), None);
+        assert_eq!(resolved_content_width(900.0, false, 1280.0), Some(900.0));
+        assert_eq!(resolved_content_width(900.0, true, 1280.0), Some(900.0));
+        assert_eq!(resolved_content_width(599.0, false, 1280.0), Some(1140.0));
+        assert_eq!(resolved_content_width(900.5, false, 1280.0), Some(1140.0));
     }
 
     #[test]

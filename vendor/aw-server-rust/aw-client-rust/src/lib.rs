@@ -44,6 +44,7 @@ fn get_hostname() -> String {
 fn build_client(
     api_key: Option<String>,
     loopback: bool,
+    timeout: Option<std::time::Duration>,
 ) -> Result<reqwest::Client, Box<dyn Error>> {
     let mut headers = HeaderMap::new();
     if let Some(api_key) = api_key {
@@ -53,7 +54,7 @@ fn build_client(
     }
 
     let builder = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(timeout.unwrap_or_else(|| std::time::Duration::from_secs(120)))
         .default_headers(headers);
     // Python aw-client never routes loopback server traffic through system
     // proxies: NO_PROXY often names localhost but not 127.0.0.1. Remote servers
@@ -133,7 +134,7 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
     ) -> Result<AwClient, Box<dyn Error>> {
-        Self::new_inner(protocol, host, port, name, api_key, true)
+        Self::new_inner(protocol, host, port, name, api_key, true, None)
     }
 
     /// Construct a client without taking the watcher-style single-instance lock.
@@ -150,7 +151,30 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
     ) -> Result<AwClient, Box<dyn Error>> {
-        Self::new_inner(protocol, host, port, name, api_key, false)
+        Self::new_inner(protocol, host, port, name, api_key, false, None)
+    }
+
+    /// Unlocked constructor with an explicit request timeout. ActivityWatch's
+    /// web UI default is much shorter than the library's daemon-oriented
+    /// fallback, so interface clients need this seam without changing watcher
+    /// behavior.
+    pub fn new_with_protocol_unlocked_timeout(
+        protocol: &str,
+        host: &str,
+        port: u16,
+        name: &str,
+        api_key: Option<String>,
+        timeout: std::time::Duration,
+    ) -> Result<AwClient, Box<dyn Error>> {
+        Self::new_inner(
+            protocol,
+            host,
+            port,
+            name,
+            api_key,
+            false,
+            Some(timeout),
+        )
     }
 
     fn new_inner(
@@ -160,6 +184,7 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
         use_single_instance_lock: bool,
+        timeout: Option<std::time::Duration>,
     ) -> Result<AwClient, Box<dyn Error>> {
         if protocol != "http" && protocol != "https" {
             return Err(format!(
@@ -176,7 +201,7 @@ impl AwClient {
         let api_key = api_key
             .filter(|key| !key.is_empty())
             .or_else(|| config::load_local_server_api_key(host, port));
-        let client = build_client(api_key, config::loopback_host(host))?;
+        let client = build_client(api_key, config::loopback_host(host), timeout)?;
         let single_instance = if use_single_instance_lock {
             let instance_name = single_instance_name(name, host, port);
             Some(single_instance::SingleInstance::new(
