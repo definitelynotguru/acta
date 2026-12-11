@@ -559,6 +559,17 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if matches!(s.route, Route::Timespiral)
+        && s.core_ready().is_some()
+        && !s.pages.timespiral.loader.is_pending()
+        && !crate::pages::timespiral::data_ready(s)
+    {
+        crate::pages::timespiral::refresh_timespiral(s);
+        changed = true;
+    }
+    if crate::pages::graph::poll_graph_physics(s, tx) {
+        changed = true;
+    }
     if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
@@ -615,6 +626,7 @@ pub fn async_work_pending(s: &AppState) -> bool {
             .is_pending()
         || s.pages.category_builder.editor.import_loader.is_pending()
         || s.pages.category_builder.editor.export_loader.is_pending()
+        || !crate::pages::timespiral::data_ready(s)
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {

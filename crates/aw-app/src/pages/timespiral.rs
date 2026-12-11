@@ -589,6 +589,36 @@ fn timespiral_shape(events: &[Event], width: f32, selected: Option<&str>, t: AwT
     root
 }
 
+fn selected_afk_bucket_id(core: &crate::model::CoreData) -> Option<String> {
+    core.hostnames().first().and_then(|host| {
+        let mut matches = core
+            .buckets
+            .values()
+            .filter(|bucket| bucket._type == "afkstatus" && bucket.hostname == *host)
+            .collect::<Vec<_>>();
+        matches.sort_by_key(|bucket| bucket.id.clone());
+        matches.first().map(|bucket| bucket.id.clone())
+    })
+}
+
+/// Whether the page owns all server state it needs to paint its final loading
+/// outcome. Headless settle uses this as well as `Latest::is_pending` because
+/// the page-specific request can only be started after core data arrives.
+pub(crate) fn data_ready(s: &AppState) -> bool {
+    if !matches!(s.route, crate::routes::Route::Timespiral) {
+        return true;
+    }
+    let Some(core) = s.core_ready() else {
+        // A core error has no retryable page-local request; it is a terminal
+        // outcome for settle purposes even though it is not data-ready UI.
+        return !matches!(s.core, crate::model::Load::Loading);
+    };
+    let Some(bucket_id) = selected_afk_bucket_id(core) else {
+        return true;
+    };
+    s.pages.timespiral.events_bucket.as_deref() == Some(bucket_id.as_str())
+}
+
 /// Fetch the same trailing seven days of raw AFK events as TimespiralView.vue. CoreData only
 /// caches the currently selected Activity day, so this page owns its wider bucket snapshot.
 pub fn refresh_timespiral(s: &mut AppState) {
@@ -599,15 +629,7 @@ pub fn refresh_timespiral(s: &mut AppState) {
         }) else {
             return;
         };
-        core.hostnames().first().and_then(|host| {
-            let mut matches = core
-                .buckets
-                .values()
-                .filter(|bucket| bucket._type == "afkstatus" && bucket.hostname == *host)
-                .collect::<Vec<_>>();
-            matches.sort_by_key(|bucket| bucket.id.clone());
-            matches.first().map(|bucket| bucket.id.clone())
-        })
+        selected_afk_bucket_id(core)
     };
     let Some(bucket_id) = bucket_id else {
         s.pages.timespiral.loader.cancel();
@@ -748,9 +770,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(16.0),
         );
     }
-    root.on_mount(|s: &mut AppState, _tx: &mut rune::Tx| {
-        refresh_timespiral(s);
-    })
+    root
 }
 
 #[cfg(test)]
@@ -818,6 +838,18 @@ mod tests {
                 .sum::<i64>(),
             1_600
         );
+    }
+
+    #[test]
+    fn data_ready_requires_snapshot_for_selected_afk_bucket() {
+        let mut state = AppState::default();
+        state.route = crate::routes::Route::Timespiral;
+        state.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        assert!(!data_ready(&state));
+        state.pages.timespiral.events_bucket = Some("aw-watcher-afk_oracle-host".into());
+        assert!(data_ready(&state));
+        state.pages.timespiral.events_bucket = Some("aw-watcher-afk_other-host".into());
+        assert!(!data_ready(&state));
     }
 
     #[test]
