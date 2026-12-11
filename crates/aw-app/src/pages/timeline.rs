@@ -232,14 +232,16 @@ fn duration_label(hours: f64) -> String {
     }
 }
 
-fn filter_duration_label(seconds: f64) -> String {
-    if seconds < 60.0 {
-        format!("{}+ secs", seconds as i64)
+fn filter_duration_label(seconds: f64, locale: &str) -> String {
+    let (count, key) = if seconds < 60.0 {
+        (seconds as i64, "ui.timeline.seconds")
     } else if seconds < 3600.0 {
-        format!("{}+ mins", (seconds / 60.0) as i64)
+        ((seconds / 60.0) as i64, "ui.timeline.minutes")
     } else {
-        format!("{}+ hrs", (seconds / 3600.0) as i64)
-    }
+        ((seconds / 3600.0) as i64, "ui.timeline.hours")
+    };
+    let count = count.to_string();
+    crate::i18n::interpolate(crate::i18n::tr(locale, key), &[("count", &count)])
 }
 
 fn merge_similar(events: Vec<RowEvent>) -> Vec<RowEvent> {
@@ -383,14 +385,15 @@ fn build_edit_event(draft: &EditDraft) -> Result<Event, String> {
 
 fn editor_button(
     key: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     fill: Option<Color>,
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let label = label.into();
     el().key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -429,7 +432,7 @@ fn editor_text_input(
         )
 }
 
-fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
+fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme, locale: &str) -> El {
     let mut rows = col().px(16.0).py(12.0).gap(6.0);
     if let Some(error) = &draft.error {
         let retry_bucket_id = draft.bucket_id.clone();
@@ -456,7 +459,7 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
                         )
                         .child(button(
                             "timeline-event-refresh",
-                            "Refresh",
+                            crate::i18n::tr(locale, "activity.refresh"),
                             false,
                             t,
                             move |s, _| load_event_draft(s, &retry_bucket_id, retry_event_id),
@@ -480,7 +483,12 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
     rows = rows.child(
         row()
             .center_y()
-            .child(text("Bucket").font(type_::LABEL).color(t.text).w(130.0))
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.bucket"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(130.0),
+            )
             .child(
                 text(draft.bucket_id.clone())
                     .font(type_::BODY.mono())
@@ -502,7 +510,12 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
             .w_full()
             .center_y()
             .py(2.0)
-            .child(text("Start").font(type_::LABEL).color(t.text).w(130.0))
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.start"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(130.0),
+            )
             .child(editor_text_input(
                 "timeline-edit-start".into(),
                 &draft.start,
@@ -524,7 +537,12 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
             .w_full()
             .center_y()
             .py(2.0)
-            .child(text("End").font(type_::LABEL).color(t.text).w(130.0))
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.end"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(130.0),
+            )
             .child(editor_text_input(
                 "timeline-edit-end".into(),
                 &draft.end,
@@ -548,7 +566,12 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
         rows = rows.child(
             row()
                 .center_y()
-                .child(text("Duration").font(type_::LABEL).color(t.text).w(130.0))
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.duration"))
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .w(130.0),
+                )
                 .child(
                     text(friendly_duration(
                         (end - start).num_milliseconds().max(0) as f64 / 1000.0,
@@ -562,8 +585,17 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
     rows = rows.child(
         row()
             .w_full()
-            .child(text("Key").font(type_::LABEL).color(t.text).w(130.0))
-            .child(text("Value").font(type_::LABEL).color(t.text)),
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.key"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(130.0),
+            )
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.value"))
+                    .font(type_::LABEL)
+                    .color(t.text),
+            ),
     );
     for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
         let value_control = if original.is_boolean() {
@@ -643,7 +675,7 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
         .py(12.0)
         .child(editor_button(
             "timeline-event-delete",
-            "✕ Delete",
+            format!("✕ {}", crate::i18n::tr(locale, "common.delete")),
             Some(t.danger),
             t,
             |s, _tx| {
@@ -668,7 +700,7 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(editor_button(
                     "timeline-event-cancel",
-                    "✕ Cancel",
+                    format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
                     None,
                     t,
                     |s, _tx| {
@@ -679,7 +711,7 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
                 ))
                 .child(editor_button(
                     "timeline-event-save",
-                    "▣ Save",
+                    format!("▣ {}", crate::i18n::tr(locale, "common.save")),
                     Some(t.primary),
                     t,
                     |s, _tx| {
@@ -732,7 +764,11 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme) -> El {
                         .px(16.0)
                         .py(12.0)
                         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                        .child(text("Edit event").font(type_::H5).color(t.text)),
+                        .child(
+                            text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                                .font(type_::H5)
+                                .color(t.text),
+                        ),
                 )
                 .child(rows)
                 .child(el().h(1.0).w_full().fill(t.border_light))
@@ -1478,6 +1514,7 @@ fn finish_event_group(
     members: &mut Vec<RowEvent>,
     output: &mut Vec<RowEvent>,
     expanded_groups: &[String],
+    locale: &str,
 ) {
     if members.len() <= 1 {
         output.append(members);
@@ -1511,6 +1548,8 @@ fn finish_event_group(
         .map(|member| event_seconds(&member.event))
         .sum();
     let count = members.len();
+    let count_text = count.to_string();
+    let duration_text = friendly_duration(total_duration);
     let visible_duration = Duration::microseconds(
         (last_end - first.event.timestamp)
             .num_microseconds()
@@ -1525,7 +1564,10 @@ fn finish_event_group(
     };
     composite.category.clear();
     composite.color = rgb(119, 119, 119);
-    composite.title = format!("{count} events, {}", friendly_duration(total_duration));
+    composite.title = crate::i18n::interpolate(
+        crate::i18n::tr(locale, "ui.timeline.groupedEvents"),
+        &[("count", &count_text), ("duration", &duration_text)],
+    );
     composite.group_id = Some(group_id);
     composite.group_members = std::mem::take(members);
     output.push(composite);
@@ -1542,6 +1584,7 @@ fn apply_event_grouping(
     rows: &mut [TimelineRow],
     threshold_seconds: f64,
     expanded_groups: &[String],
+    locale: &str,
 ) {
     if !(threshold_seconds.is_finite() && threshold_seconds > 0.0) {
         return;
@@ -1555,7 +1598,7 @@ fn apply_event_grouping(
         let mut members: Vec<RowEvent> = Vec::new();
         for event in events {
             if event_seconds(&event.event) >= threshold_seconds {
-                finish_event_group(&mut members, &mut output, expanded_groups);
+                finish_event_group(&mut members, &mut output, expanded_groups, locale);
                 output.push(event);
                 continue;
             }
@@ -1564,7 +1607,7 @@ fn apply_event_grouping(
                     .num_milliseconds()
                     .abs();
                 if gap_ms >= 1 {
-                    finish_event_group(&mut members, &mut output, expanded_groups);
+                    finish_event_group(&mut members, &mut output, expanded_groups, locale);
                 }
             }
             members.push(event);
@@ -1572,11 +1615,11 @@ fn apply_event_grouping(
                 let span_ms = (event_end_for_row(members.last().unwrap()) - first.event.timestamp)
                     .num_milliseconds();
                 if span_ms as f64 >= threshold_seconds * 1000.0 {
-                    finish_event_group(&mut members, &mut output, expanded_groups);
+                    finish_event_group(&mut members, &mut output, expanded_groups, locale);
                 }
             }
         }
-        finish_event_group(&mut members, &mut output, expanded_groups);
+        finish_event_group(&mut members, &mut output, expanded_groups, locale);
         row.events = output;
     }
 }
@@ -1785,6 +1828,7 @@ fn timeline_canvas(
     state_selected: &Option<String>,
     width: f32,
     t: AwTheme,
+    locale: &str,
 ) -> El {
     const LABEL_W: f32 = 98.0;
     const AXIS_H: f32 = 60.0;
@@ -2031,7 +2075,10 @@ fn timeline_canvas(
                     .map(|(title, seconds)| format!("{title}: {}", friendly_duration(*seconds)))
                     .collect::<Vec<_>>()
                     .join("\n");
-                format!("Group breakdown\n{rows}")
+                format!(
+                    "{}\n{rows}",
+                    crate::i18n::tr(locale, "ui.timeline.groupBreakdown")
+                )
             };
             let hover_detail = detail.clone();
             let press_detail = detail.clone();
@@ -2213,31 +2260,33 @@ fn filter_panel(
     hosts: &[String],
     clients: &[String],
     t: AwTheme,
+    locale: &str,
 ) -> El {
     let state = &s.pages.timeline;
+    let all_label = crate::i18n::tr(locale, "ui.timeline.all");
     let host_value = if state.host_index == 0 {
-        "All".into()
+        all_label.into()
     } else {
         hosts
             .get(state.host_index - 1)
             .cloned()
-            .unwrap_or_else(|| "All".into())
+            .unwrap_or_else(|| all_label.into())
     };
     let client_value = if state.client_index == 0 {
-        "All".into()
+        all_label.into()
     } else {
         clients
             .get(state.client_index - 1)
             .cloned()
-            .unwrap_or_else(|| "All".into())
+            .unwrap_or_else(|| all_label.into())
     };
     let duration_value = if state.duration_index == 0 {
-        "All".into()
+        all_label.into()
     } else {
         FILTER_DURATIONS
             .get(state.duration_index - 1)
-            .map(|v| filter_duration_label(*v))
-            .unwrap_or_else(|| "All".into())
+            .map(|v| filter_duration_label(*v, locale))
+            .unwrap_or_else(|| all_label.into())
     };
     let category_options = all_category_options(&core.settings);
 
@@ -2250,7 +2299,7 @@ fn filter_panel(
         .fill(t.surface)
         .border(1.0, t.border_light)
         .gap(9.0);
-    let mut host_options = vec![("0".to_string(), "All".to_string())];
+    let mut host_options = vec![("0".to_string(), all_label.to_string())];
     host_options.extend(
         hosts
             .iter()
@@ -2258,7 +2307,7 @@ fn filter_panel(
             .map(|(index, host)| ((index + 1).to_string(), host.clone())),
     );
     panel = panel.child(filter_select_row(
-        "Host:",
+        crate::i18n::tr(locale, "ui.timeline.host"),
         host_value,
         "timeline-filter-host",
         host_options,
@@ -2271,7 +2320,7 @@ fn filter_panel(
             }
         },
     ));
-    let mut client_options = vec![("0".to_string(), "All".to_string())];
+    let mut client_options = vec![("0".to_string(), all_label.to_string())];
     client_options.extend(
         clients
             .iter()
@@ -2279,7 +2328,7 @@ fn filter_panel(
             .map(|(index, client)| ((index + 1).to_string(), client.clone())),
     );
     panel = panel.child(filter_select_row(
-        "Client:",
+        crate::i18n::tr(locale, "ui.timeline.client"),
         client_value,
         "timeline-filter-client",
         client_options,
@@ -2292,15 +2341,15 @@ fn filter_panel(
             }
         },
     ));
-    let mut duration_options = vec![("0".to_string(), "All".to_string())];
-    duration_options.extend(
-        FILTER_DURATIONS
-            .iter()
-            .enumerate()
-            .map(|(index, seconds)| ((index + 1).to_string(), filter_duration_label(*seconds))),
-    );
+    let mut duration_options = vec![("0".to_string(), all_label.to_string())];
+    duration_options.extend(FILTER_DURATIONS.iter().enumerate().map(|(index, seconds)| {
+        (
+            (index + 1).to_string(),
+            filter_duration_label(*seconds, locale),
+        )
+    }));
     panel = panel.child(filter_select_row(
-        "Duration:",
+        crate::i18n::tr(locale, "ui.timeline.duration"),
         duration_value,
         "timeline-filter-duration",
         duration_options,
@@ -2314,7 +2363,7 @@ fn filter_panel(
     ));
     panel = panel.child(checkbox_row(
         "timeline-filter-afk",
-        "Filter AFK",
+        crate::i18n::tr(locale, "timeline.filterAfk"),
         state.filter_afk,
         t,
         |s, _| {
@@ -2324,7 +2373,7 @@ fn filter_panel(
     ));
     panel = panel.child(checkbox_row(
         "timeline-merge-app",
-        "Merge by app",
+        crate::i18n::tr(locale, "timeline.mergeByApp"),
         state.merge_similar,
         t,
         |s, _| {
@@ -2332,9 +2381,9 @@ fn filter_panel(
         },
     ));
     let category_select_value = if state.filter_categories.is_empty() {
-        "All"
+        all_label
     } else {
-        "Add category"
+        crate::i18n::tr(locale, "ui.workReport.addCategory")
     };
     let category_select_options = category_options
         .iter()
@@ -2346,7 +2395,12 @@ fn filter_panel(
             .w_full()
             .center_y()
             .gap(8.0)
-            .child(text("Categories:").font(type_::BODY).color(t.text).w(82.0))
+            .child(
+                text(crate::i18n::tr(locale, "ui.timeline.categories"))
+                    .font(type_::BODY)
+                    .color(t.text)
+                    .w(82.0),
+            )
             .child(select_menu(
                 "timeline-filter-categories",
                 category_select_value,
@@ -2379,7 +2433,11 @@ fn filter_panel(
                     .child(text(" ×").font(type_::LABEL).color(Color::WHITE))
                     .key(format!("timeline-filter-category-{index}"))
                     .role("button")
-                    .label(format!("Remove category {}", cat.join(" > ")))
+                    .label(format!(
+                        "{} {}",
+                        crate::i18n::tr(locale, "ui.workReport.removeCategory"),
+                        cat.join(" > ")
+                    ))
                     .focusable(true)
                     .focus_on_press()
                     .press_on_return()
@@ -2430,6 +2488,7 @@ fn event_list(
     range_start: DateTime<Utc>,
     range_end: DateTime<Utc>,
     t: AwTheme,
+    locale: &str,
 ) -> El {
     let mut flat = rows
         .iter()
@@ -2458,11 +2517,36 @@ fn event_list(
             .w_full()
             .py(6.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
-            .child(text("Start").font(type_::LABEL).color(t.text).w(155.0))
-            .child(text("End").font(type_::LABEL).color(t.text).w(155.0))
-            .child(text("Duration").font(type_::LABEL).color(t.text).w(80.0))
-            .child(text("Bucket").font(type_::LABEL).color(t.text).w(210.0))
-            .child(text("Title").font(type_::LABEL).color(t.text).grow(1.0)),
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.start"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(155.0),
+            )
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.end"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(155.0),
+            )
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.duration"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(80.0),
+            )
+            .child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.bucket"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .w(210.0),
+            )
+            .child(
+                text(crate::i18n::tr(locale, "extraViews.search.title"))
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .grow(1.0),
+            ),
     );
     for row_event in flat.iter().take(shown) {
         // Mirrors timelineListRows: prefer a distinct title, then a distinct URL,
@@ -2571,16 +2655,21 @@ fn event_list(
             .center_y()
             .mt(8.0)
             .gap(8.0)
-            .child(
-                text(format!("Showing {shown} of {total} events"))
-                    .font(type_::LABEL)
-                    .color(t.text_muted),
-            )
+            .child({
+                let shown_text = shown.to_string();
+                let total_text = total.to_string();
+                text(crate::i18n::interpolate(
+                    crate::i18n::tr(locale, "ui.timeline.listShowing"),
+                    &[("shown", &shown_text), ("total", &total_text)],
+                ))
+                .font(type_::LABEL)
+                .color(t.text_muted)
+            })
             .child(if shown < total {
                 let rows_key = rows_key.to_string();
                 button(
                     "timeline-list-show-more",
-                    "Show more",
+                    crate::i18n::tr(locale, "ui.timeline.showMore"),
                     false,
                     t,
                     move |s, _| {
@@ -2632,15 +2721,17 @@ fn load_range_events(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>)
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
+    let locale = locale.as_str();
     let state = &s.pages.timeline;
     let Some(core) = (match &s.core {
         Load::Ready(core) => Some(core),
         _ => None,
     }) else {
         return page_card("page-timeline-loading", t)
-            .child(page_title("Timeline", t))
+            .child(page_title(crate::i18n::tr(locale, "timeline.title"), t))
             .child(
-                text("Loading...")
+                text(crate::i18n::tr(locale, "common.loading"))
                     .font(type_::SECTION)
                     .color(t.text_muted)
                     .mt(20.0),
@@ -2681,7 +2772,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut visual_rows = rows.clone();
     let granularity =
         crate::pages::settings::categories::effective_f64(s, "timelineGroupGranularity", 0.0);
-    apply_event_grouping(&mut visual_rows, granularity, &state.expanded_groups);
+    apply_event_grouping(
+        &mut visual_rows,
+        granularity,
+        &state.expanded_groups,
+        locale,
+    );
     let filter_bits = [
         if state.host_index > 0 {
             hosts.get(state.host_index - 1).cloned()
@@ -2696,22 +2792,26 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if state.duration_index > 0 {
             FILTER_DURATIONS
                 .get(state.duration_index - 1)
-                .map(|v| filter_duration_label(*v))
+                .map(|v| filter_duration_label(*v, locale))
         } else {
             None
         },
         if state.filter_afk {
-            Some("AFK filtered".into())
+            Some(crate::i18n::tr(locale, "ui.timeline.afkFiltered").into())
         } else {
             None
         },
         if state.merge_similar {
-            Some("merged by app".into())
+            Some(crate::i18n::tr(locale, "ui.timeline.mergedByApp").into())
         } else {
             None
         },
         if !state.filter_categories.is_empty() {
-            Some(format!("{} categories", state.filter_categories.len()))
+            let count = state.filter_categories.len().to_string();
+            Some(crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.timeline.categoriesCount"),
+                &[("count", &count)],
+            ))
         } else {
             None
         },
@@ -2720,13 +2820,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     .flatten()
     .collect::<Vec<_>>();
     let filter_summary = if filter_bits.is_empty() {
-        "none".into()
+        crate::i18n::tr(locale, "ui.timeline.none").into()
     } else {
         filter_bits.join(", ")
     };
 
     let mut root = page_card("page-timeline", t).gap(0.0);
-    root = root.child(page_title("Timeline", t));
+    root = root.child(page_title(crate::i18n::tr(locale, "timeline.title"), t));
 
     // input-timeinterval port: the mode/range grid is flush left while Refresh and
     // the update timestamp form a separate right-aligned column, as upstream.
@@ -2736,7 +2836,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             button(
                 "timeline-mode-last",
-                "Last duration",
+                crate::i18n::tr(locale, "ui.timeInterval.lastDuration"),
                 state.last_duration_mode,
                 t,
                 |s, _| {
@@ -2750,7 +2850,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             button(
                 "timeline-mode-range",
-                "Date range",
+                crate::i18n::tr(locale, "ui.timeInterval.dateRange"),
                 !state.last_duration_mode,
                 t,
                 |s, _| {
@@ -2769,7 +2869,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(icon_button_dark(
             "timeline-refresh",
             &SYNC_ICON,
-            "Refresh",
+            crate::i18n::tr(locale, "ui.timeInterval.refresh"),
             false,
             t,
             |s, _| {
@@ -2789,21 +2889,34 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             },
         ))
         .child(
-            text("Last update: 0s ago")
-                .font(type_::SMALL)
-                .color(t.text_muted)
-                .mt(4.0),
+            text(format!(
+                "{}: 0s ago",
+                crate::i18n::tr(locale, "ui.timeInterval.lastUpdate")
+            ))
+            .font(type_::SMALL)
+            .color(t.text_muted)
+            .mt(4.0),
         );
     let mode_row = row()
         .center_y()
         .gap(0.0)
-        .child(text("Mode").font(type_::LABEL).color(t.text).w(64.0))
+        .child(
+            text(crate::i18n::tr(locale, "ui.timeInterval.mode"))
+                .font(type_::LABEL)
+                .color(t.text)
+                .w(64.0),
+        )
         .child(el().w(12.0))
         .child(mode_buttons);
     let mut range_row = row()
         .center_y()
         .gap(0.0)
-        .child(text("Range").font(type_::LABEL).color(t.text).w(64.0))
+        .child(
+            text(crate::i18n::tr(locale, "ui.timeInterval.range"))
+                .font(type_::LABEL)
+                .color(t.text)
+                .w(64.0),
+        )
         .child(el().w(12.0));
     if state.last_duration_mode {
         for hours in DURATIONS {
@@ -2826,7 +2939,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(input_shell(
                 text_input(&state.range_start_date, type_::BODY)
                     .key("timeline-range-start-date")
-                    .label("Start date")
+                    .label(crate::i18n::tr(locale, "ui.timeInterval.startDate"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_date),
@@ -2837,7 +2950,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(input_shell(
                 text_input(&state.range_start_time, type_::BODY)
                     .key("timeline-range-start-time")
-                    .label("Start time")
+                    .label(crate::i18n::tr(locale, "ui.timeInterval.startTime"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_time),
@@ -2848,7 +2961,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(input_shell(
                 text_input(&state.range_end_date, type_::BODY)
                     .key("timeline-range-end-date")
-                    .label("End date (optional)")
+                    .label(crate::i18n::tr(locale, "ui.timeInterval.endDate"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_date),
@@ -2859,7 +2972,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(input_shell(
                 text_input(&state.range_end_time, type_::BODY)
                     .key("timeline-range-end-time")
-                    .label("End time")
+                    .label(crate::i18n::tr(locale, "ui.timeInterval.endTime"))
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_time),
@@ -2867,25 +2980,31 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
             ))
             .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
-            .child(button("timeline-apply-range", "Apply", false, t, |s, _| {
-                let range = parse_timeline_range(&s.pages.timeline);
-                if let Some((start, end)) = range {
-                    {
-                        let state = &mut s.pages.timeline;
-                        state.range_start = Some(start);
-                        state.range_end = Some(end);
-                        state.view_range_start = None;
-                        state.view_range_end = None;
-                        state.range_invalid = false;
-                        state.last_duration_mode = false;
-                        state.pan_offset_seconds = 0.0;
+            .child(button(
+                "timeline-apply-range",
+                crate::i18n::tr(locale, "ui.timeInterval.apply"),
+                false,
+                t,
+                |s, _| {
+                    let range = parse_timeline_range(&s.pages.timeline);
+                    if let Some((start, end)) = range {
+                        {
+                            let state = &mut s.pages.timeline;
+                            state.range_start = Some(start);
+                            state.range_end = Some(end);
+                            state.view_range_start = None;
+                            state.view_range_end = None;
+                            state.range_invalid = false;
+                            state.last_duration_mode = false;
+                            state.pan_offset_seconds = 0.0;
+                        }
+                        load_range_events(s, start, end);
+                        load_timeline_server_queries(s);
+                    } else {
+                        s.pages.timeline.range_invalid = true;
                     }
-                    load_range_events(s, start, end);
-                    load_timeline_server_queries(s);
-                } else {
-                    s.pages.timeline.range_invalid = true;
-                }
-            }));
+                },
+            ));
     }
     let mut interval_rows = col().gap(8.0).child(mode_row).child(range_row);
 
@@ -2951,7 +3070,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(refresh_column),
     );
     if state.range_invalid {
-        root = root.child(warning_alert("The selected date range is invalid. The second date must be greater or equal to the first date.", t).mt(8.0));
+        root = root.child(
+            warning_alert(crate::i18n::tr(locale, "ui.timeInterval.invalidRange"), t).mt(8.0),
+        );
     }
     if let Some(error) = &state.range_events_error {
         root = root.child(
@@ -2964,15 +3085,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     let swimlane_label = match state.swimlane {
-        Swimlane::None => "None",
-        Swimlane::Category => "Group by category",
-        Swimlane::BucketType => "Group by bucket type",
+        Swimlane::None => crate::i18n::tr(locale, "ui.timeline.none"),
+        Swimlane::Category => crate::i18n::tr(locale, "ui.timeline.groupByCategory"),
+        Swimlane::BucketType => crate::i18n::tr(locale, "ui.timeline.groupByBucketType"),
     };
     let bold_chip = rune::tok::TextStyle::new(14.0, 700.0).lh(21.0);
     let filter_chip = row()
         .key("timeline-filters-toggle")
         .role("button")
-        .label(format!("Filters: {filter_summary}"))
+        .label(format!(
+            "{}: {filter_summary}",
+            crate::i18n::tr(locale, "ui.timeline.filters")
+        ))
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -2990,9 +3114,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(5.0)
                 .child(icon(&FILTER_ICON, 12.0).color(t.text))
                 .child(
-                    text(format!("Filters: {filter_summary}"))
-                        .font(bold_chip)
-                        .color(t.text),
+                    text(format!(
+                        "{}: {filter_summary}",
+                        crate::i18n::tr(locale, "ui.timeline.filters")
+                    ))
+                    .font(bold_chip)
+                    .color(t.text),
                 ),
         )
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -3003,7 +3130,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(0.0)
         .child(button(
             "timeline-view-timeline",
-            "Timeline",
+            crate::i18n::tr(locale, "timeline.title"),
             state.view_mode == TimelineViewMode::Timeline,
             t,
             |s, _| {
@@ -3012,7 +3139,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ))
         .child(button(
             "timeline-view-list",
-            "List",
+            crate::i18n::tr(locale, "ui.timeline.list"),
             state.view_mode == TimelineViewMode::List,
             t,
             |s, _| {
@@ -3022,7 +3149,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let kebab = el()
         .key("timeline-swimlanes")
         .role("button")
-        .label(format!("Swimlane display options: {swimlane_label}"))
+        .label(format!(
+            "{}: {swimlane_label}",
+            crate::i18n::tr(locale, "ui.timeline.displayOptions")
+        ))
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -3043,11 +3173,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(filter_chip)
         .child(view_buttons)
         .child(kebab)
-        .child(small_chip(format!("{total_events} Events shown:"), t))
+        .child(small_chip(
+            format!(
+                "{total_events} {}",
+                crate::i18n::tr(locale, "timeline.eventsShown")
+            ),
+            t,
+        ))
         .child(spacer());
     if state.view_mode == TimelineViewMode::Timeline {
         toolbar = toolbar.child(
-            text("Scroll to zoom, swipe/horizontal-scroll to pan, arrow keys to navigate")
+            text(crate::i18n::tr(locale, "timeline.scrollHint"))
                 .font(type_::SMALL)
                 .color(t.text_muted),
         );
@@ -3056,9 +3192,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if state.swimlane_menu_open {
         let mut menu = row().mt(6.0).gap(4.0);
         for (lane, label) in [
-            (Swimlane::None, "None"),
-            (Swimlane::Category, "Group by category"),
-            (Swimlane::BucketType, "Group by bucket type"),
+            (Swimlane::None, crate::i18n::tr(locale, "ui.timeline.none")),
+            (
+                Swimlane::Category,
+                crate::i18n::tr(locale, "ui.timeline.groupByCategory"),
+            ),
+            (
+                Swimlane::BucketType,
+                crate::i18n::tr(locale, "ui.timeline.groupByBucketType"),
+            ),
         ] {
             menu = menu.child(button(
                 format!("timeline-swimlane-{label}"),
@@ -3075,16 +3217,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     if state.filters_open {
-        root = root.child(filter_panel(core, s, &hosts, &clients, t));
+        root = root.child(filter_panel(core, s, &hosts, &clients, t, locale));
     }
     if total_events == 0 {
-        root = root.child(
-            warning_alert(
-                "No events match selected criteria. Timeline is not updated.",
-                t,
-            )
-            .mt(8.0),
-        );
+        root = root.child(warning_alert(crate::i18n::tr(locale, "timeline.noEvents"), t).mt(8.0));
     }
     if state.category_events_error.is_some() {
         root = root.child(
@@ -3105,12 +3241,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             query_start,
             query_end,
             t,
+            locale,
         ));
     } else {
         if !state.expanded_groups.is_empty() {
             root = root.child(button(
                 "timeline-collapse-groups",
-                "Collapse groups",
+                crate::i18n::tr(locale, "ui.timeline.collapseGroups"),
                 false,
                 t,
                 |s, _| s.pages.timeline.expanded_groups.clear(),
@@ -3135,6 +3272,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 &state.selected_event,
                 visual_width,
                 t,
+                locale,
             ))
             .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
                 if (s.pages.timeline.visual_width - w).abs() > 0.5 {
@@ -3145,19 +3283,28 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(visual_frame.mt(8.0));
         if crate::pages::settings::categories::effective_bool(s, "devmode", false) {
             root = root.child(
-                calendar::calendar_view(core, &rows, &hosts, &clients, state, visual_width, t)
-                    .mt(14.0),
+                calendar::calendar_view(
+                    core,
+                    &rows,
+                    &hosts,
+                    &clients,
+                    state,
+                    visual_width,
+                    t,
+                    locale,
+                )
+                .mt(14.0),
             );
         }
         root = root.child(
-            text("Buckets with no events in the queried range will be hidden.")
+            text(crate::i18n::tr(locale, "ui.timeline.bucketsNoEvents"))
                 .font(type_::SMALL.italic())
                 .color(t.text_muted)
                 .mt(5.0),
         );
     }
     if let Some(draft) = &state.edit {
-        root = root.child(timeline_editor_modal(draft, state.edit_busy, t));
+        root = root.child(timeline_editor_modal(draft, state.edit_busy, t, locale));
     } else if state.edit_loading {
         root = root.child(
             el().key("timeline-editor-loading-scrim")
@@ -3173,7 +3320,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     col()
                         .key("timeline-editor-loading-dialog")
                         .role("dialog")
-                        .label("Loading event")
+                        .label(crate::i18n::tr(locale, "ui.eventEditor.loading"))
                         .w(320.0)
                         .padding(16.0)
                         .radius(6.0)
@@ -3185,11 +3332,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .center_y()
                                 .gap(8.0)
                                 .child(text("◌").font(type_::BODY).color(t.text_muted))
-                                .child(text("Loading event…").font(type_::BODY).color(t.text)),
+                                .child(
+                                    text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
+                                        .font(type_::BODY)
+                                        .color(t.text),
+                                ),
                         )
                         .child(row().w_full().justify_end().child(button(
                             "timeline-editor-loading-cancel",
-                            "Cancel",
+                            crate::i18n::tr(locale, "common.cancel"),
                             false,
                             t,
                             |s, _| {
@@ -3332,6 +3483,15 @@ mod tests {
         zoom_timeline_window(&mut state, 4.0, 0.5);
         assert_eq!(state.view_range_start, Some(seconds_ts(0)));
         assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
+    }
+
+    #[test]
+    fn filter_duration_labels_use_upstream_catalog_copy() {
+        assert_eq!(filter_duration_label(2.0, "en"), "2+ secs");
+        assert_eq!(filter_duration_label(120.0, "en"), "2+ mins");
+        assert_eq!(filter_duration_label(7200.0, "en"), "2+ hrs");
+        assert_eq!(filter_duration_label(30.0, "de"), "30+ Sek.");
+        assert_eq!(filter_duration_label(7200.0, "ja"), "2時間以上");
     }
 
     #[test]

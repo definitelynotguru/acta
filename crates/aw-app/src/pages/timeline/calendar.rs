@@ -646,6 +646,7 @@ pub(super) fn calendar_view(
     state: &super::State,
     width: f32,
     t: AwTheme,
+    locale: &str,
 ) -> El {
     let cal = &state.calendar;
     if cal.hidden {
@@ -728,7 +729,11 @@ pub(super) fn calendar_view(
         col()
             .w_full()
             .gap(3.0)
-            .child(text("Bucket:").font(type_::LABEL).color(t.text))
+            .child(
+                text(crate::i18n::tr(locale, "ui.calendar.bucket"))
+                    .font(type_::LABEL)
+                    .color(t.text),
+            )
             .child(select_menu(
                 "timeline-calendar-bucket",
                 selected_label,
@@ -748,17 +753,27 @@ pub(super) fn calendar_view(
         col()
             .w_full()
             .gap(3.0)
-            .child(text("Show:").font(type_::LABEL).color(t.text))
+            .child(
+                text(crate::i18n::tr(locale, "ui.calendar.show"))
+                    .font(type_::LABEL)
+                    .color(t.text),
+            )
             .child(select_menu(
                 "timeline-calendar-view",
                 match cal.view {
-                    CalendarGridView::Day => "Day",
-                    CalendarGridView::Week => "Week",
+                    CalendarGridView::Day => crate::i18n::tr(locale, "ui.calendar.day"),
+                    CalendarGridView::Week => crate::i18n::tr(locale, "ui.calendar.week"),
                 },
                 150.0,
                 vec![
-                    ("day".to_string(), "Day".to_string()),
-                    ("week".to_string(), "Week".to_string()),
+                    (
+                        "day".to_string(),
+                        crate::i18n::tr(locale, "ui.calendar.day").to_string(),
+                    ),
+                    (
+                        "week".to_string(),
+                        crate::i18n::tr(locale, "ui.calendar.week").to_string(),
+                    ),
                 ],
                 match cal.view {
                     CalendarGridView::Day => "day",
@@ -775,7 +790,7 @@ pub(super) fn calendar_view(
     );
     controls = controls.child(checkbox_row(
         "timeline-calendar-fit-active",
-        "Fit to active",
+        crate::i18n::tr(locale, "ui.calendar.fitActive"),
         cal.fit_to_active,
         t,
         |s, _| {
@@ -853,16 +868,26 @@ pub(super) fn calendar_view(
             .fill(rgb(255, 243, 205))
             .border_sides([0.0, 0.0, 1.0, 0.0], rgb(255, 238, 186))
             .child(
-                text("This will not appear in the production build (Not ready for production, still experimenting).")
-                    .font(type_::BODY)
-                    .color(rgb(133, 100, 4))
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
+                text(format!(
+                    "{} ({}).",
+                    crate::i18n::tr(locale, "ui.devOnly.notProduction"),
+                    crate::i18n::tr(locale, "ui.devOnly.timelineExperiment")
+                ))
+                .font(type_::BODY)
+                .color(rgb(133, 100, 4))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
             )
-            .child(button("timeline-calendar-hide-devonly", "Hide", false, t, |s, _| {
-                s.pages.timeline.calendar.hidden = true;
-            })),
+            .child(button(
+                "timeline-calendar-hide-devonly",
+                crate::i18n::tr(locale, "ui.devOnly.hide"),
+                false,
+                t,
+                |s, _| {
+                    s.pages.timeline.calendar.hidden = true;
+                },
+            )),
     );
     body = body.child(controls.mt(8.0));
     body = body.child(nav);
