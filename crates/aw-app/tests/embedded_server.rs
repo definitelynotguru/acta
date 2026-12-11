@@ -624,6 +624,64 @@ fn embedded_multidevice_union_uses_ordered_hosts_without_double_counting_overlap
 }
 
 #[test]
+fn embedded_multidevice_screentime_names_remap_bundle_ids() {
+    let (_tempdir, base_url) = spawn_test_server("multidevice-screentime");
+    let client = client_for(&base_url).expect("client");
+    let start = Utc::now() - Duration::hours(2);
+    let end = start + Duration::minutes(25);
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
+    create_bucket_for_host(&client, "aw-import-screentime_ios", "app", "ios");
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                start + Duration::minutes(1),
+                Duration::minutes(5),
+                data(&[("app", "Code".into()), ("title", "main.rs".into())]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            "aw-watcher-afk_lap",
+            vec![Event::new(
+                start,
+                Duration::minutes(20),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+    client
+        .insert_events(
+            "aw-import-screentime_ios",
+            vec![Event::new(
+                start + Duration::minutes(7),
+                Duration::minutes(4),
+                data(&[
+                    ("app", "com.apple.MobileSMS".into()),
+                    ("title", "Messages".into()),
+                ]),
+            )],
+        )
+        .expect("insert screentime");
+
+    let core = aw_app::api::fetch_core(&base_url, &core_request(Some("@all".into()), start, end))
+        .expect("fetch multidevice core");
+    let app_events = core.activity_query["window"]["app_events"]
+        .as_array()
+        .expect("app events array");
+    assert!(
+        app_events.iter().any(|event| {
+            event["data"]["app"] == "Messages"
+                && event["data"]["classname"] == "com.apple.MobileSMS"
+        }),
+        "ScreenTime bundle id was not remapped: {}",
+        core.activity_query
+    );
+}
+
+#[test]
 fn embedded_category_filter_includes_uncategorized_and_descendant_paths() {
     let (_tempdir, base_url) = spawn_test_server("category-filter");
     let client = client_for(&base_url).expect("client");

@@ -809,6 +809,94 @@ pub fn browser_only_activity_query(
     Ok(browser_result_shape(browser))
 }
 
+fn screentime_name_map(events: &[serde_json::Value]) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    for event in events {
+        let Some(data) = event.get("data").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        let Some(app) = data.get("app").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(title) = data.get("title").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        names
+            .entry(app.to_string())
+            .or_insert_with(|| title.to_string());
+    }
+    names
+}
+
+fn apply_screentime_names(events: &mut serde_json::Value, names: &HashMap<String, String>) {
+    let Some(events) = events.as_array_mut() else {
+        return;
+    };
+    for event in events {
+        let Some(data) = event
+            .get_mut("data")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(app) = data
+            .get("app")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if let Some(name) = names.get(&app) {
+            data.insert("classname".into(), serde_json::Value::String(app));
+            data.insert("app".into(), serde_json::Value::String(name.clone()));
+        }
+    }
+}
+
+/// Apply the upstream multidevice ScreenTime cosmetic remap. iOS events use
+/// the bundle identifier as `app` and the human-readable title as `title`; the
+/// lookup is deliberately best-effort because the activity result is already
+/// valid without it.
+fn apply_multidevice_screentime_names(
+    client: &AwClient,
+    screentime_buckets: &[String],
+    periods: &[(DateTime<Utc>, DateTime<Utc>)],
+    merged: &mut serde_json::Value,
+) {
+    if screentime_buckets.is_empty()
+        || merged
+            .pointer("/window/app_events")
+            .and_then(serde_json::Value::as_array)
+            .is_none()
+    {
+        return;
+    }
+    let query = crate::canonical_queries::screentime_names_query(screentime_buckets);
+    let Ok(chunks) = query_periods(client, &query, periods.to_vec()) else {
+        return;
+    };
+    let mut names = HashMap::new();
+    for result in &chunks {
+        if let Some(events) = result.as_array() {
+            for (app, title) in screentime_name_map(events) {
+                names.entry(app).or_insert(title);
+            }
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    for field in ["app_events", "app_cat_events", "title_events"] {
+        if let Some(events) = merged
+            .get_mut("window")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|window| window.get_mut(field))
+        {
+            apply_screentime_names(events, &names);
+        }
+    }
+}
+
 fn multidevice_activity_query(
     client: &AwClient,
     buckets: &HashMap<String, aw_models::Bucket>,
@@ -819,6 +907,12 @@ fn multidevice_activity_query(
     request: &CoreRequest,
 ) -> Result<serde_json::Value, String> {
     let (host_params, hosts_with_buckets) = build_multidevice_host_params(hosts, buckets);
+    let screentime_buckets = host_params
+        .values()
+        .filter_map(|params| params.android.as_ref())
+        .filter(|android| android.is_ios.unwrap_or(false))
+        .filter_map(|android| android.bid_android.clone())
+        .collect::<Vec<_>>();
     if hosts_with_buckets.is_empty() {
         return Ok(serde_json::Value::Null);
     }
@@ -839,8 +933,9 @@ fn multidevice_activity_query(
     };
     let query = crate::canonical_queries::multidevice_query(&params);
     let periods = split_calendar_periods(start, end, 1);
-    let chunks = query_periods(client, &query, periods)?;
+    let chunks = query_periods(client, &query, periods.clone())?;
     let mut merged = merge_full_desktop_results(&chunks);
+    apply_multidevice_screentime_names(client, &screentime_buckets, &periods, &mut merged);
     let cumulative = merged
         .pointer("/window/host_cumulative_durations")
         .and_then(serde_json::Value::as_array)
