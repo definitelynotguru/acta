@@ -60,9 +60,7 @@ pub struct AppState {
 }
 
 pub(crate) fn category_navigation_guard_needed(from: &Route, to: &Route, dirty: bool) -> bool {
-    dirty
-        && from != to
-        && matches!(from, Route::Settings { .. } | Route::CategoryBuilder)
+    dirty && from != to && matches!(from, Route::Settings { .. } | Route::CategoryBuilder)
 }
 
 fn confirm_unsaved_category_leave() -> bool {
@@ -73,7 +71,7 @@ fn confirm_unsaved_category_leave() -> bool {
     .button(rune::MessageButton::default_action("Leave"))
     .button(rune::MessageButton::cancel("Stay"))
     .show()
-    == Some(0)
+        == Some(0)
 }
 
 impl AppState {
@@ -105,11 +103,7 @@ impl AppState {
         self.set_route_with_confirmation(route, confirm_unsaved_category_leave);
     }
 
-    fn set_route_with_confirmation(
-        &mut self,
-        route: Route,
-        confirm_leave: impl FnOnce() -> bool,
-    ) {
+    fn set_route_with_confirmation(&mut self, route: Route, confirm_leave: impl FnOnce() -> bool) {
         if self.route == route {
             return;
         }
@@ -219,15 +213,16 @@ pub fn activity_route(host: &str) -> Route {
     }
 }
 
-pub fn configured_landing_route(settings: &serde_json::Value) -> Route {
-    let path = settings
-        .get("landingpage")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("/home");
-    match crate::routes::parse_route(path) {
-        Route::NotFound { .. } => Route::Home,
-        route => route,
-    }
+pub(crate) fn landing_route_for_local_path(path: Option<&str>) -> Route {
+    // Upstream's `/` redirect returns `localStorage.landingpage || '/home'`
+    // verbatim; even a corrupt custom value reaches the router (and therefore
+    // NotFound) rather than being silently corrected.
+    crate::routes::parse_route(path.unwrap_or("/home"))
+}
+
+pub fn cached_landing_route() -> Route {
+    let path = rune::prefs::Prefs::open("net.activitywatch.rune").get::<String>("landingpage");
+    landing_route_for_local_path(path.as_deref())
 }
 
 fn visible_clock_slot(now: f64) -> i64 {
@@ -338,19 +333,10 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.core_loader.take() {
         match result {
             Ok(core) => {
-                let landing = if s.landing_applied {
-                    None
-                } else {
-                    Some(configured_landing_route(&core.settings))
-                };
+                // Upstream's landing redirect is resolved from localStorage
+                // before settings load; a later server response never navigates
+                // the user away from the route they started on.
                 s.core = Load::Ready(core);
-                if let Some(route) = landing {
-                    s.landing_applied = true;
-                    if matches!(s.route, Route::Home) && route != Route::Home {
-                        s.set_route(route);
-                        s.force_refresh = true;
-                    }
-                }
                 crate::pages::settings::sync_clean_inputs(s);
             }
             Err(message) => {
@@ -786,7 +772,11 @@ pub(crate) fn resolve_locale(configured: &str, system: &'static str) -> String {
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
-    let shell = shell::shell(s, cx, theme(resolved_theme_dark(&setting, cx.system_dark())));
+    let shell = shell::shell(
+        s,
+        cx,
+        theme(resolved_theme_dark(&setting, cx.system_dark())),
+    );
     let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
     let locale = resolve_locale(&configured, crate::i18n::detect_system_locale());
     if crate::i18n::is_rtl_locale(&locale) {
@@ -991,7 +981,7 @@ pub fn spec() -> AppSpec<AppState> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppState, category_navigation_guard_needed, configured_landing_route,
+        AppState, category_navigation_guard_needed, landing_route_for_local_path,
         next_visible_clock_wake, resolve_locale, resolved_content_width, resolved_theme_dark,
         unsaved_category_close_response, visible_clock_slot,
     };
@@ -1137,28 +1127,16 @@ mod tests {
     }
 
     #[test]
-    fn configured_landing_route_uses_upstream_supported_paths() {
+    fn local_landing_redirect_preserves_even_unknown_paths_like_the_router() {
         assert_eq!(
-            configured_landing_route(&serde_json::json!({"landingpage": "/timeline"})),
+            landing_route_for_local_path(Some("/timeline")),
             Route::Timeline
         );
-        match configured_landing_route(
-            &serde_json::json!({"landingpage": "/activity/host%20one/view/"}),
-        ) {
-            Route::Activity { host, view_id, .. } => {
-                assert_eq!(host, "host one");
-                assert_eq!(view_id, None);
-            }
+        match landing_route_for_local_path(Some("/definitely-invalid")) {
+            Route::NotFound { path } => assert_eq!(path, "/definitely-invalid"),
             route => panic!("unexpected route: {route:?}"),
         }
-        assert_eq!(
-            configured_landing_route(&serde_json::json!({"landingpage": "/definitely-invalid"})),
-            Route::Home
-        );
-        assert_eq!(
-            configured_landing_route(&serde_json::json!({})),
-            Route::Home
-        );
+        assert_eq!(landing_route_for_local_path(None), Route::Home);
     }
 }
 

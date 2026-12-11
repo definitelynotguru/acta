@@ -1,8 +1,8 @@
 #![deny(unsafe_code)]
 
 use aw_app::lifecycle::{ModuleManager, ModuleRunState, ModuleSnapshot, ModuleStatusEvent};
+use aw_app::{AppState, free_port, server, spec};
 use aw_app::{app_config, app_profile, autostart, shell_logging};
-use aw_app::{free_port, server, spec, AppState};
 use rune::{App, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use std::time::{Duration, Instant};
 
@@ -948,6 +948,8 @@ fn main() {
     }
     app.init(move || {
         let mut state = AppState::new(server_url);
+        state.set_route(aw_app::cached_landing_route());
+        state.landing_applied = true;
         aw_app::updater_ui::configure(&mut state, update_auto_download);
         if let Some(embedded_server) = embedded_server {
             state.with_embedded_server(embedded_server)
