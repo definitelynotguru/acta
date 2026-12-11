@@ -2,13 +2,13 @@ use std::sync::OnceLock;
 
 use crate::theme::awtype as type_;
 use rune::{
-    Cursor, Cx, El, Icon, Pixels, ScrollSpec, Tx, col, el, hairline, icon, row, spacer, text,
+    col, el, hairline, icon, row, spacer, text, Cursor, Cx, El, Icon, Pixels, ScrollSpec, Tx,
 };
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 use crate::routes::{Route, SettingsGroup};
 use crate::theme::AwTheme;
-use crate::{AppState, activity_route};
+use crate::{activity_route, AppState};
 
 static CALENDAR_DAY: Icon = Icon::svg(
     "calendar-day",
@@ -459,13 +459,39 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
         )
 }
 
-fn footer_link(label: &'static str, glyph: &'static Icon, t: AwTheme) -> El {
+fn footer_links() -> [(&'static str, &'static str); 7] {
+    [
+        ("Twitter", "https://twitter.com/ActivityWatchIt"),
+        ("GitHub", "https://github.com/ActivityWatch"),
+        ("Reddit", "https://www.reddit.com/r/activitywatch/"),
+        ("Donate", "https://activitywatch.net/donate/"),
+        (
+            "Report a bug",
+            "https://github.com/ActivityWatch/activitywatch/issues/new/choose",
+        ),
+        ("Ask for help", "https://forum.activitywatch.net/c/support"),
+        (
+            "Vote on features",
+            "https://forum.activitywatch.net/c/features",
+        ),
+    ]
+}
+
+fn footer_link(label: &'static str, url: &'static str, glyph: &'static Icon, t: AwTheme) -> El {
     let color = t.primary.alpha(0.8);
     row()
         .center_y()
         .child(icon(glyph, 16.0).color(color).ml(4.0).mr(4.0))
         .child(text(label).font(type_::FOOTER_LINK).color(color))
         .cursor(Cursor::Pointer)
+        .role("link")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .on_press(move |_s: &mut AppState, tx: &mut Tx| {
+            let _ = tx.open_url(url);
+        })
 }
 
 pub fn footer(s: &AppState, t: AwTheme) -> El {
@@ -485,7 +511,21 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                 .w_full()
                 .center_y()
                 .child(text("Made with").font(type_::FOOTER).color(t.footer_text))
-                .child(icon(&HEART, 12.0).color(t.footer_heart).ml(7.0).mr(5.0))
+                .child(
+                    icon(&HEART, 12.0)
+                        .color(t.footer_heart)
+                        .ml(7.0)
+                        .mr(5.0)
+                        .cursor(Cursor::Pointer)
+                        .role("link")
+                        .label("Donate")
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                            let _ = tx.open_url("https://activitywatch.net/donate/");
+                        }),
+                )
                 .child(
                     text("by the ActivityWatch developers")
                         .font(type_::FOOTER)
@@ -528,18 +568,33 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                     row()
                         .gap(16.0)
                         .center_y()
-                        .child(footer_link("Twitter", &TWITTER, t))
-                        .child(footer_link("GitHub", &GITHUB, t))
-                        .child(footer_link("Reddit", &REDDIT, t))
-                        .child(footer_link("Donate", &HAND_HOLDING_HEART, t)),
+                        .child(footer_link("Twitter", footer_links()[0].1, &TWITTER, t))
+                        .child(footer_link("GitHub", footer_links()[1].1, &GITHUB, t))
+                        .child(footer_link("Reddit", footer_links()[2].1, &REDDIT, t))
+                        .child(footer_link(
+                            "Donate",
+                            footer_links()[3].1,
+                            &HAND_HOLDING_HEART,
+                            t,
+                        )),
                 )
                 .child(
                     row()
                         .gap(16.0)
                         .center_y()
-                        .child(footer_link("Report a bug", &BUG, t))
-                        .child(footer_link("Ask for help", &QUESTION_CIRCLE, t))
-                        .child(footer_link("Vote on features", &VOTE_YEA, t)),
+                        .child(footer_link("Report a bug", footer_links()[4].1, &BUG, t))
+                        .child(footer_link(
+                            "Ask for help",
+                            footer_links()[5].1,
+                            &QUESTION_CIRCLE,
+                            t,
+                        ))
+                        .child(footer_link(
+                            "Vote on features",
+                            footer_links()[6].1,
+                            &VOTE_YEA,
+                            t,
+                        )),
                 ),
         )
 }
@@ -596,4 +651,25 @@ pub fn section_title(title: impl Into<String>, t: AwTheme) -> El {
 
 pub fn divider(t: AwTheme) -> El {
     hairline(t.border_light).w_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::footer_links;
+
+    #[test]
+    fn footer_links_match_upstream_destinations() {
+        let links = footer_links();
+        assert_eq!(links.len(), 7);
+        assert_eq!(links[0].1, "https://twitter.com/ActivityWatchIt");
+        assert_eq!(links[1].1, "https://github.com/ActivityWatch");
+        assert_eq!(links[2].1, "https://www.reddit.com/r/activitywatch/");
+        assert_eq!(links[3].1, "https://activitywatch.net/donate/");
+        assert_eq!(
+            links[4].1,
+            "https://github.com/ActivityWatch/activitywatch/issues/new/choose"
+        );
+        assert_eq!(links[5].1, "https://forum.activitywatch.net/c/support");
+        assert_eq!(links[6].1, "https://forum.activitywatch.net/c/features");
+    }
 }
