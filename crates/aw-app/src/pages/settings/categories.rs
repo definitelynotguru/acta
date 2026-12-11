@@ -54,6 +54,38 @@ fn request_setting_write(loader: &Latest<SettingWriteAnswer>, input: SettingWrit
     });
 }
 
+fn uses_upstream_local_cache(key: &str) -> bool {
+    // Upstream always mirrors theme and landingpage to localStorage because
+    // they are needed before settings load; locale has its own immediate cache.
+    matches!(key, "theme" | "landingpage" | "locale")
+}
+
+pub(crate) fn local_storage_value(value: &Value) -> String {
+    match value {
+        Value::String(value) => value.clone(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        other => serde_json::to_string(other).unwrap_or_else(|_| "null".into()),
+    }
+}
+
+fn read_local_setting(key: &str) -> Option<Value> {
+    if !uses_upstream_local_cache(key) {
+        return None;
+    }
+    rune::prefs::Prefs::open("net.activitywatch.rune")
+        .get::<String>(key)
+        .filter(|raw| raw != "null")
+        .map(Value::String)
+}
+
+fn write_local_setting(key: &str, value: &Value) {
+    if uses_upstream_local_cache(key) {
+        let mut prefs = rune::prefs::Prefs::open("net.activitywatch.rune");
+        let _ = prefs.set(key, &local_storage_value(value));
+    }
+}
+
 /// Write a settings key off the UI thread. Upstream settings writes are
 /// optimistic, so the override is visible immediately; if the server write
 /// fails, `apply_settings_write_answer` removes exactly this optimistic value
@@ -65,6 +97,7 @@ pub fn write_setting(s: &mut AppState, key: &str, value: Value) {
         key: key.to_string(),
         value,
     };
+    write_local_setting(&input.key, &input.value);
     s.pages
         .settings
         .overrides
@@ -82,6 +115,7 @@ pub fn effective(s: &AppState, key: &str) -> Value {
     }
     s.core_ready()
         .and_then(|core| core.settings.get(key).cloned())
+        .or_else(|| read_local_setting(key))
         .unwrap_or(Value::Null)
 }
 
@@ -2054,6 +2088,14 @@ mod tests {
             .insert("select_keys".into(), json!(["app", "app", ""]));
         assert_eq!(c.priority(), Some(3));
         assert_eq!(c.select_keys(), Some(vec!["app".to_string()]));
+    }
+
+    #[test]
+    fn local_storage_serializes_scalars_like_upstream() {
+        assert_eq!(super::local_storage_value(&json!("dark")), "dark");
+        assert_eq!(super::local_storage_value(&json!(false)), "false");
+        assert_eq!(super::local_storage_value(&json!(100)), "100");
+        assert_eq!(super::local_storage_value(&json!({"a": 1})), r#"{"a":1}"#);
     }
 
     #[test]
