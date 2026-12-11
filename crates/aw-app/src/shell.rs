@@ -628,7 +628,6 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
     col()
         .key("footer")
         .w_full()
-        .max_w(1140.0)
         .px(15.0)
         .pt(16.0)
         .pb(26.0)
@@ -770,7 +769,17 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .child(crate::pages::notifications::view(s, t))
                                 .child(content),
                         )
-                        .child(footer(s, t))
+                })
+                .child({
+                    // Upstream's footer is a separate Bootstrap `.container`,
+                    // not part of the contentWidth-controlled `.aw-content`.
+                    let mut footer_container = col().key("footer-container").w_full();
+                    if let Some(max_width) =
+                        crate::resolved_content_width(0.0, false, cx.window_size().0)
+                    {
+                        footer_container = footer_container.max_w(max_width);
+                    }
+                    footer_container.child(footer(s, t))
                 }),
         );
     rune_kit::root(frame, overlays)
