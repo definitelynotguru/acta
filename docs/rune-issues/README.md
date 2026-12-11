@@ -37,7 +37,17 @@ Issue-ready draft: `issue-ready/root-text-scale.md`. Compile-fail reproduction: 
 
 Suggested upstream issue type: feature request for an app-local root text scale/rem-like typography unit independent of page zoom, or public tree/font-style traversal sufficient for applications to implement one.
 
-### 4. No public shaped text-on-a-path layout
+### 4. `Latest` cannot expose landed-but-untaken answers to headless settle logic
+
+Evidence: `Latest::is_pending()` becomes false for every `Request::Settled(_)`, including a settled answer that has not been consumed with `take()`. No public API exposes the untaken-answer state, so `App::settle_ready` predicates can capture stale loading UI when a worker finishes before the first captured frame.
+
+Port impact: asynchronous scenes need duplicate request/answer bookkeeping outside every `Latest` to make `--settle` deterministic. Acta hit this in CategoryBuilder before adding route-level state tracking.
+
+Issue-ready draft: `issue-ready/latest-settle-visibility.md`. Compile-fail reproduction: `repros/latest-settle-visibility`.
+
+Suggested upstream issue type: feature request or API defect fix exposing untaken-answer state, or settle integration that accounts for it.
+
+### 5. No public shaped text-on-a-path layout
 
 Evidence: Rune can rotate an entire text element but exposes no SVG `textPath` equivalent and no public shaped-glyph/advancement API sufficient for applications to implement curved text exactly.
 

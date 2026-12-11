@@ -48,6 +48,11 @@ def delete_bucket(bucket):
         if err.code != 404:
             raise
 
+# Pin the theme instead of depending on the host browser or OS appearance.
+# Upstream's default is `auto`, which makes otherwise identical screenshots
+# incomparable across light/dark system-theme changes.
+req("POST", "/settings/theme", "light")
+
 # The stopwatch page auto-creates this hostless bucket in real upstream use.
 # Create it explicitly so a fresh oracle database and a reused one capture the
 # same deterministic "seeded/used install" state.

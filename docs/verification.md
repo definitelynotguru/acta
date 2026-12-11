@@ -1,50 +1,41 @@
 # Verification
 
-Current verification status for the parity port. This file is intentionally conservative: a passing check here does not imply full upstream parity.
+Current verification status for the Acta parity port. This file is conservative: a passing check does not by itself prove complete upstream interaction or platform parity.
 
 ## Static, unit, and integration checks
+
+Recommended validation commands:
 
 ```sh
 cargo fmt --all -- --check
 cargo check --workspace
 cargo test --workspace
 cargo test -p aw-app --test embedded_server
+cargo test -p aw-app --test api_matrix
+tools/check-i18n.py
+make -C packaging validate
 ```
 
-Latest central results:
+Latest central results on this VM:
 
-- `cargo check -p aw-app`: passed after the first UI/watcher workflow wave.
-- `cargo test -p aw-client-rust --lib`: 30 passed.
-- `cargo test -p aw-watcher-afk`: 25 passed.
-- `cargo test -p aw-watcher-window`: 37 passed.
-- `cargo test -p aw-watcher-input`: 17 passed.
-- `cargo test -p aw-app --lib`: 116 passed centrally after the canonical/privacy/lifecycle/sync/settings-validation additions.
-- `cargo test -p aw-server --test api privacy`: vendored server-side privacy ingestion test passed.
-- `cargo test -p aw-app sync_integration --lib`: 9 passed.
-- `cargo test -p aw-app pages::home --lib`: 4 passed.
-- `cargo test -p aw-app canonical_queries`: 35 passed after adversarial canonical-query validation.
-- `embedded_server_serves_full_activitywatch_api`: passed.
-- `embedded_server_preserves_core_activitywatch_contracts`: passed.
-- `controlled_embedded_server_shutdown_stops_listening`: passed.
-- `fetch_core_selects_requested_activity_period`: passed.
-- The vendored upstream `api_tests::test_bucket` dependency-drift failure is fixed test-only by accepting both Rocket 0.5.1 and correct Rocket 0.5.4 empty-body behavior; both duplicate-bucket assertions now pass. Full `cargo test --workspace` still needs a clean post-workflow run.
+- `cargo fmt --all -- --check`: passed after the final formatting cleanup.
+- `cargo check --workspace`: passed.
+- `cargo test --workspace`: **1304 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test -p aw-app --lib`: **462 passed, 0 failed**.
+- `cargo test -p aw-app --test embedded_server`: **18 passed, 0 failed**.
+- `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
+- `tools/check-i18n.py`: passed with **642 direct keys, 62 interpolation calls, and 16 locale catalogs** (`en.json` has 860 keys; translated upstream catalogs have 844, with English fallback for the Acta/native additions).
+- `make -C packaging validate`: passed; ShellCheck was unavailable, so the validator used `bash -n` plus its structural/package-layout checks.
 
-The embedded contract tests cover server info, bucket create/get/list/delete, event insert/read/count/limit/single-event get/delete, heartbeat merging, bucket and global export, settings get/set, a canonical desktop query, a canonical editor query, controlled shutdown, and period-scoped core loading.
+The API matrix covers bucket CRUD/error shapes, event CRUD/ranges/order/limits/single-event operations, heartbeat edge cases, import tolerance/duplicate semantics/export shape, settings missing/delete/type replacement, query success/error/cache invalidation, CORS/host-header behavior, and the default/API-key authentication surface.
+
+The embedded contract tests additionally cover server info, bucket create/get/list/delete, heartbeat merging, bucket/global export, canonical desktop/editor queries, controlled startup/shutdown, period-scoped core loading, multidevice behavior, category descendants, large All-time bucket ranges, and custom/out-of-standard bucket widening.
 
 ## Canonical query generation
 
-`crates/aw-app/src/canonical_queries.rs` is a Rust port of upstream `aw-webui/src/queries.ts`. Unit tests cover:
+`crates/aw-app/src/canonical_queries.rs` is a Rust port of upstream `aw-webui/src/queries.ts`. Focused tests cover semicolons inside quoted category regexes, Android versus iOS merge keys, empty AFK bucket behavior, category filtering and stopwatch union, browser regex escaping, multidevice hostname suffix collisions, full desktop response shape, browser-search numeric suffixes, and canonical editor/screentime/app query builders.
 
-- semicolons inside quoted category regexes;
-- Android versus iOS merge keys;
-- empty AFK bucket behavior;
-- category filtering and stopwatch union;
-- browser regex escaping;
-- multidevice hostname suffix collisions;
-- full desktop response shape;
-- browser-search numeric suffixes.
-
-A representative generated full-desktop query was compared with the upstream TypeScript output. The only exact-string difference observed was JSON object key order inside serialized category rules, which is not semantic query behavior. A broader oracle corpus is still pending.
+A representative generated full-desktop query was compared with the upstream TypeScript output. The only exact-string difference observed was JSON object key order inside serialized category rules, which is not semantic query behavior. Executable canonical-query behavior is covered through embedded-server and API-matrix tests rather than a separate large oracle corpus.
 
 ## Embedded performance smoke
 
@@ -57,10 +48,10 @@ cargo test -p aw-app --test performance -- --ignored --nocapture
 Latest local measurement on this VM, using 1000 inserted window events and one long not-AFK interval:
 
 ```text
-startup_ms=43.6 insert_1000_ms=17.0 canonical_query_mean_ms=2.6 shutdown_ms=0.5
+startup_ms=40.1 insert_1000_ms=18.6 canonical_query_mean_ms=3.7 shutdown_ms=0.5
 ```
 
-These are smoke baselines, not benchmark conclusions. They measure a small deterministic fixture through loopback HTTP with debug builds.
+These are smoke baselines, not benchmark conclusions. They measure a small deterministic fixture through loopback HTTP with debug builds. Shutdown still prints upstream datastore-worker `RecvError` noise after the successful graceful close.
 
 ## Visual oracle workflow
 
@@ -76,37 +67,36 @@ tools/render-scenes.sh /tmp/aw-rune-scenes
 tools/visual-parity.sh /tmp/aw-visual-report
 ```
 
-The oracle fixture is deterministic. It seeds the same event set on 2026-12-10 and the current local date, uses exact event durations rather than heartbeat cadence accidents, and captures the Activity route at `/activity/oracle-host/day/2026-12-10`. Capture uses Playwright driving the installed Chrome so asynchronous Vue data loads complete before screenshots.
+The oracle fixture seeds the same event set on 2026-12-10 and the current local date, uses exact event durations rather than heartbeat cadence accidents, and captures the Activity route at `/activity/oracle-host/day/2026-12-10`. It now explicitly writes `theme: "light"` because upstream's default `auto` theme otherwise makes screenshots depend on the host OS appearance.
 
 The comparison normalizes exact 2x retina Rune screenshots before pixel diffing. Pixel metrics are regression signals only; they do not prove content, interaction, accessibility, or state parity.
 
-Latest expanded-scene baseline after the shared-VM visual-polish wave (the expanded oracle now covers bucket detail, report, alerts, category builder, work report, billing, AI summary, dev, and not-found in addition to the original routes):
+Latest comparison after localization integration, complete All-time loading, asynchronous CategoryBuilder settling, and explicit light-theme seeding:
 
 | Scene | Changed pixels | Mean channel error |
 |---|---:|---:|
-| activity | 11.13% | 8.47 |
-| ai-summary | 11.79% | 8.83 |
-| alerts | 8.67% | 6.05 |
-| billing | 5.94% | 4.70 |
-| bucket-detail | 26.00% | 16.84 |
-| buckets | 18.81% | 8.93 |
-| category-builder | 8.28% | 8.38 |
-| dev | 2.46% | 1.75 |
-| graph | 4.29% | 2.53 |
-| home | 13.71% | 12.96 |
-| not-found | 2.66% | 2.02 |
-| query | 7.57% | 5.90 |
-| report | 6.83% | 4.56 |
-| search | 2.75% | 1.66 |
-| settings | 9.48% | 8.21 |
-| stopwatch | 4.19% | 3.56 |
-| timeline | 10.03% | 6.99 |
-| timespiral | 5.95% | 4.06 |
-| trends | 10.26% | 8.36 |
-| work-report | 6.71% | 5.61 |
+| activity | 13.89% | 10.94 |
+| ai-summary | 11.75% | 8.77 |
+| alerts | 8.63% | 5.98 |
+| billing | 5.37% | 4.47 |
+| bucket-detail | 20.77% | 13.31 |
+| buckets | 16.29% | 7.89 |
+| category-builder | 8.25% | 8.31 |
+| dev | 2.42% | 1.69 |
+| graph | 4.25% | 2.46 |
+| home | 11.60% | 10.46 |
+| not-found | 2.57% | 1.79 |
+| query | 7.54% | 5.83 |
+| report | 6.79% | 4.33 |
+| search | 2.72% | 1.60 |
+| settings | 9.45% | 8.14 |
+| stopwatch | 4.16% | 3.50 |
+| timeline | 14.94% | 9.72 |
+| timespiral | 5.78% | 3.83 |
+| trends | 9.61% | 7.12 |
+| work-report | 6.35% | 5.45 |
 
-
-These metrics are regression signals rather than parity proof: unchanged rows can still hide interaction/state differences, and improved rows remain affected by icon geometry, upstream image-asset quirks, viewport scaling, and text rasterization. The largest remaining pixel differences are bucket-detail/buckets/home/activity, mostly table density, exact icon geometry, wrapping, and visualization details. Category Builder's prior substantive copy/query mismatch was corrected in the visual-polish wave.
+Average changed pixels: **8.66%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/timeline/activity, mostly table density, exact icon geometry, wrapping, timeline geometry, and visualization details. Category Builder now settles to real uncategorized-word results instead of a transient loading state.
 
 ## Rune headless rendering
 
@@ -116,28 +106,23 @@ Example:
 cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /tmp/aw-rune-activity.png --settle
 ```
 
-`tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. The current Activity scene renders successfully headlessly. Latest observed first frame was about 125 ms in a debug build, with no post-first-frame over-budget frames in the one-frame headless run.
-
+`tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over logical loading state and its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. During final validation this exposed a Rune API gap: `Latest::is_pending()` becomes false when an answer lands but before `take()` consumes it, with no public untaken-answer visibility. The issue-ready report is `docs/rune-issues/issue-ready/latest-settle-visibility.md`.
 
 ## Recent shell/server validation
 
-- `cargo test -p aw-app --lib`: 137 passed.
-- `cargo test -p aw-app --bin aw-app`: 7 passed.
-- `cargo test -p aw-app --test embedded_server`: 5 passed, including import/re-import identity and explicit daemon shutdown-trigger coverage.
-- `cargo test -p aw-server`: 108 unit, 9 integration, 31 API, 1 additional integration, and 4 archive tests passed.
-- `cargo test -p aw-sync`: all unit, integration, and roundtrip suites passed after disabling meaningless rustdoc harness generation for the upstream `rlib` + `cdylib` layout.
-- `cargo test -p aw-notify-rs`: 22 passed.
-- Manual daemon smoke: isolated temporary `HOME`, `--daemon --port 15880` served `/api/0/info`, then exited on SIGTERM after the explicit graceful-shutdown fix.
-- Vendored `awatcher`: `cargo check --target x86_64-unknown-linux-gnu` passes using zig as a cross C toolchain; packaging validation covers staging it as `aw-awatcher`.
+- Vendored upstream crate suites are included in the workspace result above.
+- Vendored `awatcher`: Linux-target cross-compile checking has passed using zig as a cross C toolchain; packaging validation covers staging it as `aw-awatcher`.
+- Updater install logic has unit coverage for macOS app bundles, raw/tarred AppImages, Linux deb/rpm privilege installation, and Windows NSIS/MSI zip/exe installer handoff; the exact installer module compile-checks for `x86_64-pc-windows-msvc`.
+- Manual daemon smoke previously confirmed isolated-profile startup, `/api/0/info`, and SIGTERM shutdown behavior.
 
 ## Known unverified or incomplete areas
 
-- Full upstream route interaction/state parity.
-- Category-by-period timeline query behavior.
-- Multidevice, Android/iOS, browser-only, and analysis-context query integration.
-- Watcher runtime behavior on real platforms and permission onboarding.
-- Autostart, packaging, notifications, and sync UI integration; tray module lifecycle is implemented and unit-tested but still needs a real desktop/runtime matrix.
-- Browser/editor/input producer completion.
-- Import/export UI validation, large-database behavior, API error matrix, and CORS/host matrix; loopback API-key bootstrap now matches the Python client behavior and has client unit coverage.
-- Interactive input, keyboard/focus, clipboard, drag/drop, and accessibility behavior beyond static scenes.
-- Controlled shutdown passes its port-close and daemon-trigger tests, but datastore worker shutdown still logs upstream `RecvError` noise.
+- Real desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution on macOS, Windows, and Linux.
+- Production release signing keys, notarization/Authenticode, updater feed publication, and runtime validation of the installer handoff paths.
+- Linux deb/rpm updater artifact collection is modeled, but packaging scripts do not yet build those formats.
+- Browser/editor watcher producers themselves remain outside the native port; their upstream bucket shapes and canonical query consumption are preserved.
+- Custom server-hosted HTML visualizations cannot be embedded in place because Rune has no public embedded webview surface; Acta opens them externally instead.
+- Upstream root-font `textSize` behavior is approximated with Rune page zoom; exact rem-only scaling is blocked by the documented Rune root-text-scale gap.
+- Timespiral curved date labels are approximated because Rune has no public shaped text-on-a-path layout.
+- Deep keyboard/focus/clipboard/drag/accessibility behavior is implemented in many controls but has not been exhaustively oracle-tested interactively.
+- Large-database/progress behavior and long-running real-world watcher operation need further profiling beyond the deterministic smoke fixtures.
