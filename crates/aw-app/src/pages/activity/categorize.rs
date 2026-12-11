@@ -211,6 +211,37 @@ pub fn color_for_category(classes: &[ClassRule], path: &[String], uncategorized:
     uncategorized
 }
 
+/// Display label for one stored category path segment. Stored category names
+/// remain English because they are rule identity; upstream translates only the
+/// install-default segments at read-only presentation boundaries.
+pub fn category_segment_label(locale: &str, segment: &str) -> String {
+    let key = match segment {
+        "Audio" => Some("categoryNames.audio"),
+        "Comms" => Some("categoryNames.comms"),
+        "Email" => Some("categoryNames.email"),
+        "Games" => Some("categoryNames.games"),
+        "IM" => Some("categoryNames.im"),
+        "Image" => Some("categoryNames.image"),
+        "Media" => Some("categoryNames.media"),
+        "Music" => Some("categoryNames.music"),
+        "Programming" => Some("categoryNames.programming"),
+        "Social Media" => Some("categoryNames.socialMedia"),
+        "Uncategorized" => Some("common.uncategorized"),
+        "Video" => Some("categoryNames.video"),
+        "Work" => Some("categoryNames.work"),
+        _ => None,
+    };
+    key.map(|key| crate::i18n::tr(locale, key).to_string())
+        .unwrap_or_else(|| segment.to_string())
+}
+
+pub fn category_path_label(locale: &str, path: &[String]) -> String {
+    path.iter()
+        .map(|segment| category_segment_label(locale, segment))
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,7 +253,11 @@ mod tests {
             {"name":["Comms"],"rule":{"type":"none"},"data":{"color":"#9FF"}}
         ]});
         let classes = load_classes(&settings);
-        assert!(classes.iter().any(|class| class.name == ["Work", "Programming"]));
+        assert!(
+            classes
+                .iter()
+                .any(|class| class.name == ["Work", "Programming"])
+        );
         assert!(classes.iter().any(|class| class.name == ["Work"]));
         assert_eq!(
             color_for_category(&classes, &["Comms".into()], rgb(0xcc, 0xcc, 0xcc)),
@@ -249,5 +284,16 @@ mod tests {
             score_for_category(&classes, &["Work".into(), "Programming".into()]),
             10.0
         );
+    }
+
+    #[test]
+    fn category_labels_translate_defaults_without_rewriting_custom_names() {
+        assert_eq!(category_segment_label("de", "Work"), "Arbeit");
+        assert_eq!(
+            category_path_label("de", &["Work".into(), "Programming".into()]),
+            "Arbeit > Programmierung"
+        );
+        assert_eq!(category_segment_label("de", "Custom"), "Custom");
+        assert_eq!(category_segment_label("en", "Social Media"), "Social Media");
     }
 }

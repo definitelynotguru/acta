@@ -105,19 +105,25 @@ fn checkbox(checked: bool, t: AwTheme) -> El {
 
 /// The Category Tree visualization: expandable rows per category with
 /// durations, and a working "Show percent" checkbox.
-pub fn category_tree(nodes: &[CatNode], show_percent: bool, expanded: &[String], t: AwTheme) -> El {
+pub fn category_tree(
+    nodes: &[CatNode],
+    show_percent: bool,
+    expanded: &[String],
+    locale: &str,
+    t: AwTheme,
+) -> El {
     let total = nodes.iter().map(|n| n.seconds).sum::<f64>().max(1.0);
     let mut list = col().w_full();
     if nodes.is_empty() {
         list = list.child(
-            text("(no data)")
+            text(crate::i18n::tr(locale, "visualizations.noData"))
                 .font(TextStyle::new(20.0, 400.0).lh(24.0))
                 .color(crate::theme::rgb(153, 153, 153))
                 .py(6.0),
         );
     }
     for node in nodes {
-        list = render_node(list, node, 0, total, show_percent, expanded, t);
+        list = render_node(list, node, 0, total, show_percent, expanded, locale, t);
     }
     list.child(hairline(crate::theme::rgb(229, 229, 229)).w_full().mt(16.0))
         .child(
@@ -127,12 +133,12 @@ pub fn category_tree(nodes: &[CatNode], show_percent: bool, expanded: &[String],
                 .center_y()
                 .child(checkbox(show_percent, t))
                 .child(
-                    text("Show percent")
+                    text(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
                         .font(TREE_TEXT)
                         .color(t.text)
                         .key("cat-tree-show-percent")
                         .role("checkbox")
-                        .label("Show percent")
+                        .label(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
                         .focusable(true)
                         .focus_on_press()
                         .press_on_return()
@@ -151,6 +157,7 @@ fn render_node(
     total: f64,
     show_percent: bool,
     expanded: &[String],
+    locale: &str,
     t: AwTheme,
 ) -> El {
     let path_key = node.path.join(">");
@@ -162,6 +169,7 @@ fn render_node(
         format_duration(node.seconds)
     };
     let key = format!("cat-tree-{path_key}");
+    let display_name = super::categorize::category_segment_label(locale, &node.name);
     let mut label = row().items_start();
     if has_children {
         label = label
@@ -186,7 +194,7 @@ fn render_node(
             .child(el().w(17.6));
     }
     label = label.child(
-        text(node.name.clone())
+        text(display_name.clone())
             .font(TREE_TEXT)
             .color(t.text)
             .w((232.0 - depth as f32 * 20.2).max(70.0))
@@ -202,7 +210,7 @@ fn render_node(
             .pl(depth as f32 * 20.2)
             .key(key)
             .role(if has_children { "button" } else { "text" })
-            .label(node.name.clone())
+            .label(display_name)
             .focusable(has_children)
             .focus_on_press()
             .press_on_return()
@@ -227,7 +235,16 @@ fn render_node(
     );
     if is_expanded {
         for child in &node.children {
-            list = render_node(list, child, depth + 1, total, show_percent, expanded, t);
+            list = render_node(
+                list,
+                child,
+                depth + 1,
+                total,
+                show_percent,
+                expanded,
+                locale,
+                t,
+            );
         }
     }
     list
@@ -371,10 +388,10 @@ fn collect_sunburst_labels(
 /// Data-driven port of `vue-d3-sunburst`: proportional arcs on a square-root
 /// radial scale, including the hidden white "All" root that leaves the central
 /// hole and the radially-oriented fitted category labels.
-pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], t: AwTheme) -> El {
+pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwTheme) -> El {
     if nodes.is_empty() {
         return col().key("cat-sunburst").child(
-            text("(no data)")
+            text(crate::i18n::tr(locale, "visualizations.noData"))
                 .font(TextStyle::new(20.0, 400.0).lh(24.0))
                 .color(crate::theme::rgb(153, 153, 153))
                 .py(6.0),

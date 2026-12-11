@@ -485,6 +485,7 @@ fn update_element_props(
 }
 
 pub struct ActivityData<'a> {
+    pub locale: &'a str,
     pub core: &'a CoreData,
     pub server_url: &'a str,
     pub host: &'a str,
@@ -622,6 +623,7 @@ fn simple_bars(
     usage: &[Usage],
     colors: Vec<Color>,
     limit: usize,
+    locale: &str,
     t: AwTheme,
     more: impl Fn(&mut AppState, &mut Tx) + 'static,
     less: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -634,6 +636,7 @@ fn simple_bars(
             limit,
             with_limit: true,
         },
+        locale,
         t,
         more,
         less,
@@ -644,7 +647,13 @@ fn category_bars(data: &ActivityData<'_>, state: &super::State, t: AwTheme) -> E
     let usage: Vec<Usage> = data
         .category_usage
         .iter()
-        .map(|(usage, _)| usage.clone())
+        .map(|(usage, path)| {
+            let mut usage = usage.clone();
+            // Category identity remains the stored English path; upstream
+            // translates only this read-only summary label.
+            usage.key = super::categorize::category_path_label(data.locale, path);
+            usage
+        })
         .collect();
     let colors = data
         .category_usage
@@ -656,6 +665,7 @@ fn category_bars(data: &ActivityData<'_>, state: &super::State, t: AwTheme) -> E
         &usage,
         colors,
         state.limit_categories,
+        data.locale,
         t,
         |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_categories += 5,
         |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_categories = 5,
@@ -664,7 +674,7 @@ fn category_bars(data: &ActivityData<'_>, state: &super::State, t: AwTheme) -> E
 
 fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     if data.category_usage.is_empty() {
-        return text("No data")
+        return text(crate::i18n::tr(data.locale, "visualizations.noData"))
             .font(type_::BODY)
             .color(t.text_muted)
             .py(6.0);
@@ -708,11 +718,14 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         .w_full()
         .gap(8.0)
         .child(
-            text("Score for selected period")
-                .font(type_::LABEL)
-                .color(t.text_muted)
-                .align(Align::Center)
-                .w_full(),
+            text(format!(
+                "{} selected period",
+                crate::i18n::tr(data.locale, "ui.score.for")
+            ))
+            .font(type_::LABEL)
+            .color(t.text_muted)
+            .align(Align::Center)
+            .w_full(),
         )
         .child(
             text(format!(
@@ -732,8 +745,9 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     if total_time > 0.0 {
         out = out.child(
             text(format!(
-                "{:.1}% productive",
-                productive_time / total_time * 100.0
+                "{:.1}% {}",
+                productive_time / total_time * 100.0,
+                crate::i18n::tr(data.locale, "ui.score.productive")
             ))
             .font(type_::LABEL)
             .color(t.text_muted)
@@ -741,47 +755,64 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             .w_full(),
         );
     }
-    out = out
-        .child(hairline(t.border_light).w_full())
-        .child(text("Top productive").font(type_::LABEL).color(t.text));
+    out = out.child(hairline(t.border_light).w_full()).child(
+        text(crate::i18n::tr(data.locale, "ui.score.topProductive"))
+            .font(type_::LABEL)
+            .color(t.text),
+    );
     if productive.is_empty() {
         out = out.child(
-            text("No productive categories in this period.")
+            text(crate::i18n::tr(data.locale, "ui.score.noProductive"))
                 .font(type_::LABEL)
                 .color(t.text_muted),
         );
     }
     for (usage, path, _, total) in productive {
-        out = out.child(score_row(&path, total, true, usage.seconds, t));
+        out = out.child(score_row(data.locale, &path, total, true, usage.seconds, t));
     }
-    out = out
-        .child(hairline(t.border_light).w_full())
-        .child(text("Top distracting").font(type_::LABEL).color(t.text));
+    out = out.child(hairline(t.border_light).w_full()).child(
+        text(crate::i18n::tr(data.locale, "ui.score.topDistracting"))
+            .font(type_::LABEL)
+            .color(t.text),
+    );
     if distracting.is_empty() {
         out = out.child(
-            text("No distracting categories in this period.")
+            text(crate::i18n::tr(data.locale, "ui.score.noDistracting"))
                 .font(type_::LABEL)
                 .color(t.text_muted),
         );
     }
     for (usage, path, _, total) in distracting {
-        out = out.child(score_row(&path, total, false, usage.seconds, t));
+        out = out.child(score_row(
+            data.locale,
+            &path,
+            total,
+            false,
+            usage.seconds,
+            t,
+        ));
     }
     out
 }
 
-fn score_row(path: &[String], score: f64, positive: bool, seconds: f64, t: AwTheme) -> El {
+fn score_row(
+    locale: &str,
+    path: &[String],
+    score: f64,
+    positive: bool,
+    seconds: f64,
+    t: AwTheme,
+) -> El {
     row()
         .w_full()
         .center_y()
         .child(
             col()
                 .child(
-                    text(
-                        path.last()
-                            .cloned()
-                            .unwrap_or_else(|| "Uncategorized".into()),
-                    )
+                    text(path.last().map_or_else(
+                        || crate::i18n::tr(locale, "common.uncategorized").to_string(),
+                        |segment| super::categorize::category_segment_label(locale, segment),
+                    ))
                     .font(type_::BODY)
                     .color(t.text),
                 )
@@ -831,10 +862,13 @@ fn ring_segment(
 
 fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     if data.period != "day" {
-        return warning("This feature doesn't support the current time period.", t);
+        return warning(
+            crate::i18n::tr(data.locale, "visualizations.unsupportedPeriod"),
+            t,
+        );
     }
     if data.category_events.is_empty() {
-        return missing_watcher_note(t);
+        return missing_watcher_note(data.locale, t);
     }
     const SIZE: f32 = 560.0;
     const CENTER: f32 = SIZE / 2.0;
@@ -883,7 +917,10 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
 
 fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     if data.period != "day" {
-        return warning("This feature doesn't support the current time period.", t);
+        return warning(
+            crate::i18n::tr(data.locale, "visualizations.unsupportedPeriod"),
+            t,
+        );
     }
     let lanes = data
         .core
@@ -895,7 +932,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         })
         .collect::<Vec<_>>();
     if lanes.is_empty() {
-        return missing_watcher_note(t);
+        return missing_watcher_note(data.locale, t);
     }
     const LABEL_W: f32 = 170.0;
     const WIDTH: f32 = 1080.0;
@@ -1070,7 +1107,10 @@ fn bucket_data_body(
                 .unwrap_or_default()
         };
     if bucket_id.is_empty() {
-        return info("Select a watcher to inspect.", t);
+        return info(
+            crate::i18n::tr(data.locale, "ui.topBucket.selectWatcher"),
+            t,
+        );
     }
     let events = data.core.bucket_events(&bucket_id);
     let mut fields = Vec::new();
@@ -1112,7 +1152,7 @@ fn bucket_data_body(
     let view_for_bucket = view_id.to_string();
     let bucket_select = Select::options(bucket_key.clone(), bucket_options)
         .current(Some(&selected_bucket))
-        .label("Bucket")
+        .label(crate::i18n::tr(data.locale, "ui.topBucket.bucket"))
         .appearance(SelectAppearance::Field)
         .control_size(ControlSize::Small)
         .fill()
@@ -1130,13 +1170,16 @@ fn bucket_data_body(
         .iter()
         .map(|field| SelectOption::new(field.clone(), field.clone()))
         .collect::<Vec<_>>();
-    field_options.push(SelectOption::new("__custom", "Custom field"));
+    field_options.push(SelectOption::new(
+        "__custom",
+        crate::i18n::tr(data.locale, "ui.topBucket.customField"),
+    ));
     let field_key = format!("bucket-field-select-{view_id}-{index}");
     let field_select_state = select_state(state, &field_key);
     let view_for_field = view_id.to_string();
     let field_select = Select::options(field_key.clone(), field_options)
         .current(Some(&field))
-        .label("Field")
+        .label(crate::i18n::tr(data.locale, "ui.topBucket.field"))
         .appearance(SelectAppearance::Field)
         .control_size(ControlSize::Small)
         .fill()
@@ -1157,14 +1200,22 @@ fn bucket_data_body(
                 col()
                     .w_full()
                     .gap(3.0)
-                    .child(text("Bucket").font(META_SMALL).color(t.text_muted))
+                    .child(
+                        text(crate::i18n::tr(data.locale, "ui.topBucket.bucket"))
+                            .font(META_SMALL)
+                            .color(t.text_muted),
+                    )
                     .child(bucket_select),
             )
             .child(
                 col()
                     .w_full()
                     .gap(3.0)
-                    .child(text("Field").font(META_SMALL).color(t.text_muted))
+                    .child(
+                        text(crate::i18n::tr(data.locale, "ui.topBucket.field"))
+                            .font(META_SMALL)
+                            .color(t.text_muted),
+                    )
                     .child(field_select),
             ),
     );
@@ -1190,8 +1241,11 @@ fn bucket_data_body(
                 .child(
                     text_input(&edit_snapshot, type_::BODY)
                         .key(edit_key)
-                        .label("Custom field")
-                        .placeholder("data.key", t.text_muted)
+                        .label(crate::i18n::tr(data.locale, "ui.topBucket.customField"))
+                        .placeholder(
+                            crate::i18n::tr(data.locale, "ui.topBucket.fieldPlaceholder"),
+                            t.text_muted,
+                        )
                         .single_line()
                         .color(t.text)
                         .on_edit(move |s: &mut AppState| {
@@ -1222,7 +1276,10 @@ fn bucket_data_body(
     }
 
     if effective_field.trim().is_empty() {
-        return out.child(info("Pick a field to aggregate.", t));
+        return out.child(info(
+            crate::i18n::tr(data.locale, "ui.topBucket.pickField"),
+            t,
+        ));
     }
     struct BucketRow {
         display: String,
@@ -1290,7 +1347,7 @@ fn bucket_data_body(
         .collect::<Vec<_>>();
     if usage.is_empty() {
         return out.child(warning(
-            "No events in this bucket for the selected period.",
+            crate::i18n::tr(data.locale, "ui.topBucket.noEvents"),
             t,
         ));
     }
@@ -1303,6 +1360,7 @@ fn bucket_data_body(
         &usage,
         colors,
         state.limit_bucket_data,
+        data.locale,
         t,
         |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_bucket_data += 5,
         |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_bucket_data = 5,
@@ -1321,7 +1379,8 @@ fn server_base_without_query(server_url: &str) -> String {
 
 fn custom_vis_body(element: &ViewElement, data: &ActivityData<'_>, t: AwTheme) -> El {
     let watcher = views::prop_string(element, "visname").unwrap_or("aw-watcher-");
-    let title = views::prop_string(element, "title").unwrap_or("Custom Visualization");
+    let title = views::prop_string(element, "title")
+        .unwrap_or(crate::i18n::tr(data.locale, "visualizations.customVis"));
     let start = data.core.day_start.to_rfc3339();
     let end = data.core.day_end.to_rfc3339();
     // The exact upstream iframe URL. Native Rune has no HTML iframe/webview
@@ -1362,9 +1421,9 @@ fn custom_vis_body(element: &ViewElement, data: &ActivityData<'_>, t: AwTheme) -
         .child(text(link).font(META_SMALL).color(t.text_muted).wrap().w_full())
 }
 
-fn missing(kind: &str, t: AwTheme) -> El {
+fn missing(kind: &str, locale: &str, t: AwTheme) -> El {
     let _ = kind;
-    missing_watcher_note(t)
+    missing_watcher_note(locale, t)
 }
 
 fn visualization_body(
@@ -1384,6 +1443,7 @@ fn visualization_body(
             data.app_usage,
             usage_colors_for(data.app_usage, data.app_cats, data.classes, t),
             state.limit_apps,
+            data.locale,
             t,
             |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_apps += 5,
             |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_apps = 5,
@@ -1393,6 +1453,7 @@ fn visualization_body(
             data.title_usage,
             usage_colors_for(data.title_usage, data.title_cats, data.classes, t),
             state.limit_titles,
+            data.locale,
             t,
             |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_titles += 5,
             |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_titles = 5,
@@ -1404,12 +1465,13 @@ fn visualization_body(
                     &usage,
                     usage_colors_for(&usage, &empty, data.classes, t),
                     state.limit_bundle_ids,
+                    data.locale,
                     t,
                     |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_bundle_ids += 5,
                     |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_bundle_ids = 5,
                 )
             })
-            .unwrap_or_else(|| missing(&element.kind, t)),
+            .unwrap_or_else(|| missing(&element.kind, data.locale, t)),
         "top_domains" | "top_urls" | "top_browser_titles" => browser_usage(data, &element.kind)
             .map(|usage| {
                 simple_bars(
@@ -1417,12 +1479,13 @@ fn visualization_body(
                     &usage,
                     usage_colors_for(&usage, &empty, data.classes, t),
                     state.limit_browser,
+                    data.locale,
                     t,
                     |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_browser += 5,
                     |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_browser = 5,
                 )
             })
-            .unwrap_or_else(|| missing(&element.kind, t)),
+            .unwrap_or_else(|| missing(&element.kind, data.locale, t)),
         "top_editor_files" | "top_editor_projects" | "top_editor_languages" => {
             editor_usage(data, &element.kind)
                 .map(|usage| {
@@ -1431,26 +1494,34 @@ fn visualization_body(
                         &usage,
                         usage_colors_for(&usage, &empty, data.classes, t),
                         state.limit_editor,
+                        data.locale,
                         t,
                         |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_editor += 5,
                         |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_editor = 5,
                     )
                 })
-                .unwrap_or_else(|| missing(&element.kind, t))
+                .unwrap_or_else(|| missing(&element.kind, data.locale, t))
         }
         "top_categories" => category_bars(data, state, t),
         "category_tree" => category_tree(
             data.cat_nodes,
             state.show_percent,
             &state.expanded_categories,
+            data.locale,
             t,
         ),
-        "category_sunburst" => sunburst(data.cat_nodes, data.classes, t),
+        "category_sunburst" => sunburst(data.cat_nodes, data.classes, data.locale, t),
         "timeline_barchart" => {
             if data.core.category_by_period.is_empty() {
-                hourly_barchart(data.category_events, data.classes, data.start_hour, t)
+                hourly_barchart(
+                    data.category_events,
+                    data.classes,
+                    data.start_hour,
+                    data.locale,
+                    t,
+                )
             } else {
-                category_period_barchart(data.core, data.classes, t)
+                category_period_barchart(data.core, data.classes, data.locale, t)
             }
         }
         "sunburst_clock" => sunburst_clock_body(data, t),
@@ -1464,12 +1535,13 @@ fn visualization_body(
                     &usage,
                     usage_colors_for(&usage, &empty, data.classes, t),
                     state.limit_stopwatches,
+                    data.locale,
                     t,
                     |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_stopwatches += 5,
                     |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_stopwatches = 5,
                 )
             })
-            .unwrap_or_else(|| missing(&element.kind, t)),
+            .unwrap_or_else(|| missing(&element.kind, data.locale, t)),
         "top_bucket_data" => {
             bucket_data_body(element, view_id, index, data, state, t, kit, overlays)
         }
@@ -1493,11 +1565,14 @@ fn type_select(
     let options = views::VISUALIZATION_TYPES
         .iter()
         .map(|kind| {
-            let title = views::visualization_title(kind);
+            let title = views::visualization_title(data.locale, kind);
             let label = if visualization_available(kind, data) {
                 title.to_string()
             } else {
-                format!("{title} (no data)")
+                format!(
+                    "{title} {}",
+                    crate::i18n::tr(data.locale, "visualizations.noData")
+                )
             };
             SelectOption::new(*kind, label)
         })
@@ -1559,7 +1634,10 @@ fn visualization_card(
     if editing {
         title_row = title_row.child(text("☰").font(type_::BODY).color(t.text_muted));
     }
-    title_row = title_row.child(vis_title(views::visualization_title(&element.kind), t));
+    title_row = title_row.child(vis_title(
+        views::visualization_title(data.locale, &element.kind),
+        t,
+    ));
     title_row = title_row.child(spacer());
     if editing {
         let view_prev = view_id.to_string();
@@ -1733,7 +1811,10 @@ pub fn render_activity_view(
         out = out.child(
             action_button(
                 format!("add-visualization-{}", view.id),
-                "+  Add visualization",
+                format!(
+                    "+  {}",
+                    crate::i18n::tr(data.locale, "activityView.addVisualization")
+                ),
                 t.surface,
                 t.text,
                 outline_color_dark(),
@@ -1757,7 +1838,7 @@ fn outline_color_dark() -> Color {
     rgb(33, 37, 41)
 }
 
-pub fn missing_view_panel(view_id: &str, t: AwTheme) -> El {
+pub fn missing_view_panel(view_id: &str, locale: &str, t: AwTheme) -> El {
     col()
         .key("activity-missing-view")
         .w_full()
@@ -1769,8 +1850,9 @@ pub fn missing_view_panel(view_id: &str, t: AwTheme) -> El {
         .py(9.0)
         .gap(5.0)
         .child(
-            text(format!(
-                "This view (\"{view_id}\") does not exist on this dashboard."
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.activity.missingView"),
+                &[("view", view_id)],
             ))
             .font(type_::BODY)
             .color(t.text)
@@ -1778,12 +1860,12 @@ pub fn missing_view_panel(view_id: &str, t: AwTheme) -> El {
             .w_full(),
         )
         .child(
-            text("Go to the default view")
+            text(crate::i18n::tr(locale, "ui.activity.goDefault"))
                 .font(type_::BODY)
                 .color(t.primary)
                 .key("activity-go-default-view")
                 .role("link")
-                .label("Go to the default view")
+                .label(crate::i18n::tr(locale, "ui.activity.goDefault"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -1799,7 +1881,7 @@ pub fn missing_view_panel(view_id: &str, t: AwTheme) -> El {
 /// Edit controls for the upstream edge case where the draft's final view was
 /// removed: the visualization grid is absent, but Save/Cancel/Restore remain
 /// available so the empty array can be persisted or discarded.
-pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
+pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El {
     let mut out = col().w_full().mt(12.0).gap(8.0);
     if !state.save_error.is_empty() {
         out = out.child(danger(state.save_error.clone(), t));
@@ -1812,7 +1894,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
         .child(busy_text(state, t))
         .child(action_button(
             "empty-view-save",
-            "Save",
+            crate::i18n::tr(locale, "activityView.save"),
             rgb(25, 135, 84),
             Color::WHITE,
             rgb(25, 135, 84),
@@ -1825,7 +1907,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
         ))
         .child(action_button(
             "empty-view-cancel",
-            "Cancel",
+            crate::i18n::tr(locale, "activityView.cancel"),
             t.surface,
             t.text,
             outline_color_dark(),
@@ -1838,7 +1920,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
         ))
         .child(action_button(
             "empty-view-restore-defaults",
-            "Restore defaults",
+            crate::i18n::tr(locale, "activityView.restoreDefaults"),
             rgb(255, 193, 7),
             rgb(33, 37, 41),
             rgb(255, 193, 7),
@@ -1862,7 +1944,7 @@ pub fn empty_edit_controls(state: &super::State, t: AwTheme) -> El {
     )
 }
 
-pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
+pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme) -> El {
     if state.editing {
         let view_id = view.id.clone();
         let view_for_rename = view.id.clone();
@@ -1880,8 +1962,8 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             .child(
                 text_input(&state.edit_view_name, type_::BODY)
                     .key(format!("view-rename-{}", view.id))
-                    .label("View name")
-                    .placeholder("View name", t.text_muted)
+                    .label(crate::i18n::tr(locale, "activity.viewName"))
+                    .placeholder(crate::i18n::tr(locale, "activity.viewName"), t.text_muted)
                     .single_line()
                     .color(t.text)
                     .on_edit(|s: &mut AppState| &mut s.pages.activity.edit_view_name)
@@ -1907,13 +1989,17 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             .mt(12.0)
             .center_y()
             .gap(8.0)
-            .child(text("Name").font(type_::LABEL).color(t.text_muted))
+            .child(
+                text(crate::i18n::tr(locale, "activity.viewName"))
+                    .font(type_::LABEL)
+                    .color(t.text_muted),
+            )
             .child(name_input)
             .child(spacer())
             .child(busy_text(state, t))
             .child(action_button(
                 format!("view-save-{}", view.id),
-                "Save",
+                crate::i18n::tr(locale, "activityView.save"),
                 rgb(25, 135, 84),
                 Color::WHITE,
                 rgb(25, 135, 84),
@@ -1938,7 +2024,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             ))
             .child(action_button(
                 format!("view-cancel-{}", view.id),
-                "Cancel",
+                crate::i18n::tr(locale, "activityView.cancel"),
                 t.surface,
                 t.text,
                 outline_color_dark(),
@@ -1957,7 +2043,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             .child(spacer())
             .child(action_button(
                 format!("view-restore-defaults-{}", view.id),
-                "Restore defaults",
+                crate::i18n::tr(locale, "activityView.restoreDefaults"),
                 rgb(255, 193, 7),
                 rgb(33, 37, 41),
                 rgb(255, 193, 7),
@@ -1976,7 +2062,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             ))
             .child(action_button(
                 format!("view-remove-{}", view.id),
-                "Remove",
+                crate::i18n::tr(locale, "activityView.remove"),
                 rgb(220, 53, 69),
                 Color::WHITE,
                 rgb(220, 53, 69),
@@ -1997,6 +2083,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
             out = out.child(
                 col()
                     .w_full()
+                    .label(crate::i18n::tr(locale, "activityView.removeViewTitle"))
                     .mt(8.0)
                     .radius(4.0)
                     .border(1.0, rgb(245, 194, 199))
@@ -2005,38 +2092,52 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
                     .py(8.0)
                     .gap(7.0)
                     .child(
-                        text(format!("Are you sure you want to remove \"{}\"?", view.name))
-                            .font(type_::BODY)
-                            .color(rgb(114, 28, 36)),
+                        text(format!(
+                            "{} \"{}\"?",
+                            crate::i18n::tr(locale, "activityView.removeViewConfirm"),
+                            view.name
+                        ))
+                        .font(type_::BODY)
+                        .color(rgb(114, 28, 36)),
                     )
                     .child(
-                        text("This will delete the view's configuration. You can run Restore defaults to bring built-in views back.")
-                            .font(META_SMALL)
-                            .color(rgb(114, 28, 36)),
+                        text(format!(
+                            "{} {} {}",
+                            crate::i18n::tr(locale, "activityView.removeViewHint"),
+                            crate::i18n::tr(locale, "activityView.restoreDefaults"),
+                            crate::i18n::tr(locale, "activityView.removeViewRestoreHint")
+                        ))
+                        .font(META_SMALL)
+                        .color(rgb(114, 28, 36)),
                     )
                     .child(
-                        row().gap(8.0).child(action_button(
-                            format!("confirm-remove-{}", view.id),
-                            "Remove view",
-                            rgb(220, 53, 69),
-                            Color::WHITE,
-                            rgb(220, 53, 69),
-                            move |s: &mut AppState, _tx: &mut Tx| {
-                                mark_views_dirty(s);
-                                views::remove_view(&mut s.pages.activity.views, &view_remove);
-                                s.pages.activity.confirm_remove = false;
-                                if let Route::Activity { view_id, .. } = &mut s.route {
-                                    *view_id = Some("default".into());
-                                }
-                            },
-                        )).child(action_button(
-                            format!("cancel-remove-{}", view.id),
-                            "Cancel",
-                            t.surface,
-                            t.text,
-                            t.border,
-                            |s: &mut AppState, _tx: &mut Tx| s.pages.activity.confirm_remove = false,
-                        )),
+                        row()
+                            .gap(8.0)
+                            .child(action_button(
+                                format!("confirm-remove-{}", view.id),
+                                crate::i18n::tr(locale, "activityView.removeViewOk"),
+                                rgb(220, 53, 69),
+                                Color::WHITE,
+                                rgb(220, 53, 69),
+                                move |s: &mut AppState, _tx: &mut Tx| {
+                                    mark_views_dirty(s);
+                                    views::remove_view(&mut s.pages.activity.views, &view_remove);
+                                    s.pages.activity.confirm_remove = false;
+                                    if let Route::Activity { view_id, .. } = &mut s.route {
+                                        *view_id = Some("default".into());
+                                    }
+                                },
+                            ))
+                            .child(action_button(
+                                format!("cancel-remove-{}", view.id),
+                                crate::i18n::tr(locale, "activityView.cancel"),
+                                t.surface,
+                                t.text,
+                                t.border,
+                                |s: &mut AppState, _tx: &mut Tx| {
+                                    s.pages.activity.confirm_remove = false
+                                },
+                            )),
                     ),
             );
         }
@@ -2044,7 +2145,7 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
     } else {
         row().w_full().mt(10.0).child(spacer()).child(action_button(
             format!("edit-view-{}", view.id),
-            "✎  Edit view",
+            format!("✎  {}", crate::i18n::tr(locale, "activityView.editView")),
             t.surface,
             t.text,
             outline_color_dark(),
@@ -2062,10 +2163,10 @@ pub fn edit_controls(view: &View, state: &super::State, t: AwTheme) -> El {
     }
 }
 
-pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
+pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
     let mut panel = col()
         .role("dialog")
-        .label("New view")
+        .label(crate::i18n::tr(locale, "activity.newViewTitle"))
         .modal(true, |s: &mut AppState| {
             if !s.pages.activity.new_view_saving {
                 s.pages.activity.new_view_open = false;
@@ -2080,7 +2181,10 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
         .px(14.0)
         .py(10.0)
         .gap(8.0)
-        .child(vis_title("New view", t));
+        .child(vis_title(
+            crate::i18n::tr(locale, "activity.newViewTitle"),
+            t,
+        ));
     if !state.new_view_error.is_empty() {
         panel = panel.child(danger(state.new_view_error.clone(), t));
     }
@@ -2089,7 +2193,12 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
             row()
                 .center_y()
                 .gap(8.0)
-                .child(text("ID").font(type_::LABEL).color(t.text_muted).w(50.0))
+                .child(
+                    text(crate::i18n::tr(locale, "activity.viewId"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(50.0),
+                )
                 .child(input_box(
                     "new-view-id".into(),
                     &state.new_view_id,
@@ -2103,7 +2212,12 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
             row()
                 .center_y()
                 .gap(8.0)
-                .child(text("Name").font(type_::LABEL).color(t.text_muted).w(50.0))
+                .child(
+                    text(crate::i18n::tr(locale, "activity.viewName"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(50.0),
+                )
                 .child(input_box(
                     "new-view-name".into(),
                     &state.new_view_name,
@@ -2132,13 +2246,22 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
                         // is a valid if unusual id/name and is preserved verbatim.
                         let id = s.pages.activity.new_view_id.text.clone();
                         let name = s.pages.activity.new_view_name.text.clone();
-                        if let Err(err) =
-                            views::validate_new_view(&s.pages.activity.views, &id, &name)
-                        {
+                        let effective_locale = crate::effective_locale(s);
+                        if let Err(err) = views::validate_new_view(
+                            &effective_locale,
+                            &s.pages.activity.views,
+                            &id,
+                            &name,
+                        ) {
                             s.pages.activity.new_view_error = err;
                             return;
                         }
-                        let added = views::add_view(&mut s.pages.activity.views, id.clone(), name);
+                        let added = views::add_view(
+                            &effective_locale,
+                            &mut s.pages.activity.views,
+                            id.clone(),
+                            name,
+                        );
                         if let Err(err) = added {
                             s.pages.activity.new_view_error = err;
                             return;
@@ -2149,7 +2272,7 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
                 ))
                 .child(action_button(
                     "new-view-cancel",
-                    "Cancel",
+                    crate::i18n::tr(locale, "activityView.cancel"),
                     t.surface,
                     t.text,
                     t.border,
@@ -2161,10 +2284,18 @@ pub fn new_view_panel(state: &super::State, t: AwTheme) -> El {
         )
 }
 
-pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme) -> El {
+pub fn custom_vis_panel(
+    state: &super::State,
+    current_view_id: &str,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     let mut panel = col()
         .role("dialog")
-        .label("Add Custom Visualization")
+        .label(crate::i18n::tr(
+            locale,
+            "ui.activity.addCustomVisualization",
+        ))
         .modal(true, |s: &mut AppState| {
             s.pages.activity.custom_vis_open = false;
             s.pages.activity.custom_vis_error.clear();
@@ -2179,7 +2310,10 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
         .px(14.0)
         .py(10.0)
         .gap(8.0)
-        .child(vis_title("Add Custom Visualization", t));
+        .child(vis_title(
+            crate::i18n::tr(locale, "ui.activity.addCustomVisualization"),
+            t,
+        ));
     if !state.custom_vis_error.is_empty() {
         panel = panel.child(danger(state.custom_vis_error.clone(), t));
     }
@@ -2189,7 +2323,7 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
                 .center_y()
                 .gap(8.0)
                 .child(
-                    text("Watcher name:")
+                    text(crate::i18n::tr(locale, "ui.activity.watcherName"))
                         .font(type_::LABEL)
                         .color(t.text_muted)
                         .w(120.0),
@@ -2208,7 +2342,7 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
                 .center_y()
                 .gap(8.0)
                 .child(
-                    text("Visualization title:")
+                    text(crate::i18n::tr(locale, "ui.activity.visualizationTitle"))
                         .font(type_::LABEL)
                         .color(t.text_muted)
                         .w(120.0),
@@ -2216,7 +2350,7 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
                 .child(input_box(
                     "custom-vis-title".into(),
                     &state.custom_vis_title,
-                    "My Visualization",
+                    crate::i18n::tr(locale, "ui.activity.myVisualization"),
                     300.0,
                     t,
                     |s: &mut AppState| &mut s.pages.activity.custom_vis_title,
@@ -2227,7 +2361,7 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
                 .gap(8.0)
                 .child(action_button(
                     "custom-vis-add",
-                    "Add",
+                    crate::i18n::tr(locale, "ui.activity.add"),
                     rgb(25, 135, 84),
                     Color::WHITE,
                     rgb(25, 135, 84),
@@ -2243,9 +2377,15 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
                                 return;
                             };
                             if watcher.trim().is_empty() || title.trim().is_empty() {
-                                s.pages.activity.custom_vis_error =
-                                    "Please enter both the watcher name and visualization title."
-                                        .into();
+                                let effective_locale = crate::effective_locale(s);
+                                s.pages.activity.custom_vis_error = format!(
+                                    "{} {}",
+                                    crate::i18n::tr(
+                                        &effective_locale,
+                                        "activityView.promptWatcher"
+                                    ),
+                                    crate::i18n::tr(&effective_locale, "activityView.promptTitle")
+                                );
                                 return;
                             }
                             mark_views_dirty(s);
@@ -2265,7 +2405,7 @@ pub fn custom_vis_panel(state: &super::State, current_view_id: &str, t: AwTheme)
                 ))
                 .child(action_button(
                     "custom-vis-cancel",
-                    "Cancel",
+                    crate::i18n::tr(locale, "activityView.cancel"),
                     t.surface,
                     t.text,
                     t.border,

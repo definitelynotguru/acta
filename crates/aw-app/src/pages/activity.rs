@@ -97,11 +97,19 @@ fn vis_title(title: impl Into<String>, t: AwTheme) -> El {
     text(title.into()).font(type_::H5).color(t.text)
 }
 
-fn activity_heading(detail: impl Into<String>, t: AwTheme) -> El {
+fn activity_heading(locale: &str, detail: impl Into<String>, t: AwTheme) -> El {
     row()
         .items_baseline()
         .flex_wrap()
-        .child(text("Activity for ").font(type_::H3).color(t.text))
+        .child(
+            text(format!(
+                "{} {} ",
+                crate::i18n::tr(locale, "activity.title"),
+                crate::i18n::tr(locale, "activity.for")
+            ))
+            .font(type_::H3)
+            .color(t.text),
+        )
         .child(text(detail.into()).font(type_::H3).color(t.text_muted))
 }
 
@@ -267,22 +275,16 @@ fn rgb_button_dark() -> Color {
 /// rounded border, each child supplies only the separator on its right.
 fn group_button(
     key: &'static str,
+    a11y_label: impl Into<String>,
     selected: bool,
     trailing_border: bool,
     t: AwTheme,
     content: El,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    let a11y_label = match key {
-        "period-prev" => "Previous period",
-        "period-next" => "Next period",
-        "period-more" => "More period options",
-        "date-picker" => "Open date picker",
-        _ => key,
-    };
     el().key(key)
         .role("button")
-        .label(a11y_label)
+        .label(a11y_label.into())
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -363,7 +365,13 @@ fn rounded_rect_points(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<[f32;
     points
 }
 
-fn hourly_barchart(events: &[Event], classes: &[ClassRule], start_hour: i64, t: AwTheme) -> El {
+fn hourly_barchart(
+    events: &[Event],
+    classes: &[ClassRule],
+    start_hour: i64,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     const WIDTH: f32 = 340.0;
     const HEIGHT: f32 = 320.0;
     const LEFT: f32 = 38.0;
@@ -393,7 +401,7 @@ fn hourly_barchart(events: &[Event], classes: &[ClassRule], start_hour: i64, t: 
 
     if by_category.is_empty() {
         return col().key("activity-timeline-barchart").w(WIDTH).child(
-            text("(no data)")
+            text(crate::i18n::tr(locale, "visualizations.noData"))
                 .font(TextStyle::new(21.3, 400.0).lh(32.0))
                 .color(crate::theme::rgb(170, 170, 170))
                 .py(8.0),
@@ -1109,7 +1117,7 @@ fn query_usage(events: &[Event], key: &str) -> Vec<Usage> {
     sum_durations_by_key(events, key)
 }
 
-fn missing_watcher_note(t: AwTheme) -> El {
+fn missing_watcher_note(locale: &str, t: AwTheme) -> El {
     row()
         .w_full()
         .radius(4.0)
@@ -1120,17 +1128,20 @@ fn missing_watcher_note(t: AwTheme) -> El {
         .center_y()
         .flex_wrap()
         .child(
-            text("This feature is missing data from a required watcher. ")
-                .font(type_::LABEL)
-                .color(crate::theme::rgb(133, 100, 4)),
+            text(format!(
+                "{} ",
+                crate::i18n::tr(locale, "visualizations.missingWatcher")
+            ))
+            .font(type_::LABEL)
+            .color(crate::theme::rgb(133, 100, 4)),
         )
         .child(
-            text("documentation")
+            text(crate::i18n::tr(locale, "visualizations.docLink"))
                 .font(type_::LABEL)
                 .color(t.primary)
                 .key("missing-watcher-docs")
                 .role("link")
-                .label("documentation")
+                .label(crate::i18n::tr(locale, "visualizations.docLink"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -1163,6 +1174,7 @@ fn last_path_component(path: &str) -> &str {
 fn summary_section<'a>(
     key: &'static str,
     title: &'static str,
+    locale: &'a str,
     usage: &[Usage],
     key_categories: &std::collections::HashMap<String, Vec<String>>,
     classes: &[ClassRule],
@@ -1185,6 +1197,7 @@ fn summary_section<'a>(
                 limit,
                 with_limit: true,
             },
+            locale,
             t,
             on_more,
             on_less,
@@ -1224,7 +1237,12 @@ fn category_path_from_event(event: &Event) -> Vec<String> {
 /// Server-driven upstream `TimelineBarChart`: each input period already has
 /// canonical `cat_events` aggregated by `$category`, so unlike the fallback
 /// raw-event chart no merged event can smear duration across the wrong hour.
-fn category_period_barchart(core: &CoreData, classes: &[ClassRule], t: AwTheme) -> El {
+fn category_period_barchart(
+    core: &CoreData,
+    classes: &[ClassRule],
+    locale: &str,
+    t: AwTheme,
+) -> El {
     const WIDTH: f32 = 340.0;
     const HEIGHT: f32 = 320.0;
     const LEFT: f32 = 38.0;
@@ -1252,7 +1270,7 @@ fn category_period_barchart(core: &CoreData, classes: &[ClassRule], t: AwTheme) 
     }
     if by_category.is_empty() {
         return col().key("activity-timeline-barchart").w(WIDTH).child(
-            text("(no data)")
+            text(crate::i18n::tr(locale, "visualizations.noData"))
                 .font(TextStyle::new(21.3, 400.0).lh(32.0))
                 .color(crate::theme::rgb(170, 170, 170))
                 .py(8.0),
@@ -1377,7 +1395,7 @@ fn category_period_barchart(core: &CoreData, classes: &[ClassRule], t: AwTheme) 
 /// day; in the deterministic fixture it is also the only period with usage,
 /// so the neighbouring periods collapse to the dark one-pixel strokes seen in
 /// upstream's SVG just below the strip.
-fn period_usage_ruler(core: &CoreData, t: AwTheme) -> El {
+fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
     const W: f32 = 1088.0;
     const H: f32 = 53.0;
     let mut shape = Shape::new();
@@ -1501,14 +1519,14 @@ fn period_usage_ruler(core: &CoreData, t: AwTheme) -> El {
     }
     if periods.is_empty() {
         root = root.child(
-            text("(no data)")
+            text(crate::i18n::tr(locale, "visualizations.noData"))
                 .font(TextStyle::new(21.3, 400.0).lh(32.0))
                 .color(crate::theme::rgb(170, 170, 170))
                 .absolute(W * 0.5 - 42.0, 10.0),
         );
     } else if let Some(x) = today_x {
         root = root.child(
-            text("Today")
+            text(crate::i18n::tr(locale, "common.today"))
                 .font(type_::BODY)
                 .color(crate::theme::rgb(51, 51, 51))
                 .absolute(x, 15.0),
@@ -1585,6 +1603,7 @@ fn canonical_hostname(host: &str) -> String {
 /// views in terms of the exact watcher buckets/hostname pairs, instead of
 /// leaving a page of empty visualizations.
 fn activity_diagnostic(
+    locale: &str,
     host: &str,
     buckets: &HashMap<String, Bucket>,
     is_multidevice: bool,
@@ -1604,8 +1623,9 @@ fn activity_diagnostic(
     let has_exact_window = windows.iter().any(|bucket| exact_host(bucket));
     let has_window_activity = raw_window_duration > 0.0;
     if windows.is_empty() {
-        return Some(format!(
-            "No window bucket for {host}. Start aw-watcher-window, then refresh this page."
+        return Some(crate::i18n::interpolate(
+            crate::i18n::tr(locale, "activity.diagnosticMissingWindow"),
+            &[("host", host)],
         ));
     }
     let afks = buckets
@@ -1637,8 +1657,9 @@ fn activity_diagnostic(
                 .map(|bucket| bucket.id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Some(format!(
-                "Multiple window buckets may describe {host}: {ids}. Choose the correct device above or inspect Raw Data."
+            return Some(crate::i18n::interpolate(
+                crate::i18n::tr(locale, "activity.diagnosticAmbiguousWindow"),
+                &[("host", host), ("buckets", &ids)],
             ));
         }
         if afks.is_empty() {
@@ -1647,14 +1668,18 @@ fn activity_diagnostic(
             } else {
                 window_hosts.join(", ")
             };
-            return Some(format!(
-                "No AFK bucket for {missing_host}. Start aw-watcher-afk, then refresh this page."
+            return Some(crate::i18n::interpolate(
+                crate::i18n::tr(locale, "activity.diagnosticMissingAfk"),
+                &[("host", &missing_host)],
             ));
         }
-        return Some(format!(
-            "aw-watcher-window reports {host} as {}, but aw-watcher-afk reports it as {}. Activity needs both under the same hostname: restart both watchers, then refresh this page.",
-            window_hosts.join(", "),
-            afk_hosts.join(", ")
+        return Some(crate::i18n::interpolate(
+            crate::i18n::tr(locale, "activity.diagnosticMismatchedHostnames"),
+            &[
+                ("host", host),
+                ("windowHosts", &window_hosts.join(", ")),
+                ("afkHosts", &afk_hosts.join(", ")),
+            ],
         ));
     }
     if !paired_windows.is_empty() && !has_window_activity {
@@ -1667,21 +1692,19 @@ fn activity_diagnostic(
             .map(|bucket| bucket.id.as_str())
             .collect::<Vec<_>>();
         ids.sort();
-        return Some(format!(
-            "Multiple window buckets may describe {host}: {}. Choose the correct device above or inspect Raw Data.",
-            ids.join(", ")
+        return Some(crate::i18n::interpolate(
+            crate::i18n::tr(locale, "activity.diagnosticAmbiguousWindow"),
+            &[("host", host), ("buckets", &ids.join(", "))],
         ));
     }
     if !has_window_activity {
-        return Some(
-            "No window activity was found for this period. Check that aw-watcher-window is running. On Wayland, try awatcher."
-                .to_string(),
-        );
+        return Some(crate::i18n::tr(locale, "activity.diagnosticNoWindowEvents").to_string());
     }
     None
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let (host, date, period, requested_view_id) = match &s.route {
         Route::Activity {
             host,
@@ -1699,7 +1722,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
     let date = date.unwrap_or_else(|| today.clone());
     let Some(core) = core_or_empty(s) else {
-        let page = page_card("page-activity", t).child(activity_heading(date.clone(), t));
+        let page = page_card("page-activity", t).child(activity_heading(&locale, date.clone(), t));
         return match &s.core {
             Load::Error(error) => page.child(
                 row()
@@ -1717,7 +1740,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ),
             ),
             _ => page.child(
-                text("Loading...")
+                text(crate::i18n::tr(&locale, "common.loading"))
                     .font(type_::BODY)
                     .color(t.text_muted)
                     .mt(14.0),
@@ -1753,7 +1776,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         Vec::new()
     };
     let host_label = if host_selection.all {
-        format!("All devices ({})", selected_hosts.len())
+        crate::i18n::interpolate(
+            crate::i18n::tr(&locale, "activity.allDevicesCount"),
+            &[("count", &selected_hosts.len().to_string())],
+        )
     } else {
         host_selection.hosts.join(", ")
     };
@@ -1789,6 +1815,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .sum()
     };
     let diagnostic = activity_diagnostic(
+        &locale,
         &diagnostic_host,
         &core.buckets,
         is_multidevice,
@@ -1904,10 +1931,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .and_then(|value| value.as_str())
         .unwrap_or("Monday");
     let title_detail = match period.as_str() {
-        "last7d" => "last 7 days".to_string(),
-        "last30d" => "last 30 days".to_string(),
+        "last7d" => crate::i18n::tr(&locale, "activity.periodLast7dTitle").to_string(),
+        "last30d" => crate::i18n::tr(&locale, "activity.periodLast30dTitle").to_string(),
         "range" | "interval" => readable_period_range(core, &date, &period),
-        "all" => "all time".to_string(),
+        "all" => crate::i18n::tr(&locale, "activity.periodAllTime").to_string(),
         _ => friendly_period(&date, &period, start_of_week),
     };
     // Upstream `filters_set`: a category filter counts as one and switching
@@ -1923,7 +1950,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .items_baseline()
             .gap(12.0)
-            .child(activity_heading(title_detail.clone(), t)),
+            .child(activity_heading(&locale, title_detail.clone(), t)),
     );
 
     let host_value: El = if selectable_hosts.len() <= 1 && !is_multidevice {
@@ -1949,12 +1976,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .mt(0.0)
         .center_y()
         .child(
-            text(if is_multidevice { "Devices:" } else { "Host:" })
+            text(crate::i18n::tr(
+                &locale,
+                if is_multidevice {
+                    "activity.devices"
+                } else {
+                    "activity.host"
+                },
+            ))
+            .font(META_BOLD)
+            .color(t.text_muted),
+        )
+        .child(host_value.mr(9.0))
+        .child(
+            text(crate::i18n::tr(&locale, "activity.timeActive"))
                 .font(META_BOLD)
                 .color(t.text_muted),
         )
-        .child(host_value.mr(9.0))
-        .child(text("Time active:").font(META_BOLD).color(t.text_muted))
         .child(
             text(format_duration(active_seconds))
                 .font(META)
@@ -2024,7 +2062,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .flex_wrap()
                 .gap(5.0)
                 .center_y()
-                .child(text("Query range:").font(META_BOLD).color(t.text_muted))
+                .child(
+                    text(crate::i18n::tr(&locale, "activity.queryRange"))
+                        .font(META_BOLD)
+                        .color(t.text_muted),
+                )
                 .child(text(query_range.clone()).font(META).color(t.text_muted)),
         );
     }
@@ -2041,7 +2083,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         menu = menu.child(
             el().key("host-selector-all")
                 .role("button")
-                .label("All devices")
+                .label(crate::i18n::tr(&locale, "activity.allDevices"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -2070,7 +2112,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .center_y()
                         .gap(5.0)
                         .child(icon(&LAYER_GROUP_ICON, 11.0).color(color))
-                        .child(text("All devices").font(type_::LABEL).color(color))
+                        .child(
+                            text(crate::i18n::tr(&locale, "activity.allDevices"))
+                                .font(type_::LABEL)
+                                .color(color),
+                        )
                 })
                 .on_press(set_activity_host(ALL_DEVICES.to_string())),
         );
@@ -2113,7 +2159,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .child(checkbox)
                     .child(spacer())
                     .child(
-                        text("only")
+                        text(crate::i18n::tr(&locale, "activity.onlyThisDevice"))
                             .font(type_::SMALL)
                             .color(t.primary)
                             .key(format!("host-only-{only_device}"))
@@ -2133,7 +2179,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         for device in unavailable_hosts.clone() {
             menu = menu.child(row().w_full().px(10.0).py(2.0).child(dynamic_checkbox_row(
                 format!("host-unavailable-{device}"),
-                format!("{device} (no data)"),
+                format!(
+                    "{device} {}",
+                    crate::i18n::tr(&locale, "visualizations.noData")
+                ),
                 false,
                 false,
                 None,
@@ -2178,7 +2227,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     )
                     .child(
                         text(if *overlap >= 60.0 {
-                            format!("({} overlap)", format_duration(*overlap))
+                            format!(
+                                "({} {})",
+                                format_duration(*overlap),
+                                crate::i18n::tr(&locale, "activity.overlap")
+                            )
                         } else {
                             String::new()
                         })
@@ -2193,7 +2246,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     if is_multidevice && !multidevice_note_dismissed() {
         root = root.child(
-            row().key("multidevice-note")
+            row()
+                .key("multidevice-note")
                 .w_full()
                 .mt(4.0)
                 .mb(2.0)
@@ -2204,7 +2258,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .py(5.0)
                 .center_y()
                 .child(
-                    text("Browser and stopwatch data are only available when viewing a single device.")
+                    text(crate::i18n::tr(&locale, "activity.multideviceNote"))
                         .font(type_::SMALL)
                         .color(crate::theme::rgb(12, 84, 96))
                         .w_full()
@@ -2245,11 +2299,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .px(20.0)
                 .py(12.0)
                 .child(
-                    text(if period == "interval" {
-                        "Invalid time interval in URL, showing today instead."
-                    } else {
-                        "Invalid date range in URL, showing today instead."
-                    })
+                    text(crate::i18n::tr(
+                        &locale,
+                        if period == "interval" {
+                            "activity.invalidInterval"
+                        } else {
+                            "activity.invalidRange"
+                        },
+                    ))
                     .font(type_::BODY)
                     .color(crate::theme::rgb(133, 100, 4)),
                 ),
@@ -2277,12 +2334,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .wrap(),
                 )
                 .child(
-                    text("Open Raw Data.")
+                    text(crate::i18n::tr(&locale, "activity.diagnosticOpenRawData"))
                         .font(type_::BODY)
                         .color(t.primary)
                         .key("activity-diagnostic-raw-data")
                         .role("link")
-                        .label("Open Raw Data")
+                        .label(crate::i18n::tr(&locale, "activity.diagnosticOpenRawData"))
                         .focusable(true)
                         .focus_on_press()
                         .press_on_return()
@@ -2302,47 +2359,66 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .unwrap_or_else(|| date.clone());
     let primary = matches!(period.as_str(), "day" | "last7d" | "last30d");
     let extended_label = match period.as_str() {
-        "week" => "week",
-        "month" => "month",
-        "year" => "year",
-        "range" => "custom range",
-        "interval" => "exact times",
-        "all" => "all time 🐌",
-        _ => "",
+        "week" => crate::i18n::tr(&locale, "activity.periodWeek").to_string(),
+        "month" => crate::i18n::tr(&locale, "activity.periodMonth").to_string(),
+        "year" => crate::i18n::tr(&locale, "activity.periodYear").to_string(),
+        "range" => crate::i18n::tr(&locale, "activity.periodCustomRange").to_string(),
+        "interval" => crate::i18n::tr(&locale, "activity.periodExactInterval").to_string(),
+        "all" => format!("{} 🐌", crate::i18n::tr(&locale, "activity.periodAllTime")),
+        _ => String::new(),
     };
     let mut period_buttons = vec![
         group_button(
             "period-day",
+            crate::i18n::tr(&locale, "activity.periodDay"),
             period == "day",
             true,
             t,
-            button_text("day", period == "day", t).px(16.0),
+            button_text(
+                crate::i18n::tr(&locale, "activity.periodDay"),
+                period == "day",
+                t,
+            )
+            .px(16.0),
             set_period("day"),
         ),
         group_button(
             "period-last7d",
+            crate::i18n::tr(&locale, "activity.periodLast7d"),
             period == "last7d",
             true,
             t,
-            button_text("7 days", period == "last7d", t).px(16.0),
+            button_text(
+                crate::i18n::tr(&locale, "activity.periodLast7d"),
+                period == "last7d",
+                t,
+            )
+            .px(16.0),
             set_period("last7d"),
         ),
         group_button(
             "period-last30d",
+            crate::i18n::tr(&locale, "activity.periodLast30d"),
             period == "last30d",
             !primary,
             t,
-            button_text("30 days", period == "last30d", t).px(16.0),
+            button_text(
+                crate::i18n::tr(&locale, "activity.periodLast30d"),
+                period == "last30d",
+                t,
+            )
+            .px(16.0),
             set_period("last30d"),
         ),
     ];
     if !primary {
         period_buttons.push(group_button(
             "period-extended-active",
+            extended_label.clone(),
             true,
             false,
             t,
-            button_text(extended_label, true, t).px(16.0),
+            button_text(extended_label.clone(), true, t).px(16.0),
             set_period("day"),
         ));
     }
@@ -2350,7 +2426,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let kebab = el()
         .key("period-kebab")
         .role("button")
-        .label("More date ranges")
+        .label(crate::i18n::tr(&locale, "ui.activity.moreDateRanges"))
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -2367,7 +2443,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .center_y()
         .px(8.0)
         .child(
-            text(date_display)
+            text(date_display.clone())
                 .font(type_::LABEL)
                 .color(crate::theme::rgb(73, 80, 87)),
         )
@@ -2385,6 +2461,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         group_button(
             "period-next",
+            crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "activity.nextPeriod"),
+                &[("period", &period)],
+            ),
             false,
             false,
             t,
@@ -2396,6 +2476,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let date_group = button_group(vec![
         group_button(
             "period-prev",
+            crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "activity.previousPeriod"),
+                &[("period", &period)],
+            ),
             false,
             true,
             t,
@@ -2405,6 +2489,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w(40.0),
         group_button(
             "period-date",
+            date_display.clone(),
             false,
             true,
             t,
@@ -2422,7 +2507,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         next_button,
     ]);
     let filter_content = {
-        let mut content = button_icon_text(&FILTER_ICON, "Filters", state.show_options, t);
+        let mut content = button_icon_text(
+            &FILTER_ICON,
+            crate::i18n::tr(&locale, "activity.filters"),
+            state.show_options,
+            t,
+        );
         if filters_set > 0 {
             content = content.child(
                 el().ml(3.0)
@@ -2443,6 +2533,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let actions_group = button_group(vec![
         group_button(
             "activity-filters",
+            crate::i18n::tr(&locale, "activity.filters"),
             state.show_options,
             true,
             t,
@@ -2453,10 +2544,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ),
         group_button(
             "activity-refresh",
+            crate::i18n::tr(&locale, "activity.refresh"),
             false,
             false,
             t,
-            button_icon_text(&SYNC_ICON, "Refresh", false, t).px(8.0),
+            button_icon_text(
+                &SYNC_ICON,
+                crate::i18n::tr(&locale, "activity.refresh"),
+                false,
+                t,
+            )
+            .px(8.0),
             |s, _tx| {
                 s.force_refresh = true;
                 s.force_earliest_refresh = true;
@@ -2485,18 +2583,36 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .border(1.0, t.border)
             .py(4.0);
         for (value, label) in [
-            ("week", "week"),
-            ("month", "month"),
-            ("year", "year"),
-            ("range", "custom range"),
-            ("interval", "exact times"),
-            ("all", "all time 🐌"),
+            (
+                "week",
+                crate::i18n::tr(&locale, "activity.periodWeek").to_string(),
+            ),
+            (
+                "month",
+                crate::i18n::tr(&locale, "activity.periodMonth").to_string(),
+            ),
+            (
+                "year",
+                crate::i18n::tr(&locale, "activity.periodYear").to_string(),
+            ),
+            (
+                "range",
+                crate::i18n::tr(&locale, "activity.periodCustomRange").to_string(),
+            ),
+            (
+                "interval",
+                crate::i18n::tr(&locale, "activity.periodExactInterval").to_string(),
+            ),
+            (
+                "all",
+                format!("{} 🐌", crate::i18n::tr(&locale, "activity.periodAllTime")),
+            ),
         ] {
             let active = period == value;
             menu = menu.child(
                 el().key(format!("period-menu-{value}"))
                     .role("button")
-                    .label(label)
+                    .label(label.clone())
                     .focusable(true)
                     .focus_on_press()
                     .press_on_return()
@@ -2529,7 +2645,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(3.0)
             .child(checkbox_row(
                 "filter-afk",
-                "Exclude AFK time",
+                crate::i18n::tr(&locale, "activity.excludeAfk"),
                 state.filter_afk,
                 true,
                 t,
@@ -2540,7 +2656,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(row().pl(20.0).child(checkbox_row(
                 "filter-audible",
-                "Count audible browser tab as active",
+                crate::i18n::tr(&locale, "activity.audibleActive"),
                 state.include_audible,
                 state.filter_afk,
                 t,
@@ -2562,18 +2678,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if !category_names.iter().any(|name| name == "Uncategorized") {
             category_names.insert(0, "Uncategorized".into());
         }
-        let mut select_options = vec![SelectOption::new("__all", "All")];
-        select_options.extend(
-            category_names
-                .iter()
-                .map(|name| SelectOption::new(name.clone(), name.clone())),
-        );
+        let mut select_options = vec![SelectOption::new(
+            "__all",
+            crate::i18n::tr(&locale, "common.all"),
+        )];
+        select_options.extend(category_names.iter().map(|name| {
+            let label = if name == "Uncategorized" {
+                crate::i18n::tr(&locale, "common.uncategorized").to_string()
+            } else {
+                name.clone()
+            };
+            SelectOption::new(name.clone(), label)
+        }));
         let current_category = cat_filter.clone().unwrap_or_else(|| "__all".into());
         let select_key = "activity-category-filter".to_string();
         let category_select_state = activity_select_state(state, &select_key);
         let category_select = Select::options(select_key.clone(), select_options)
             .current(Some(&current_category))
-            .label("Show category")
+            .label(crate::i18n::tr(&locale, "activity.showCategory"))
             .appearance(SelectAppearance::Field)
             .control_size(ControlSize::Small)
             .width(320.0)
@@ -2591,7 +2713,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w(360.0)
             .gap(3.0)
             .child(
-                text("Show category")
+                text(crate::i18n::tr(&locale, "activity.showCategory"))
                     .font(TextStyle::new(14.1, 400.0).lh(21.0))
                     .color(t.text),
             )
@@ -2607,7 +2729,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .px(15.0)
                 .py(12.0)
                 .gap(8.0)
-                .child(vis_title("Filters", t))
+                .child(vis_title(
+                    crate::i18n::tr(&locale, "activity.filtersTitle"),
+                    t,
+                ))
                 .child(
                     row()
                         .w_full()
@@ -2624,13 +2749,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if core.period_length == "all" {
         root = root.child(
             row().w_full().mb(8.0).child(
-                text("🐌 All time can take a while on large databases.")
-                    .font(type_::SMALL)
-                    .color(t.text_muted),
+                text(format!(
+                    "🐌 {}",
+                    crate::i18n::tr(&locale, "activity.allTimeSlowHint")
+                ))
+                .font(type_::SMALL)
+                .color(t.text_muted),
             ),
         );
     } else if core.period_length != "range" && core.period_length != "interval" {
-        root = root.child(period_usage_ruler(core, t));
+        root = root.child(period_usage_ruler(core, &locale, t));
     }
 
     let show_uncategorized_hint = notification_enabled
@@ -2639,19 +2767,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         && uncategorized_seconds / categorized_total.max(1.0) > notification_min_ratio;
     if show_uncategorized_hint {
         let period_text = match period.as_str() {
-            "week" => "this week",
-            "month" => "this month",
-            "year" => "this year",
-            "last7d" => "the last 7 days",
-            "last30d" => "the last 30 days",
-            "range" => "in the selected range",
-            "interval" => "in the selected time interval",
-            "all" => "in total",
-            _ => "today",
+            "week" => crate::i18n::tr(&locale, "uncategorized.periodThisWeek"),
+            "month" => crate::i18n::tr(&locale, "uncategorized.periodThisMonth"),
+            "year" => crate::i18n::tr(&locale, "uncategorized.periodThisYear"),
+            "last7d" => crate::i18n::tr(&locale, "uncategorized.periodLast7d"),
+            "last30d" => crate::i18n::tr(&locale, "uncategorized.periodLast30d"),
+            "range" => crate::i18n::tr(&locale, "uncategorized.periodCustomRange"),
+            "interval" => crate::i18n::tr(&locale, "uncategorized.periodExactInterval"),
+            "all" => crate::i18n::tr(&locale, "uncategorized.periodAllTime"),
+            _ => crate::i18n::tr(&locale, "uncategorized.periodToday"),
         };
         let percent = (100.0 * uncategorized_seconds / categorized_total.max(1.0)).round() as i64;
         root = root.child(
-            col().key("uncategorized-notification")
+            col()
+                .key("uncategorized-notification")
                 .w_full()
                 .my(8.0)
                 .radius(4.0)
@@ -2660,11 +2789,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .px(15.0)
                 .py(10.0)
                 .child(
-                    row().w_full().center_y()
+                    row()
+                        .w_full()
+                        .center_y()
                         .child(
-                            row().flex_wrap().center_y()
+                            row()
+                                .flex_wrap()
+                                .center_y()
                                 .child(
-                                    text("High uncategorized time")
+                                    text(crate::i18n::tr(&locale, "uncategorized.title"))
                                         .font(TextStyle::new(16.0, 700.0).lh(24.0))
                                         .color(crate::theme::rgb(12, 84, 96)),
                                 )
@@ -2674,7 +2807,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .color(crate::theme::rgb(12, 84, 96))
                                         .key("uncategorized-notification-settings")
                                         .role("link")
-                                        .label("Hide or adjust this hint in Settings")
+                                        .label(crate::i18n::tr(
+                                            &locale,
+                                            "uncategorized.settingsCogTitle",
+                                        ))
                                         .focusable(true)
                                         .focus_on_press()
                                         .press_on_return()
@@ -2705,37 +2841,48 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         ),
                 )
                 .child(
-                    row().w_full().flex_wrap().child(
-                        text(format!(
-                            "You have a total of {} uncategorized time, that is {percent}% of all time {period_text}. You can address this by using the ",
-                            format_duration(uncategorized_seconds)
-                        ))
-                        .font(type_::BODY)
-                        .color(crate::theme::rgb(12, 84, 96))
-                        .wrap(),
-                    )
-                    .child(
-                        text("Category Builder")
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .child(
+                            text(format!(
+                                "{} {} ",
+                                crate::i18n::interpolate(
+                                    crate::i18n::tr(&locale, "uncategorized.body"),
+                                    &[
+                                        ("duration", &format_duration(uncategorized_seconds)),
+                                        ("percent", &percent.to_string()),
+                                        ("period", period_text),
+                                    ],
+                                ),
+                                crate::i18n::tr(&locale, "uncategorized.hint")
+                            ))
                             .font(type_::BODY)
-                            .color(t.primary)
-                            .key("uncategorized-category-builder")
-                            .role("link")
-                            .label("Category Builder")
-                            .focusable(true)
-                            .focus_on_press()
-                            .press_on_return()
-                            .cursor(Cursor::Pointer)
-                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                s.set_route(Route::Settings {
-                                    group: crate::routes::SettingsGroup::Categorization,
-                                });
-                            }),
-                    )
-                    .child(
-                        text(".")
-                            .font(type_::BODY)
-                            .color(crate::theme::rgb(12, 84, 96)),
-                    ),
+                            .color(crate::theme::rgb(12, 84, 96))
+                            .wrap(),
+                        )
+                        .child(
+                            text(crate::i18n::tr(&locale, "uncategorized.categoryBuilder"))
+                                .font(type_::BODY)
+                                .color(t.primary)
+                                .key("uncategorized-category-builder")
+                                .role("link")
+                                .label(crate::i18n::tr(&locale, "uncategorized.categoryBuilder"))
+                                .focusable(true)
+                                .focus_on_press()
+                                .press_on_return()
+                                .cursor(Cursor::Pointer)
+                                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                    s.set_route(Route::Settings {
+                                        group: crate::routes::SettingsGroup::Categorization,
+                                    });
+                                }),
+                        )
+                        .child(
+                            text(".")
+                                .font(type_::BODY)
+                                .color(crate::theme::rgb(12, 84, 96)),
+                        ),
                 ),
         );
     }
@@ -2763,10 +2910,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .center_y()
         .gap(5.0)
         .child(icon(&PLUS_ICON, 11.0).color(t.text))
-        .child(text("New view").font(NAV_TAB).color(t.text))
+        .child(
+            text(crate::i18n::tr(&locale, "activity.newView"))
+                .font(NAV_TAB)
+                .color(t.text),
+        )
         .key("activity-new-view")
         .role("button")
-        .label("New view")
+        .label(crate::i18n::tr(&locale, "activity.newView"))
         .focusable(true)
         .focus_on_press()
         .press_on_return()
@@ -2791,7 +2942,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if state.new_view_open {
         root = root.child(vis::modal_overlay(
             "new-view-modal",
-            vis::new_view_panel(state, t),
+            vis::new_view_panel(state, &locale, t),
         ));
     }
 
@@ -2801,7 +2952,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let title_cats = key_category_map(&key_categorized, "title");
     match view_resolution {
         views::ViewResolution::Missing(missing_id) => {
-            root = root.child(vis::missing_view_panel(&missing_id, t));
+            root = root.child(vis::missing_view_panel(&missing_id, &locale, t));
         }
         views::ViewResolution::Empty => {
             if !state.editing {
@@ -2815,12 +2966,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ),
                 );
             } else {
-                root = root.child(vis::empty_edit_controls(state, t));
+                root = root.child(vis::empty_edit_controls(state, &locale, t));
             }
         }
         views::ViewResolution::Found(index) => {
             let view = display_views[index].clone();
             let data = vis::ActivityData {
+                locale: &locale,
                 core,
                 server_url: &s.server_url,
                 host: &host,
@@ -2848,10 +3000,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             if state.custom_vis_open {
                 root = root.child(vis::modal_overlay(
                     "custom-vis-modal",
-                    vis::custom_vis_panel(state, &view.id, t),
+                    vis::custom_vis_panel(state, &view.id, &locale, t),
                 ));
             }
-            root = root.child(vis::edit_controls(&view, state, t));
+            root = root.child(vis::edit_controls(&view, state, &locale, t));
         }
     }
     for overlay in overlays {
@@ -2907,6 +3059,7 @@ fn filter_chip_owned(
 }
 
 fn summary_view(
+    locale: &str,
     app_usage: &[Usage],
     app_cats: &std::collections::HashMap<String, Vec<String>>,
     title_usage: &[Usage],
@@ -2939,7 +3092,8 @@ fn summary_view(
                 .gap(32.0)
                 .child(summary_section(
                     "top-applications",
-                    "Top Applications",
+                    views::visualization_title(locale, "top_apps"),
+                    locale,
                     app_usage,
                     app_cats,
                     classes,
@@ -2950,7 +3104,8 @@ fn summary_view(
                 ))
                 .child(summary_section(
                     "top-titles",
-                    "Top Window Titles",
+                    views::visualization_title(locale, "top_titles"),
+                    locale,
                     title_usage,
                     title_cats,
                     classes,
@@ -2963,8 +3118,17 @@ fn summary_view(
                     col()
                         .w(340.0)
                         .gap(8.0)
-                        .child(vis_title("Timeline (barchart)", t))
-                        .child(hourly_barchart(category_events, classes, start_hour, t)),
+                        .child(vis_title(
+                            views::visualization_title(locale, "timeline_barchart"),
+                            t,
+                        ))
+                        .child(hourly_barchart(
+                            category_events,
+                            classes,
+                            start_hour,
+                            locale,
+                            t,
+                        )),
                 ),
         )
         .child(
@@ -2978,7 +3142,10 @@ fn summary_view(
                         .key("top-categories")
                         .w(340.0)
                         .gap(8.0)
-                        .child(vis_title("Top Categories", t))
+                        .child(vis_title(
+                            views::visualization_title(locale, "top_categories"),
+                            t,
+                        ))
                         .child(summary_bars(
                             Bars {
                                 key: "top-categories",
@@ -2987,6 +3154,7 @@ fn summary_view(
                                 limit: state.limit_categories,
                                 with_limit: true,
                             },
+                            locale,
                             t,
                             cats_more,
                             cats_less,
@@ -2996,11 +3164,15 @@ fn summary_view(
                     col()
                         .w(340.0)
                         .gap(8.0)
-                        .child(vis_title("Category Tree", t))
+                        .child(vis_title(
+                            views::visualization_title(locale, "category_tree"),
+                            t,
+                        ))
                         .child(category_tree(
                             cat_nodes,
                             state.show_percent,
                             &state.expanded_categories,
+                            locale,
                             t,
                         )),
                 )
@@ -3008,13 +3180,17 @@ fn summary_view(
                     col()
                         .w(340.0)
                         .gap(8.0)
-                        .child(vis_title("Category Sunburst", t))
-                        .child(sunburst(cat_nodes, classes, t)),
+                        .child(vis_title(
+                            views::visualization_title(locale, "category_sunburst"),
+                            t,
+                        ))
+                        .child(sunburst(cat_nodes, classes, locale, t)),
                 ),
         )
 }
 
 fn window_view(
+    locale: &str,
     app_usage: &[Usage],
     app_cats: &std::collections::HashMap<String, Vec<String>>,
     title_usage: &[Usage],
@@ -3032,7 +3208,8 @@ fn window_view(
         .gap(32.0)
         .child(summary_section(
             "window-top-apps",
-            "Top Applications",
+            views::visualization_title(locale, "top_apps"),
+            locale,
             app_usage,
             app_cats,
             classes,
@@ -3043,7 +3220,8 @@ fn window_view(
         ))
         .child(summary_section(
             "window-top-titles",
-            "Top Window Titles",
+            views::visualization_title(locale, "top_titles"),
+            locale,
             title_usage,
             title_cats,
             classes,
@@ -3080,6 +3258,7 @@ fn browser_view(
     core: &CoreData,
     host: &str,
     classes: &[ClassRule],
+    locale: &str,
     state: &State,
     t: AwTheme,
 ) -> El {
@@ -3089,7 +3268,7 @@ fn browser_view(
         return col()
             .key("activity-browser")
             .w_full()
-            .child(missing_watcher_note(t));
+            .child(missing_watcher_note(locale, t));
     }
     let canonical_domains = query_usage(&query_events(core, "browser", "domains"), "$domain");
     let canonical_urls = query_usage(&query_events(core, "browser", "urls"), "url");
@@ -3121,7 +3300,8 @@ fn browser_view(
         .gap(32.0)
         .child(summary_section(
             "browser-domains",
-            "Top Browser Domains",
+            views::visualization_title(locale, "top_domains"),
+            locale,
             &domains,
             &empty,
             classes,
@@ -3132,7 +3312,8 @@ fn browser_view(
         ))
         .child(summary_section(
             "browser-urls",
-            "Top Browser URLs",
+            views::visualization_title(locale, "top_urls"),
+            locale,
             &urls,
             &empty,
             classes,
@@ -3143,7 +3324,8 @@ fn browser_view(
         ))
         .child(summary_section(
             "browser-titles",
-            "Top Browser Titles",
+            views::visualization_title(locale, "top_browser_titles"),
+            locale,
             &titles,
             &empty,
             classes,
@@ -3158,6 +3340,7 @@ fn editor_view(
     core: &CoreData,
     host: &str,
     classes: &[ClassRule],
+    locale: &str,
     state: &State,
     t: AwTheme,
 ) -> El {
@@ -3167,7 +3350,7 @@ fn editor_view(
         return col()
             .key("activity-editor")
             .w_full()
-            .child(missing_watcher_note(t));
+            .child(missing_watcher_note(locale, t));
     }
     let (more, less) = more_less(|st| &mut st.limit_editor);
     let (m2, l2) = more_less(|st| &mut st.limit_editor);
@@ -3220,7 +3403,8 @@ fn editor_view(
         .gap(32.0)
         .child(summary_section(
             "editor-files",
-            "Top Editor Files",
+            views::visualization_title(locale, "top_editor_files"),
+            locale,
             &files,
             &empty,
             classes,
@@ -3231,7 +3415,8 @@ fn editor_view(
         ))
         .child(summary_section(
             "editor-projects",
-            "Top Editor Projects",
+            views::visualization_title(locale, "top_editor_projects"),
+            locale,
             &projects,
             &empty,
             classes,
@@ -3242,7 +3427,8 @@ fn editor_view(
         ))
         .child(summary_section(
             "editor-languages",
-            "Top Editor Languages",
+            views::visualization_title(locale, "top_editor_languages"),
+            locale,
             &languages,
             &empty,
             classes,
@@ -3277,7 +3463,7 @@ mod tests {
     fn activity_diagnostic_names_missing_window_and_afk_buckets() {
         let mut buckets = HashMap::new();
         assert_eq!(
-            activity_diagnostic("host", &buckets, false, false, 0.0).as_deref(),
+            activity_diagnostic("en", "host", &buckets, false, false, 0.0).as_deref(),
             Some("No window bucket for host. Start aw-watcher-window, then refresh this page.")
         );
         buckets.insert(
@@ -3285,7 +3471,7 @@ mod tests {
             test_bucket("aw-watcher-window_host", "host", "currentwindow"),
         );
         assert_eq!(
-            activity_diagnostic("host", &buckets, false, false, 0.0).as_deref(),
+            activity_diagnostic("en", "host", &buckets, false, false, 0.0).as_deref(),
             Some("No AFK bucket for host. Start aw-watcher-afk, then refresh this page.")
         );
         buckets.insert(
@@ -3293,13 +3479,13 @@ mod tests {
             test_bucket("aw-watcher-afk_host", "host", "afkstatus"),
         );
         assert_eq!(
-            activity_diagnostic("host", &buckets, false, false, 0.0).as_deref(),
+            activity_diagnostic("en", "host", &buckets, false, false, 0.0).as_deref(),
             Some(
                 "No window activity was found for this period. Check that aw-watcher-window is running. On Wayland, try awatcher."
             )
         );
         assert_eq!(
-            activity_diagnostic("host", &buckets, false, false, 1.0),
+            activity_diagnostic("en", "host", &buckets, false, false, 1.0),
             None
         );
     }
@@ -3319,7 +3505,7 @@ mod tests {
             "aw-watcher-afk_laptop.local".into(),
             test_bucket("aw-watcher-afk_laptop.local", "laptop.local", "afkstatus"),
         );
-        let diagnostic = activity_diagnostic("laptop", &buckets, false, false, 0.0).unwrap();
+        let diagnostic = activity_diagnostic("en", "laptop", &buckets, false, false, 0.0).unwrap();
         assert!(diagnostic.starts_with("Multiple window buckets may describe laptop:"));
         assert!(diagnostic.contains("aw-watcher-window_laptop.local"));
     }

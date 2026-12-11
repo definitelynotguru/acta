@@ -125,26 +125,34 @@ pub fn resolve_view(views: &[View], requested: Option<&str>) -> ViewResolution {
     }
 }
 
-pub fn validate_new_view(views: &[View], id: &str, name: &str) -> Result<(), String> {
+pub fn validate_new_view(locale: &str, views: &[View], id: &str, name: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     if views.iter().any(|view| view.id == id) {
-        errors.push("ID is not unique");
+        errors.push(crate::i18n::tr(locale, "activity.errIdNotUnique"));
     }
     if id.is_empty() {
-        errors.push("Missing ID");
+        errors.push(crate::i18n::tr(locale, "activity.errMissingId"));
     }
     if name.is_empty() {
-        errors.push("Missing name");
+        errors.push(crate::i18n::tr(locale, "activity.errMissingName"));
     }
     if errors.is_empty() {
         Ok(())
     } else {
-        Err(format!("Invalid form input: {}", errors.join(", ")))
+        Err(crate::i18n::interpolate(
+            crate::i18n::tr(locale, "activity.invalidForm"),
+            &[("errors", &errors.join(", "))],
+        ))
     }
 }
 
-pub fn add_view(views: &mut Vec<View>, id: String, name: String) -> Result<(), String> {
-    validate_new_view(views, &id, &name)?;
+pub fn add_view(
+    locale: &str,
+    views: &mut Vec<View>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    validate_new_view(locale, views, &id, &name)?;
     views.push(View {
         id,
         name,
@@ -243,29 +251,31 @@ pub const VISUALIZATION_TYPES: &[&str] = &[
     "top_bucket_data",
 ];
 
-pub fn visualization_title(kind: &str) -> &'static str {
-    match kind {
-        "top_apps" => "Top Applications",
-        "top_titles" => "Top Window Titles",
-        "top_bundle_ids" => "Bundle IDs",
-        "top_domains" => "Top Browser Domains",
-        "top_urls" => "Top Browser URLs",
-        "top_browser_titles" => "Top Browser Titles",
-        "top_editor_files" => "Top Editor Files",
-        "top_editor_languages" => "Top Editor Languages",
-        "top_editor_projects" => "Top Editor Projects",
-        "top_categories" => "Top Categories",
-        "category_tree" => "Category Tree",
-        "category_sunburst" => "Category Sunburst",
-        "timeline_barchart" => "Timeline (barchart)",
-        "sunburst_clock" => "Sunburst clock",
-        "custom_vis" => "Custom Visualization",
-        "vis_timeline" => "Daily Timeline (Chronological)",
-        "score" => "Score",
-        "top_stopwatches" => "Top Stopwatch Events",
-        "top_bucket_data" => "Top Bucket Data",
-        _ => "Unknown visualization",
-    }
+pub fn visualization_title(locale: &str, kind: &str) -> &'static str {
+    let key = match kind {
+        "top_apps" => "visualizations.topApps",
+        "top_titles" => "visualizations.topTitles",
+        "top_bundle_ids" => "ui.visualizations.bundleIds",
+        "top_domains" => "visualizations.topDomains",
+        "top_urls" => "visualizations.topUrls",
+        "top_browser_titles" => "visualizations.topBrowserTitles",
+        "top_editor_files" => "visualizations.topEditorFiles",
+        "top_editor_languages" => "visualizations.topEditorLanguages",
+        "top_editor_projects" => "visualizations.topEditorProjects",
+        "top_categories" => "visualizations.topCategories",
+        "category_tree" => "visualizations.categoryTree",
+        "category_sunburst" => "visualizations.categorySunburst",
+        "timeline_barchart" => "visualizations.timelineBarchart",
+        "sunburst_clock" => "visualizations.sunburstClock",
+        "custom_vis" => "visualizations.customVis",
+        "vis_timeline" => "visualizations.dailyTimeline",
+        "score" => "visualizations.score",
+        "top_stopwatches" => "visualizations.topStopwatches",
+        "top_bucket_data" => "visualizations.topBucketData",
+        // Unknown stored types have no upstream visualization-title key.
+        _ => return "Unknown visualization",
+    };
+    crate::i18n::tr(locale, key)
 }
 
 pub fn is_large(kind: &str) -> bool {
@@ -362,22 +372,22 @@ mod tests {
     fn new_view_validation_matches_upstream_checks() {
         let views = default_views();
         assert_eq!(
-            validate_new_view(&views, "summary", "x").unwrap_err(),
+            validate_new_view("en", &views, "summary", "x").unwrap_err(),
             "Invalid form input: ID is not unique"
         );
         assert_eq!(
-            validate_new_view(&views, "", "").unwrap_err(),
+            validate_new_view("en", &views, "", "").unwrap_err(),
             "Invalid form input: Missing ID, Missing name"
         );
         assert_eq!(
-            validate_new_view(&views, "", "x").unwrap_err(),
+            validate_new_view("en", &views, "", "x").unwrap_err(),
             "Invalid form input: Missing ID"
         );
         assert_eq!(
-            validate_new_view(&views, "x", "").unwrap_err(),
+            validate_new_view("en", &views, "x", "").unwrap_err(),
             "Invalid form input: Missing name"
         );
-        assert!(validate_new_view(&views, "x", "X").is_ok());
+        assert!(validate_new_view("en", &views, "x", "X").is_ok());
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub struct Bars<'a> {
 /// wired when `with_limit` is set and there are more rows than the limit.
 pub fn summary_bars(
     bars: Bars<'_>,
+    locale: &str,
     t: AwTheme,
     on_more: impl Fn(&mut AppState, &mut Tx) + 'static,
     on_less: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -141,9 +142,17 @@ pub fn summary_bars(
         );
     }
     if no_visible_rows {
+        // Upstream uses the localized empty-data label when no rows were
+        // supplied, but intentionally keeps its hardcoded fallback when all
+        // supplied rows have zero duration.
+        let empty_label = if bars.usage.is_empty() {
+            crate::i18n::tr(locale, "visualizations.noData")
+        } else {
+            "No data"
+        };
         list = list.child(
             el().w_full().h(100.0).child(
-                text("No data")
+                text(empty_label)
                     .font(TextStyle::new(20.0, 400.0).lh(24.0))
                     .color(crate::theme::rgb(153, 153, 153))
                     .absolute(0.0, 4.0),
@@ -156,7 +165,7 @@ pub fn summary_bars(
             buttons = buttons.child(limit_button(
                 &format!("{}-more", bars.key),
                 &ANGLE_DOUBLE_DOWN_ICON,
-                "Show more",
+                crate::i18n::tr(locale, "ui.summary.showMore"),
                 t,
                 on_more,
             ));

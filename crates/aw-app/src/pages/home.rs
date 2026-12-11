@@ -98,20 +98,6 @@ fn bullet(parts: Vec<Part>, t: AwTheme) -> El {
         .child(flow(&parts, t).grow(1.0).shrink().min_w(0.0))
 }
 
-fn sentence_with_link(
-    prefix: &'static str,
-    key: &'static str,
-    label: &'static str,
-    url: &'static str,
-    suffix: &'static str,
-    t: AwTheme,
-) -> El {
-    let mut parts = words(prefix);
-    parts.push(Part::Link(key, label, url));
-    parts.extend(words(suffix));
-    flow(&parts, t)
-}
-
 const SNOOZE_DAYS: i64 = 90;
 const POWER_USER_MIN_BUCKETS: usize = 6;
 const POWER_USER_MIN_HOSTS: usize = 2;
@@ -330,7 +316,7 @@ fn nudge_button(
         .on_press(move |s: &mut AppState, tx: &mut Tx| action(s, tx))
 }
 
-fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
+fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
     let url = match source {
         "inapp-tenure" => "https://activitywatch.net/go/?src=inapp-tenure",
         "inapp-regular" => "https://activitywatch.net/go/?src=inapp-regular",
@@ -347,7 +333,7 @@ fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
         .fill(rgb(212, 237, 218))
         .border(1.0, rgb(195, 230, 203))
         .child(
-            text("You've been getting a lot out of ActivityWatch — would you consider supporting its development?")
+            text(crate::i18n::tr(locale, "home.supporterNudge.message"))
                 .font(type_::BODY)
                 .color(rgb(21, 87, 36))
                 .grow(1.0)
@@ -355,17 +341,22 @@ fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
                 .min_w(0.0)
                 .wrap(),
         )
-        .child(nudge_button("home-nudge-support", "Support ActivityWatch →", rgb(13, 110, 253), move |s, tx| {
-            snooze(&mut s.pages.home);
-            let _ = tx.open_url(url);
-        }))
+        .child(nudge_button(
+            "home-nudge-support",
+            crate::i18n::tr(locale, "home.supporterNudge.support"),
+            rgb(13, 110, 253),
+            move |s, tx| {
+                snooze(&mut s.pages.home);
+                let _ = tx.open_url(url);
+            },
+        ))
         .child(
-            text("Not now")
+            text(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
                 .font(type_::LABEL)
                 .color(t.primary)
                 .key("home-nudge-not-now")
                 .role("button")
-                .label("Not now")
+                .label(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -391,24 +382,29 @@ fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let mut survey_parts = vec![Part::Link(
         "home-survey",
-        "Fill out our user survey ",
+        crate::i18n::tr(&locale, "home.surveyFill"),
         "https://activitywatch.net/go/?src=inapp-survey&to=survey",
     )];
-    survey_parts.extend(words("or "));
+    survey_parts.push(Part::Word(" "));
+    survey_parts.extend(words(crate::i18n::tr(&locale, "home.surveyOr")));
+    survey_parts.push(Part::Word(" "));
     survey_parts.push(Part::Link(
         "home-vote-inline",
-        "vote on features on the forum ",
+        crate::i18n::tr(&locale, "home.voteForum"),
         "https://activitywatch.net/go/?src=inapp-forum&to=forum",
     ));
-    survey_parts.extend(words("to help shape what comes next."));
+    survey_parts.push(Part::Word(" "));
+    survey_parts.extend(words(crate::i18n::tr(&locale, "home.surveySuffix")));
     let survey = flow(&survey_parts, t);
 
     let spread_items: Vec<El> = vec![
         bullet(
             {
-                let mut p = words("Give us a like and a review on ");
+                let mut p = words(crate::i18n::tr(&locale, "home.spreadReview"));
+                p.push(Part::Word(" "));
                 p.push(Part::Link(
                     "home-alternativeto",
                     "AlternativeTo",
@@ -420,7 +416,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ),
         bullet(
             {
-                let mut p = words("Vote on us at ");
+                let mut p = words(crate::i18n::tr(&locale, "home.spreadVote"));
+                p.push(Part::Word(" "));
                 p.push(Part::Link(
                     "home-producthunt",
                     "ProductHunt",
@@ -432,13 +429,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ),
         bullet(
             {
-                let mut p = words("Follow us and spread the word on ");
+                let mut p = words(crate::i18n::tr(&locale, "home.spreadFollow"));
+                p.push(Part::Word(" "));
                 p.push(Part::Link(
                     "home-twitter",
-                    "Twitter ",
+                    "Twitter",
                     "https://twitter.com/ActivityWatchIt",
                 ));
-                p.push(Part::Word("/ "));
+                p.push(Part::Word(" / "));
                 p.push(Part::Link(
                     "home-facebook",
                     "Facebook",
@@ -450,7 +448,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ),
         bullet(
             {
-                let mut p = words("Star us on ");
+                let mut p = words(crate::i18n::tr(&locale, "home.spreadStar"));
+                p.push(Part::Word(" "));
                 p.push(Part::Link(
                     "home-github",
                     "GitHub",
@@ -490,7 +489,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         bullet(
             vec![Part::Link(
                 "home-other-methods",
-                "Other methods (incl. cryptocurrency)",
+                crate::i18n::tr(&locale, "home.otherDonationMethods"),
                 "https://activitywatch.net/donate/",
             )],
             t,
@@ -501,7 +500,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         bullet(
             vec![Part::Link(
                 "home-website",
-                "Website",
+                crate::i18n::tr(&locale, "home.website"),
                 "https://activitywatch.net/",
             )],
             t,
@@ -509,7 +508,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         bullet(
             vec![Part::Link(
                 "home-docs",
-                "Documentation",
+                crate::i18n::tr(&locale, "home.documentation"),
                 "https://docs.activitywatch.net/",
             )],
             t,
@@ -517,7 +516,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         bullet(
             vec![Part::Link(
                 "home-forum",
-                "Forum",
+                crate::i18n::tr(&locale, "home.forum"),
                 "https://forum.activitywatch.net/",
             )],
             t,
@@ -525,7 +524,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         bullet(
             vec![Part::Link(
                 "home-discord",
-                "Discord",
+                crate::i18n::tr(&locale, "home.discord"),
                 "https://discord.gg/vDskV9q",
             )],
             t,
@@ -533,7 +532,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         bullet(
             vec![Part::Link(
                 "home-reddit",
-                "Reddit",
+                crate::i18n::tr(&locale, "home.reddit"),
                 "https://www.reddit.com/r/activitywatch/",
             )],
             t,
@@ -551,36 +550,63 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Bootstrap's row is two equal `col-md-6` columns with a 30px gutter.
     // Flexible halves keep that geometry at the desktop width and allow the
     // pair to wrap instead of overflowing on narrow windows.
-    let mut spread_col = col().grow(1.0).shrink().min_w(320.0).gap(0.0)
-        .child(section_title("Spread the word", t).mb(8.0))
-        .child(text("Nothing is as motivating as getting ActivityWatch into the hands of users. By sharing it you get us to make ActivityWatch even better!").font(type_::BODY).color(t.text).w_full().wrap().mb(16.0));
+    let mut spread_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(320.0)
+        .gap(0.0)
+        .child(section_title(crate::i18n::tr(&locale, "home.spreadTitle"), t).mb(8.0))
+        .child(
+            text(crate::i18n::tr(&locale, "home.spread1"))
+                .font(type_::BODY)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .mb(16.0),
+        );
     for item in spread_items {
         spread_col = spread_col.child(item);
     }
 
-    let mut support_col = col().grow(1.0).shrink().min_w(320.0).gap(0.0)
-        .child(section_title("Support us!", t).mb(8.0))
-        .child(sentence_with_link(
-            "The best way to keep ActivityWatch maintained is a subscription — from $5/month, every feature stays free, cancel anytime. ",
-            "home-support",
-            "Support ActivityWatch →",
-            "https://activitywatch.net/go/?src=inapp-home",
-            "",
-            t,
-        ).mb(16.0))
-        .child(text("Do you like ActivityWatch? Has it helped you? Help us help you by donating! You can donate to us via:").font(type_::BODY).color(t.text).w_full().wrap().mb(16.0));
+    let mut support_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(320.0)
+        .gap(0.0)
+        .child(section_title(crate::i18n::tr(&locale, "home.supportTitle"), t).mb(8.0))
+        .child({
+            let mut parts = words(crate::i18n::tr(&locale, "home.subscribeIntro"));
+            parts.push(Part::Word(" "));
+            parts.push(Part::Link(
+                "home-support",
+                crate::i18n::tr(&locale, "home.subscribeCta"),
+                "https://activitywatch.net/go/?src=inapp-home",
+            ));
+            flow(&parts, t).mb(16.0)
+        })
+        .child(
+            text(crate::i18n::tr(&locale, "home.support1"))
+                .font(type_::BODY)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .mb(16.0),
+        );
     for item in donate_items {
         support_col = support_col.child(item);
     }
     support_col = support_col.child(
-        sentence_with_link(
-            "For more info, please visit the ",
-            "home-donate",
-            "donation page on the website",
-            "https://activitywatch.net/donate/",
-            ".",
-            t,
-        )
+        {
+            let mut parts = words(crate::i18n::tr(&locale, "home.support2"));
+            parts.push(Part::Word(" "));
+            parts.push(Part::Link(
+                "home-donate",
+                crate::i18n::tr(&locale, "home.donationPage"),
+                "https://activitywatch.net/donate/",
+            ));
+            parts.push(Part::Word("."));
+            flow(&parts, t)
+        }
         .mt(16.0),
     );
 
@@ -589,7 +615,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .shrink()
         .min_w(320.0)
         .gap(0.0)
-        .child(section_title("Resources", t).mb(8.0));
+        .child(section_title(crate::i18n::tr(&locale, "home.resourcesTitle"), t).mb(8.0));
     for item in resource_items {
         resources_col = resources_col.child(item);
     }
@@ -599,21 +625,25 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .shrink()
         .min_w(320.0)
         .gap(0.0)
-        .child(section_title("What we're working on", t).mb(8.0))
+        .child(section_title(crate::i18n::tr(&locale, "home.workingOnTitle"), t).mb(8.0))
         .child({
-            let mut parts = words("Stay up to date with the ");
+            let mut parts = words(crate::i18n::tr(&locale, "home.workingOnPrefix"));
+            parts.push(Part::Word(" "));
             parts.push(Part::Link(
                 "home-dev-updates",
-                "development updates ",
+                crate::i18n::tr(&locale, "home.devUpdates"),
                 "https://forum.activitywatch.net/c/news",
             ));
-            parts.extend(words("and follow the project on "));
+            parts.push(Part::Word(" "));
+            parts.extend(words(crate::i18n::tr(&locale, "home.workingOnMiddle")));
+            parts.push(Part::Word(" "));
             parts.push(Part::Link(
                 "home-github-release",
-                "GitHub ",
+                "GitHub",
                 "https://github.com/ActivityWatch/activitywatch",
             ));
-            parts.extend(words("for release notes."));
+            parts.push(Part::Word(" "));
+            parts.extend(words(crate::i18n::tr(&locale, "home.workingOnSuffix")));
             flow(&parts, t)
         });
 
@@ -637,52 +667,96 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mut page = page_card("page-home", t).gap(12.0);
     if let Some(source) = nudge_source {
-        page = page.child(supporter_nudge(source, t));
+        page = page.child(supporter_nudge(source, &locale, t));
     }
-    page
-        .child(page_title("Welcome to Acta", t))
-        .child(text("We've come a long way but we still need users (like you!) to provide feedback and help us turn ActivityWatch into a successful project. We'd love to hear any ideas you have for improvements.").font(type_::BODY).color(t.text).w_full().wrap())
-        .child(text("If you are a developer, we hope you can contribute by writing a watcher, visualization, or something else, and share it with us on the forum!").font(type_::BODY).color(t.text).w_full().wrap().mt(6.0))
+    page.child(page_title(crate::i18n::tr(&locale, "home.greeting"), t))
+        .child({
+            let android = if cfg!(target_os = "android") {
+                crate::i18n::tr(&locale, "home.introAndroid")
+            } else {
+                ""
+            };
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "home.intro1"),
+                &[("android", android)],
+            ))
+            .font(type_::BODY)
+            .color(t.text)
+            .w_full()
+            .wrap()
+        })
+        .child(
+            text(crate::i18n::tr(&locale, "home.intro3"))
+                .font(type_::BODY)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .mt(6.0),
+        )
         // Upstream deliberately removes the bottom margin from the thanks
         // paragraph, so the survey line follows immediately as the next line.
         // Grouping keeps the page-wide rhythm outside without inserting the
         // page gap between these two paragraphs.
-        .child(col().gap(0.0)
-            .child(text("Thank you for using ActivityWatch!").font(type_::BODY).color(t.text).mt(6.0))
-            .child(survey))
-        .child(divider(t).mt(8.0).mb(4.0))
-        .child(row().w_full().items_start().flex_wrap().gap(30.0)
-            .child(spread_col)
-            .child(support_col))
-        .child(divider(t).mt(8.0).mb(4.0))
-        .child(row().w_full().items_start().flex_wrap().gap(30.0)
-            .child(resources_col)
-            .child(working_col))
+        .child(
+            col()
+                .gap(0.0)
+                .child(
+                    text(crate::i18n::tr(&locale, "home.thanks"))
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .mt(6.0),
+                )
+                .child(survey),
+        )
         .child(divider(t).mt(8.0).mb(4.0))
         .child(
-            row().w_full().flex_wrap().center_y().child(
-                text("You can change which page opens when you open ActivityWatch (instead of this page) in the ")
-                    .font(type_::SMALL.italic())
-                    .color(t.text),
-            )
-            .child(
-                text("Settings")
-                    .font(type_::SMALL.italic())
-                    .color(t.primary)
-                    .key("home-landing-settings")
-                    .role("link")
-                    .label("Settings")
-                    .focusable(true)
-                    .focus_on_press()
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        s.set_route(Route::Settings {
-                            group: SettingsGroup::General,
-                        });
-                    }),
-            )
-            .child(text(".").font(type_::SMALL.italic()).color(t.text)),
+            row()
+                .w_full()
+                .items_start()
+                .flex_wrap()
+                .gap(30.0)
+                .child(spread_col)
+                .child(support_col),
+        )
+        .child(divider(t).mt(8.0).mb(4.0))
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .flex_wrap()
+                .gap(30.0)
+                .child(resources_col)
+                .child(working_col),
+        )
+        .child(divider(t).mt(8.0).mb(4.0))
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .center_y()
+                .child(
+                    text(format!("{} ", crate::i18n::tr(&locale, "home.landingHint")))
+                        .font(type_::SMALL.italic())
+                        .color(t.text),
+                )
+                .child(
+                    text(crate::i18n::tr(&locale, "nav.settings"))
+                        .font(type_::SMALL.italic())
+                        .color(t.primary)
+                        .key("home-landing-settings")
+                        .role("link")
+                        .label(crate::i18n::tr(&locale, "nav.settings"))
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            s.set_route(Route::Settings {
+                                group: SettingsGroup::General,
+                            });
+                        }),
+                )
+                .child(text(".").font(type_::SMALL.italic()).color(t.text)),
         )
 }
 
