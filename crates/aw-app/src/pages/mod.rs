@@ -27,16 +27,25 @@ use crate::theme::AwTheme;
 
 #[derive(Default)]
 pub struct PageStates {
-    pub query: query::State,
-    pub search: search::State,
-    pub settings: settings::State,
-    pub stopwatch: stopwatch::State,
-    pub report: report::State,
+    pub home: home::State,
+    pub activity: activity::State,
+    pub buckets: buckets::State,
+    pub bucket_detail: bucket_detail::State,
     pub timeline: timeline::State,
     pub trends: trends::State,
-    pub activity: activity::State,
-    pub bucket_detail: bucket_detail::State,
+    pub report: report::State,
+    pub query: query::State,
+    pub alerts: alerts::State,
+    pub timespiral: timespiral::State,
+    pub settings: settings::State,
     pub category_builder: category_builder::State,
+    pub stopwatch: stopwatch::State,
+    pub work_report: work_report::State,
+    pub billing: billing::State,
+    pub ai_summary: ai_summary::State,
+    pub search: search::State,
+    pub graph: graph::State,
+    pub dev: dev::State,
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {

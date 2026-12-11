@@ -47,6 +47,11 @@ fn link_sentence(
         .child(text(suffix).font(type_::BODY).color(t.text))
 }
 
+#[derive(Default)]
+pub struct State {
+    pub placeholder: (),
+}
+
 pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page_card("page-home", t)
         .gap(12.0)

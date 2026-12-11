@@ -5,6 +5,11 @@ use crate::AppState;
 use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
 
+#[derive(Default)]
+pub struct State {
+    pub placeholder: (),
+}
+
 pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page_card("page-dev", t)
         .child(page_title("Developer", t))
