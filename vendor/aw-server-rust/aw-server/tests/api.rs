@@ -2077,6 +2077,33 @@ mod api_tests {
         );
         assert_eq!(response.into_string().unwrap(), "console");
 
+        let last_modified = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch()
+            .headers()
+            .get_one("Last-Modified")
+            .expect("last modified")
+            .to_string();
+        let parsed_modified = chrono::DateTime::parse_from_str(
+            &last_modified.replace("GMT", "+0000"),
+            "%a, %d %b %Y %H:%M:%S %z",
+        )
+        .expect("parse last modified");
+        for header in [
+            parsed_modified
+                .format("%A, %d-%b-%y %H:%M:%S GMT")
+                .to_string(),
+            parsed_modified.format("%a %b %d %H:%M:%S %Y").to_string(),
+        ] {
+            let response = client
+                .get("/pages/registered/app.js")
+                .header(Header::new("Host", "127.0.0.1:5600"))
+                .header(Header::new("If-Modified-Since", header.clone()))
+                .dispatch();
+            assert_eq!(response.status(), Status::NotModified, "{header}");
+        }
+
         let response = client
             .get("/pages/registered/app.js")
             .header(Header::new("Host", "127.0.0.1:5600"))

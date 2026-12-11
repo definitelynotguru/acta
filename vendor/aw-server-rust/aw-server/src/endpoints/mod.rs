@@ -461,11 +461,25 @@ fn etag_matches(header: &str, etag: &str) -> bool {
     })
 }
 
+fn parse_http_date_timestamp(value: &str) -> Option<i64> {
+    let normalized = value.trim().replace("GMT", "+0000");
+    if let Ok(date) = chrono::DateTime::parse_from_rfc2822(&normalized) {
+        return Some(date.timestamp());
+    }
+    for format in [
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %e %H:%M:%S %Y",
+    ] {
+        if let Ok(date) = chrono::NaiveDateTime::parse_from_str(value.trim(), format) {
+            return Some(date.and_utc().timestamp());
+        }
+    }
+    None
+}
+
 fn if_modified_since_matches(header: &str, mtime_seconds: i64) -> bool {
-    let normalized = header.replace("GMT", "+0000");
-    chrono::DateTime::parse_from_rfc2822(&normalized)
-        .map(|date| date.timestamp() >= mtime_seconds)
-        .unwrap_or(false)
+    parse_http_date_timestamp(header).is_some_and(|timestamp| timestamp >= mtime_seconds)
 }
 
 fn strong_etag_matches(header: &str, etag: &str) -> bool {
