@@ -6,15 +6,14 @@ use serde_json::json;
 
 use crate::AppState;
 use crate::api::client_for;
-use crate::model::format_duration;
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::{AwTheme, rgb};
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, button, help_text, outline_button, save_text_file, select_menu, small_heading,
-    table_header, table_row,
+    alert, button, help_text, localized_duration, outline_button, save_text_file_localized,
+    select_menu, small_heading, table_header, table_row,
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -221,15 +220,16 @@ fn report_input_key(
 /// UI thread. Validation failure is synchronous exactly as upstream's preflight
 /// checks are; only the server round-trip and row aggregation move to `Latest`.
 fn prepare_calculation(s: &AppState) -> Result<PreparedReport, String> {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.work_report;
     let core = s
         .core_ready()
-        .ok_or_else(|| "The request failed.".to_string())?;
+        .ok_or_else(|| crate::i18n::tr(&locale, "common.requestFailed").to_string())?;
     if state.selected_hosts.is_empty() {
-        return Err("Please select at least one host.".to_string());
+        return Err(crate::i18n::tr(&locale, "common.selectHost").to_string());
     }
     if state.selected_categories.is_empty() {
-        return Err("Select at least one category.".into());
+        return Err(crate::i18n::tr(&locale, "extraViews.workReport.selectCategoryError").into());
     }
     let mut host_buckets_selected = Vec::new();
     let mut unsupported = Vec::new();
@@ -241,9 +241,9 @@ fn prepare_calculation(s: &AppState) -> Result<PreparedReport, String> {
         }
     }
     if host_buckets_selected.is_empty() {
-        return Err(format!(
-            "The selected hosts are missing aw-watcher-afk buckets and can't be included in Work Report: {}",
-            unsupported.join(", ")
+        return Err(crate::i18n::interpolate(
+            crate::i18n::tr(&locale, "ui.workReport.unsupportedHosts"),
+            &[("hosts", &unsupported.join(", "))],
         ));
     }
     let categories = classes_for_query(&core.settings)
@@ -404,6 +404,7 @@ pub(crate) fn apply_result(
     result: Result<WorkReportOutput, String>,
 ) {
     let current_key = current_input_key(s);
+    let locale = crate::effective_locale(s);
     let state = &mut s.pages.work_report;
     state.loading = false;
     if current_key.as_deref() != Some(key.as_str()) {
@@ -417,11 +418,12 @@ pub(crate) fn apply_result(
             state.rows = output.rows;
             state.error.clear();
         }
-        Err(error) => state.error = error,
+        Err(_error) => state.error = crate::i18n::tr(&locale, "ui.workReport.loadError").into(),
     }
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.work_report;
     let hosts = s
         .core_ready()
@@ -516,155 +518,351 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         "daily": rows,
     })).unwrap_or_else(|_| "{}".into());
 
+    let export_csv_locale = locale.clone();
+    let export_json_locale = locale.clone();
     let mut page = page_card("page-work_report", t)
-        .child(page_title("Work Time Report", t))
-        .child(row().w_full().items_start().gap(24.0).mt(8.0)
-            .child(col().w(190.0).gap(4.0)
-                .child(small_heading("Hosts", t))
-                .child({
-                    let mut list = col().w_full();
-                    for (index, host) in host_options.iter().enumerate() {
-                        let host_name = (*host).to_string();
-                        let selected = state.selected_hosts.iter().any(|h| h == &host_name);
-                        list = list.child(
-                            el().key(format!("work-host-{index}")).w_full().h(24.0).px(6.0).center_y()
-                                .role("button")
-                                .label(format!("Toggle host {host_name}"))
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .fill(if selected { rgb(222, 222, 222) } else { t.surface })
-                                .cursor(rune::Cursor::Pointer)
-                                .child(text(format!("{} {}", if selected { "☑" } else { "☐" }, *host)).font(type_::BODY).color(t.text))
-                                .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                                    let selected_hosts = &mut s.pages.work_report.selected_hosts;
-                                    if let Some(position) = selected_hosts.iter().position(|h| h == &host_name) {
-                                        selected_hosts.remove(position);
-                                    } else {
-                                        selected_hosts.push(host_name.clone());
-                                    }
-                                })
-                        );
-                    }
-                    el().w_full().h(70.0).radius(4.0).border(1.0, t.border).fill(t.surface).child(list)
-                })
-                .child(help_text("Select devices to include", t)))
-            .child(col().w(250.0).gap(4.0)
-                .child(small_heading("Categories", t))
-                .child(select_menu(
-                    "work-category-select",
-                    "Add category...",
-                    250.0,
-                    category_menu,
-                    "",
-                    t,
-                    move |s: &mut AppState, picked, _tx| {
-                        if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
-                            if let Some(category) = category_values.get(index) {
-                                if !s.pages.work_report.selected_categories.contains(category) {
-                                    s.pages.work_report.selected_categories.push(category.clone());
-                                }
+        .child(page_title(crate::i18n::tr(&locale, "workReport.title"), t))
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(24.0)
+                .mt(8.0)
+                .child(
+                    col()
+                        .w(190.0)
+                        .gap(4.0)
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.workReport.hosts"),
+                            t,
+                        ))
+                        .child({
+                            let mut list = col().w_full();
+                            for (index, host) in host_options.iter().enumerate() {
+                                let host_name = (*host).to_string();
+                                let selected = state.selected_hosts.iter().any(|h| h == &host_name);
+                                list = list.child(
+                                    el().key(format!("work-host-{index}"))
+                                        .w_full()
+                                        .h(24.0)
+                                        .px(6.0)
+                                        .center_y()
+                                        .role("button")
+                                        .label(format!("Toggle host {host_name}"))
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .fill(if selected {
+                                            rgb(222, 222, 222)
+                                        } else {
+                                            t.surface
+                                        })
+                                        .cursor(rune::Cursor::Pointer)
+                                        .child(
+                                            text(format!(
+                                                "{} {}",
+                                                if selected { "☑" } else { "☐" },
+                                                *host
+                                            ))
+                                            .font(type_::BODY)
+                                            .color(t.text),
+                                        )
+                                        .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                                            let selected_hosts =
+                                                &mut s.pages.work_report.selected_hosts;
+                                            if let Some(position) =
+                                                selected_hosts.iter().position(|h| h == &host_name)
+                                            {
+                                                selected_hosts.remove(position);
+                                            } else {
+                                                selected_hosts.push(host_name.clone());
+                                            }
+                                        }),
+                                );
                             }
-                        }
+                            el().w_full()
+                                .h(70.0)
+                                .radius(4.0)
+                                .border(1.0, t.border)
+                                .fill(t.surface)
+                                .child(list)
+                        })
+                        .child(help_text(
+                            crate::i18n::tr(&locale, "ui.workReport.selectDevices"),
+                            t,
+                        )),
+                )
+                .child(
+                    col()
+                        .w(250.0)
+                        .gap(4.0)
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.workReport.categories"),
+                            t,
+                        ))
+                        .child(select_menu(
+                            "work-category-select",
+                            crate::i18n::tr(
+                                &locale,
+                                if state.selected_categories.is_empty() {
+                                    "ui.workReport.selectCategory"
+                                } else {
+                                    "ui.workReport.addCategory"
+                                },
+                            ),
+                            250.0,
+                            category_menu,
+                            "",
+                            t,
+                            move |s: &mut AppState, picked, _tx| {
+                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
+                                {
+                                    if let Some(category) = category_values.get(index) {
+                                        if !s
+                                            .pages
+                                            .work_report
+                                            .selected_categories
+                                            .contains(category)
+                                        {
+                                            s.pages
+                                                .work_report
+                                                .selected_categories
+                                                .push(category.clone());
+                                        }
+                                    }
+                                }
+                            },
+                        ))
+                        .child({
+                            let mut badges = row().gap(4.0).center_y().flex_wrap();
+                            for (index, path) in state.selected_categories.iter().enumerate() {
+                                let label = path.join(" > ");
+                                badges = badges.child(
+                                    el().key(format!("work-category-badge-{index}"))
+                                        .role("button")
+                                        .label(format!(
+                                            "{} {label}",
+                                            crate::i18n::tr(
+                                                &locale,
+                                                "ui.workReport.removeCategory"
+                                            )
+                                        ))
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .cursor(rune::Cursor::Pointer)
+                                        .h(20.0)
+                                        .px(6.0)
+                                        .radius(3.0)
+                                        .fill(rgb(23, 162, 184))
+                                        .center()
+                                        .child(
+                                            text(format!("{label} ×"))
+                                                .font(type_::SMALL)
+                                                .color(rune::Color::WHITE),
+                                        )
+                                        .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                                            if index < s.pages.work_report.selected_categories.len()
+                                            {
+                                                s.pages
+                                                    .work_report
+                                                    .selected_categories
+                                                    .remove(index);
+                                            }
+                                        }),
+                                );
+                            }
+                            badges
+                        })
+                        .child(help_text(
+                            crate::i18n::tr(&locale, "ui.workReport.subcategories"),
+                            t,
+                        )),
+                )
+                .child(
+                    col()
+                        .w(210.0)
+                        .gap(4.0)
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.workReport.breakTime"),
+                            t,
+                        ))
+                        .child(
+                            row()
+                                .h(28.0)
+                                .center_y()
+                                .gap(6.0)
+                                .child(
+                                    text("−")
+                                        .font(type_::BODY)
+                                        .color(t.text)
+                                        .key("work-break-minus")
+                                        .role("button")
+                                        .label("Decrease break time")
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .cursor(rune::Cursor::Pointer)
+                                        .px(5.0)
+                                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
+                                            s.pages.work_report.break_minutes =
+                                                (s.pages.work_report.break_minutes - 1).max(0);
+                                        }),
+                                )
+                                .child(
+                                    el().w(130.0)
+                                        .h(28.0)
+                                        .key("work-break-slider")
+                                        .role("slider")
+                                        .label("Break time in minutes")
+                                        .range_value(state.break_minutes as f64, 0.0, 30.0)
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .on_step(|s: &mut AppState, steps, _tx: &mut rune::Tx| {
+                                            s.pages.work_report.break_minutes =
+                                                (s.pages.work_report.break_minutes + steps as i64)
+                                                    .clamp(0, 30);
+                                        })
+                                        .on_set_value(
+                                            |s: &mut AppState, value, _tx: &mut rune::Tx| {
+                                                s.pages.work_report.break_minutes =
+                                                    value.round().clamp(0.0, 30.0) as i64;
+                                            },
+                                        )
+                                        .child(
+                                            el().absolute(0.0, 12.0)
+                                                .size(130.0, 4.0)
+                                                .radius(2.0)
+                                                .fill(rgb(210, 210, 210)),
+                                        )
+                                        .child({
+                                            let x = 130.0
+                                                * (state.break_minutes.clamp(0, 30) as f32 / 30.0)
+                                                - 8.0;
+                                            el().absolute(x.max(0.0), 6.0)
+                                                .size(16.0, 16.0)
+                                                .radius(8.0)
+                                                .fill(t.primary)
+                                        }),
+                                )
+                                .child(
+                                    text("+")
+                                        .font(type_::BODY)
+                                        .color(t.text)
+                                        .key("work-break-plus")
+                                        .role("button")
+                                        .label("Increase break time")
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .cursor(rune::Cursor::Pointer)
+                                        .px(5.0)
+                                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
+                                            s.pages.work_report.break_minutes =
+                                                (s.pages.work_report.break_minutes + 1).min(30);
+                                        }),
+                                )
+                                .child(
+                                    text(format!("{} min", state.break_minutes))
+                                        .font(type_::LABEL)
+                                        .color(t.text),
+                                ),
+                        )
+                        .child(help_text(
+                            crate::i18n::tr(&locale, "ui.workReport.breakHelp"),
+                            t,
+                        )),
+                )
+                .child(
+                    col()
+                        .w(200.0)
+                        .gap(4.0)
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.workReport.dateRange"),
+                            t,
+                        ))
+                        .child(select_menu(
+                            "work-range-select",
+                            [
+                                crate::i18n::tr(&locale, "common.last7d"),
+                                crate::i18n::tr(&locale, "common.last30d"),
+                                crate::i18n::tr(&locale, "common.thisWeek"),
+                                crate::i18n::tr(&locale, "common.thisMonth"),
+                            ][state.date_range.min(3)],
+                            200.0,
+                            vec![
+                                ("0".into(), crate::i18n::tr(&locale, "common.last7d").into()),
+                                (
+                                    "1".into(),
+                                    crate::i18n::tr(&locale, "common.last30d").into(),
+                                ),
+                                (
+                                    "2".into(),
+                                    crate::i18n::tr(&locale, "common.thisWeek").into(),
+                                ),
+                                (
+                                    "3".into(),
+                                    crate::i18n::tr(&locale, "common.thisMonth").into(),
+                                ),
+                            ],
+                            state.date_range.min(3).to_string(),
+                            t,
+                            |s: &mut AppState, picked, _tx| {
+                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
+                                {
+                                    s.pages.work_report.date_range = index;
+                                }
+                            },
+                        )),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .mt(12.0)
+                .child(button(
+                    "work-calculate",
+                    format!("⟳ {}", crate::i18n::tr(&locale, "ui.workReport.calculate")),
+                    t.primary,
+                    !loading,
+                    t,
+                    |s: &mut AppState, _tx| calculate(s),
+                ))
+                .child(outline_button(
+                    "work-export-csv",
+                    format!("⇩ {}", crate::i18n::tr(&locale, "ui.workReport.exportCsv")),
+                    !rows.is_empty(),
+                    t,
+                    move |_s, tx| {
+                        save_text_file_localized(
+                            tx,
+                            "work_time_report.csv",
+                            "csv",
+                            export_csv.clone(),
+                            &export_csv_locale,
+                        )
                     },
                 ))
-                .child({
-                    let mut badges = row().gap(4.0).center_y().flex_wrap();
-                    for (index, path) in state.selected_categories.iter().enumerate() {
-                        let label = path.join(" > ");
-                        badges = badges.child(
-                            el().key(format!("work-category-badge-{index}"))
-                                .role("button")
-                                .label(format!("Remove category {label}"))
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .cursor(rune::Cursor::Pointer)
-                                .h(20.0).px(6.0).radius(3.0).fill(rgb(23, 162, 184)).center()
-                                .child(text(format!("{label} ×")).font(type_::SMALL).color(rune::Color::WHITE))
-                                .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                                    if index < s.pages.work_report.selected_categories.len() {
-                                        s.pages.work_report.selected_categories.remove(index);
-                                    }
-                                })
-                        );
-                    }
-                    badges
-                })
-                .child(help_text("Subcategories are included automatically (e.g. \"Work\" also covers \"Work > Programming\").", t)))
-            .child(col().w(210.0).gap(4.0)
-                .child(small_heading("Break Time", t))
-                .child(row().h(28.0).center_y().gap(6.0)
-                    .child(text("−").font(type_::BODY).color(t.text)
-                        .key("work-break-minus")
-                        .role("button")
-                        .label("Decrease break time")
-                        .focusable(true)
-                        .focus_on_press()
-                        .press_on_return()
-                        .cursor(rune::Cursor::Pointer)
-                        .px(5.0)
-                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
-                            s.pages.work_report.break_minutes = (s.pages.work_report.break_minutes - 1).max(0);
-                        }))
-                    .child(
-                        el().w(130.0).h(28.0)
-                            .key("work-break-slider")
-                            .role("slider")
-                            .label("Break time in minutes")
-                            .range_value(state.break_minutes as f64, 0.0, 30.0)
-                            .focusable(true)
-                            .focus_on_press()
-                            .on_step(|s: &mut AppState, steps, _tx: &mut rune::Tx| {
-                                s.pages.work_report.break_minutes =
-                                    (s.pages.work_report.break_minutes + steps as i64).clamp(0, 30);
-                            })
-                            .on_set_value(|s: &mut AppState, value, _tx: &mut rune::Tx| {
-                                s.pages.work_report.break_minutes = value.round().clamp(0.0, 30.0) as i64;
-                            })
-                            .child(el().absolute(0.0, 12.0).size(130.0, 4.0).radius(2.0).fill(rgb(210, 210, 210)))
-                            .child({
-                                let x = 130.0 * (state.break_minutes.clamp(0, 30) as f32 / 30.0) - 8.0;
-                                el().absolute(x.max(0.0), 6.0).size(16.0, 16.0).radius(8.0).fill(t.primary)
-                            })
-                    )
-                    .child(text("+").font(type_::BODY).color(t.text)
-                        .key("work-break-plus")
-                        .role("button")
-                        .label("Increase break time")
-                        .focusable(true)
-                        .focus_on_press()
-                        .press_on_return()
-                        .cursor(rune::Cursor::Pointer)
-                        .px(5.0)
-                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
-                            s.pages.work_report.break_minutes = (s.pages.work_report.break_minutes + 1).min(30);
-                        }))
-                    .child(text(format!("{} min", state.break_minutes)).font(type_::LABEL).color(t.text)))
-                .child(help_text("Gaps shorter than this will be counted as work time", t)))
-            .child(col().w(200.0).gap(4.0)
-                .child(small_heading("Date Range", t))
-                .child(select_menu(
-                    "work-range-select",
-                    ["Last 7 days", "Last 30 days", "This week", "This month"][state.date_range.min(3)],
-                    200.0,
-                    vec![("0".into(), "Last 7 days".into()), ("1".into(), "Last 30 days".into()), ("2".into(), "This week".into()), ("3".into(), "This month".into())],
-                    state.date_range.min(3).to_string(),
+                .child(outline_button(
+                    "work-export-json",
+                    format!("⇩ {} JSON", crate::i18n::tr(&locale, "common.export")),
+                    !rows.is_empty(),
                     t,
-                    |s: &mut AppState, picked, _tx| {
-                        if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
-                            s.pages.work_report.date_range = index;
-                        }
+                    move |_s, tx| {
+                        save_text_file_localized(
+                            tx,
+                            "work_time_report.json",
+                            "json",
+                            export_json.clone(),
+                            &export_json_locale,
+                        )
                     },
-                ))))
-        .child(row().gap(8.0).mt(12.0)
-            .child(button("work-calculate", "⟳ Calculate Work Time", t.primary, !loading, t, |s: &mut AppState, _tx| calculate(s)))
-            .child(outline_button("work-export-csv", "⇩ Export CSV", !rows.is_empty(), t, move |_s, tx| save_text_file(tx, "work_time_report.csv", "csv", export_csv.clone())))
-            .child(outline_button("work-export-json", "⇩ Export JSON", !rows.is_empty(), t, move |_s, tx| save_text_file(tx, "work_time_report.json", "json", export_json.clone()))));
+                )),
+        );
 
     if loading {
         page = page.child(
-            text("Loading...")
+            text(crate::i18n::tr(&locale, "workReport.loading"))
                 .font(type_::BODY)
                 .color(t.text_muted)
                 .mt(12.0),
@@ -675,13 +873,29 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     if !rows.is_empty() && !loading {
         page = page
-            .child(section_title("Daily Breakdown", t).mt(18.0).mb(6.0))
+            .child(
+                section_title(crate::i18n::tr(&locale, "ui.workReport.dailyBreakdown"), t)
+                    .mt(18.0)
+                    .mb(6.0),
+            )
             .child(table_header(
                 &[
-                    ("Date", 220.0, false),
-                    ("Work Time", 180.0, true),
-                    ("Sessions", 140.0, true),
-                    ("Avg Session", 160.0, true),
+                    (crate::i18n::tr(&locale, "ui.workReport.date"), 220.0, false),
+                    (
+                        crate::i18n::tr(&locale, "ui.workReport.workTime"),
+                        180.0,
+                        true,
+                    ),
+                    (
+                        crate::i18n::tr(&locale, "ui.workReport.sessions"),
+                        140.0,
+                        true,
+                    ),
+                    (
+                        crate::i18n::tr(&locale, "ui.workReport.avgSession"),
+                        160.0,
+                        true,
+                    ),
                 ],
                 t,
             ));
@@ -690,13 +904,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         for row_data in &rows {
             total_duration += row_data.duration;
             total_sessions += row_data.sessions;
+            let duration_text = localized_duration(&locale, row_data.duration);
+            let average_text = localized_duration(&locale, row_data.avg_session);
+            let sessions_text = row_data.sessions.to_string();
             page = page.child(table_row(
                 format!("work-day-{}", row_data.date),
                 &[
                     (&row_data.date, 220.0, false),
-                    (&format_duration(row_data.duration), 180.0, true),
-                    (&row_data.sessions.to_string(), 140.0, true),
-                    (&format_duration(row_data.avg_session), 160.0, true),
+                    (&duration_text, 180.0, true),
+                    (&sessions_text, 140.0, true),
+                    (&average_text, 160.0, true),
                 ],
                 t,
             ));
@@ -706,13 +923,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             0.0
         };
+        let total_duration_text = localized_duration(&locale, total_duration);
+        let total_sessions_text = total_sessions.to_string();
+        let avg_text = localized_duration(&locale, avg);
         page = page.child(table_row(
             "work-total".into(),
             &[
-                ("Total", 220.0, false),
-                (&format_duration(total_duration), 180.0, true),
-                (&total_sessions.to_string(), 140.0, true),
-                (&format_duration(avg), 160.0, true),
+                (crate::i18n::tr(&locale, "ui.billing.total"), 220.0, false),
+                (&total_duration_text, 180.0, true),
+                (&total_sessions_text, 140.0, true),
+                (&avg_text, 160.0, true),
             ],
             t,
         ));
@@ -831,6 +1051,14 @@ mod tests {
         }
         apply_result(&mut app, key, Ok(output(Vec::new())));
         assert!(app.pages.work_report.rows.is_empty());
+    }
+
+    #[test]
+    fn report_duration_units_come_from_upstream_catalog() {
+        assert_eq!(
+            super::productivity_ui::localized_duration("de", 3661.0),
+            "1Std. 1Min. 1Sek."
+        );
     }
 
     #[test]

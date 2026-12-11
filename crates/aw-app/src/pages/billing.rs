@@ -8,15 +8,15 @@ use rune::{Cx, El, Latest, TextEdit, col, el, row, text};
 use serde_json::json;
 
 use crate::AppState;
-use crate::model::{event_seconds, format_duration};
+use crate::model::event_seconds;
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, button, help_text, input, outline_button, save_text_file, select_menu, small_heading,
-    table_header, table_row,
+    alert, button, help_text, input, localized_duration, outline_button, save_text_file_localized,
+    select_menu, small_heading, table_header, table_row,
 };
 
 #[derive(Clone)]
@@ -163,12 +163,13 @@ fn billing_input_key(
 }
 
 fn prepare_query_input(s: &AppState) -> Result<BillingQueryInput, String> {
+    let locale = crate::effective_locale(s);
     let core = s
         .core_ready()
-        .ok_or_else(|| "The request failed.".to_string())?;
+        .ok_or_else(|| crate::i18n::tr(&locale, "common.requestFailed").to_string())?;
     let state = &s.pages.billing;
     if state.selected_hosts.is_empty() {
-        return Err("Please select at least one host.".into());
+        return Err(crate::i18n::tr(&locale, "common.selectHost").into());
     }
     let mut host_buckets_selected = Vec::new();
     let mut unsupported = Vec::new();
@@ -180,9 +181,9 @@ fn prepare_query_input(s: &AppState) -> Result<BillingQueryInput, String> {
         }
     }
     if host_buckets_selected.is_empty() {
-        return Err(format!(
-            "No supported hosts (require aw-watcher-afk): {}",
-            unsupported.join(", ")
+        return Err(crate::i18n::interpolate(
+            crate::i18n::tr(&locale, "ui.billing.noSupportedHosts"),
+            &[("hosts", &unsupported.join(", "))],
         ));
     }
     let categories = classes_for_query(&core.settings)
@@ -288,6 +289,7 @@ fn execute_query(input: BillingQueryInput) -> (String, Result<BillingData, Strin
 /// they reprice the same queried rows live and never invalidate the server query.
 pub(crate) fn apply_result(s: &mut AppState, key: String, result: Result<BillingData, String>) {
     let current_key = prepare_query_input(s).ok().map(|input| input.key);
+    let locale = crate::effective_locale(s);
     let state = &mut s.pages.billing;
     if current_key.as_deref() == Some(key.as_str()) {
         match result {
@@ -307,7 +309,12 @@ pub(crate) fn apply_result(s: &mut AppState, key: String, result: Result<Billing
                         .or_insert_with(|| TextEdit::new(""));
                 }
             }
-            Err(err) => *state.error.borrow_mut() = format!("Error loading data: {err}"),
+            Err(err) => {
+                *state.error.borrow_mut() = crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "ui.billing.loadError"),
+                    &[("error", &err)],
+                );
+            }
         }
     }
     state.loading.replace(false);
@@ -340,7 +347,7 @@ fn calculate(s: &mut AppState) {
             let state = &mut s.pages.billing;
             state.loader.cancel();
             state.loading.replace(false);
-            *state.error.borrow_mut() = format!("Error loading data: {err}");
+            *state.error.borrow_mut() = err;
             return;
         }
     };
@@ -364,6 +371,7 @@ fn effective_rate(state: &State, category: &str, default_rate: f64) -> f64 {
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.billing;
     let hosts = s
         .core_ready()
@@ -428,8 +436,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
     ));
 
+    let export_locale = locale.clone();
     let mut page = page_card("page-billing", t)
-        .child(page_title("Billable Hours Export", t))
+        .child(page_title(crate::i18n::tr(&locale, "ui.billing.title"), t))
         .child(
             row()
                 .w_full()
@@ -440,7 +449,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     col()
                         .w(300.0)
                         .gap(4.0)
-                        .child(small_heading("Hosts", t))
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.billing.hosts"),
+                            t,
+                        ))
                         .child({
                             let mut list = col().w_full();
                             for (index, host) in host_options.iter().enumerate() {
@@ -496,23 +508,42 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .fill(t.surface)
                                 .child(list)
                         })
-                        .child(help_text("Select devices to include", t)),
+                        .child(help_text(
+                            crate::i18n::tr(&locale, "ui.billing.selectDevices"),
+                            t,
+                        )),
                 )
                 .child(
                     col()
                         .w(330.0)
                         .gap(4.0)
-                        .child(small_heading("Date Range", t))
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.billing.dateRange"),
+                            t,
+                        ))
                         .child(select_menu(
                             "billing-range-select",
-                            ["This month", "Last 30 days", "This week", "Last 7 days"]
-                                [state.date_range.min(3)],
+                            [
+                                crate::i18n::tr(&locale, "common.thisMonth"),
+                                crate::i18n::tr(&locale, "common.last30d"),
+                                crate::i18n::tr(&locale, "common.thisWeek"),
+                                crate::i18n::tr(&locale, "common.last7d"),
+                            ][state.date_range.min(3)],
                             330.0,
                             vec![
-                                ("0".into(), "This month".into()),
-                                ("1".into(), "Last 30 days".into()),
-                                ("2".into(), "This week".into()),
-                                ("3".into(), "Last 7 days".into()),
+                                (
+                                    "0".into(),
+                                    crate::i18n::tr(&locale, "common.thisMonth").into(),
+                                ),
+                                (
+                                    "1".into(),
+                                    crate::i18n::tr(&locale, "common.last30d").into(),
+                                ),
+                                (
+                                    "2".into(),
+                                    crate::i18n::tr(&locale, "common.thisWeek").into(),
+                                ),
+                                ("3".into(), crate::i18n::tr(&locale, "common.last7d").into()),
                             ],
                             state.date_range.min(3).to_string(),
                             t,
@@ -529,7 +560,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     col()
                         .w(210.0)
                         .gap(4.0)
-                        .child(small_heading("Hourly Rate (optional)", t))
+                        .child(small_heading(
+                            crate::i18n::tr(&locale, "ui.billing.hourlyRate"),
+                            t,
+                        ))
                         .child(
                             row()
                                 .center_y()
@@ -544,14 +578,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .child(input(
                                     "billing-rate",
                                     &state.default_rate,
-                                    "0",
+                                    "0.00",
                                     105.0,
                                     t,
                                     |s: &mut AppState| &mut s.pages.billing.default_rate,
                                 )),
                         )
                         .child(help_text(
-                            "Default rate applied to all categories. Override per row below.",
+                            crate::i18n::tr(&locale, "ui.billing.defaultRateHelp"),
                             t,
                         )),
                 ),
@@ -562,7 +596,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(12.0)
                 .child(button(
                     "billing-calculate",
-                    "⟳ Calculate Hours",
+                    format!("⟳ {}", crate::i18n::tr(&locale, "ui.billing.calculate")),
                     t.primary,
                     !loading,
                     t,
@@ -570,18 +604,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 ))
                 .child(outline_button(
                     "billing-export-csv",
-                    "⇩ Export CSV",
+                    format!("⇩ {}", crate::i18n::tr(&locale, "ui.billing.exportCsv")),
                     !rows.is_empty(),
                     t,
                     move |_s, tx| {
-                        save_text_file(tx, "billable-hours.csv", "csv", export_csv.clone())
+                        save_text_file_localized(
+                            tx,
+                            "billable-hours.csv",
+                            "csv",
+                            export_csv.clone(),
+                            &export_locale,
+                        )
                     },
                 )),
         );
 
     if loading {
         page = page.child(
-            text("Loading...")
+            text(crate::i18n::tr(&locale, "common.loading"))
                 .font(type_::BODY)
                 .color(t.text_muted)
                 .mt(12.0),
@@ -592,11 +632,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     if !rows.is_empty() && !loading {
         let mut summary = format!(
-            "Period: {period_label} · Total: {}",
-            format_duration(total_duration)
+            "{}: {period_label} · {}: {}",
+            crate::i18n::tr(&locale, "ui.billing.period"),
+            crate::i18n::tr(&locale, "ui.billing.total"),
+            localized_duration(&locale, total_duration)
         );
         if rate > 0.0 {
-            summary.push_str(&format!(" · Est. Total: ${total_amount:.2}"));
+            summary.push_str(&format!(
+                " · {}: ${total_amount:.2}",
+                crate::i18n::tr(&locale, "ui.billing.estimatedTotal")
+            ));
         }
         page = page
             .child(
@@ -608,10 +653,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             )
             .child(table_header(
                 &[
-                    ("Category", 470.0, false),
-                    ("Hours", 120.0, true),
-                    ("Rate ($/h)", 120.0, true),
-                    ("Amount", 120.0, true),
+                    (
+                        crate::i18n::tr(&locale, "ui.billing.category"),
+                        470.0,
+                        false,
+                    ),
+                    (crate::i18n::tr(&locale, "ui.billing.hours"), 120.0, true),
+                    (crate::i18n::tr(&locale, "ui.billing.rate"), 120.0, true),
+                    (crate::i18n::tr(&locale, "ui.billing.amount"), 120.0, true),
                 ],
                 t,
             ));
@@ -638,20 +687,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             let input_key: &'static str =
                 Box::leak(format!("billing-row-rate-{index}").into_boxed_str());
             let rate_cell: El = if let Some(edit) = state.rate_overrides.get(&row_data.category) {
-                input(
-                    input_key,
-                    edit,
-                    "default",
-                    90.0,
-                    t,
-                    move |s: &mut AppState| {
-                        s.pages
-                            .billing
-                            .rate_overrides
-                            .entry(category_key.clone())
-                            .or_insert_with(|| TextEdit::new(""))
-                    },
-                )
+                input(input_key, edit, "0.00", 90.0, t, move |s: &mut AppState| {
+                    s.pages
+                        .billing
+                        .rate_overrides
+                        .entry(category_key.clone())
+                        .or_insert_with(|| TextEdit::new(""))
+                })
             } else {
                 el().child(text(rate_text).font(type_::BODY).color(t.text).w(90.0))
             };
@@ -677,7 +719,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         page = page.child(table_row(
             "billing-total".into(),
             &[
-                ("Total", 470.0, false),
+                (crate::i18n::tr(&locale, "ui.billing.total"), 470.0, false),
                 (&hours, 120.0, true),
                 ("—", 120.0, true),
                 (&amount, 120.0, true),

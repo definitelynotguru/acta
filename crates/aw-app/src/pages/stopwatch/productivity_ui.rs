@@ -134,6 +134,29 @@ pub fn save_text_file(tx: &mut Tx, filename: &str, extension: &str, contents: St
     });
 }
 
+/// Locale-aware variant used by views whose upstream counterpart exposes the
+/// export action through the i18n catalog. Keep `save_text_file` unchanged for
+/// page modules outside this productivity scope that share this helper file.
+pub fn save_text_file_localized(
+    tx: &mut Tx,
+    filename: &str,
+    extension: &str,
+    contents: String,
+    locale: &str,
+) {
+    let options = FileDialogOptions {
+        title: format!("{} {extension}", crate::i18n::tr(locale, "common.export")),
+        file_name: Some(filename.into()),
+        ..FileDialogOptions::default()
+    }
+    .filter(extension.to_uppercase(), &[extension]);
+    tx.save_file(options, move |_s: &mut AppState, result, _tx| {
+        if let Ok(Some(path)) = result {
+            let _ = std::fs::write(path, contents);
+        }
+    });
+}
+
 pub fn alert(kind: &str, message: impl Into<String>, _t: AwTheme) -> El {
     let (bg, border, fg) = match kind {
         "danger" => (rgb(248, 215, 218), rgb(245, 198, 203), rgb(114, 28, 36)),
@@ -294,6 +317,26 @@ pub fn table_row(key: String, cells: &[(&str, f32, bool)], t: AwTheme) -> El {
         r = r.child(cell.w(*width));
     }
     r
+}
+
+/// Duration text for the productivity reports. Upstream formats these two
+/// views with its translated `common.duration*` unit catalog entries rather
+/// than the globally hardcoded friendly-duration filter.
+pub fn localized_duration(locale: &str, seconds: f64) -> String {
+    let seconds = seconds.round() as i64;
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let secs = seconds % 60;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
+    if hours > 0 {
+        format!("{hours}{hour_unit} {minutes}{minute_unit} {secs}{second_unit}")
+    } else if minutes > 0 {
+        format!("{minutes}{minute_unit} {secs}{second_unit}")
+    } else {
+        format!("{secs}{second_unit}")
+    }
 }
 
 pub fn hairline_el(t: AwTheme) -> El {

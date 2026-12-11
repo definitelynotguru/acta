@@ -285,17 +285,18 @@ fn fail_check_before_request(state: &State, message: &str) {
 }
 
 fn check(s: &AppState) {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.alerts;
     let input = (|| -> Result<CheckInput, String> {
         let core = s
             .core_ready()
-            .ok_or_else(|| "The request failed.".to_string())?;
+            .ok_or_else(|| crate::i18n::tr(&locale, "common.requestFailed").to_string())?;
         let host = supported_hostnames(core)
             .first()
             .cloned()
-            .ok_or_else(|| "The request failed.".to_string())?;
-        let (window, afk) =
-            host_buckets(core, &host).ok_or_else(|| "The request failed.".to_string())?;
+            .ok_or_else(|| crate::i18n::tr(&locale, "common.requestFailed").to_string())?;
+        let (window, afk) = host_buckets(core, &host)
+            .ok_or_else(|| crate::i18n::tr(&locale, "common.requestFailed").to_string())?;
         let categories = classes_for_query(&core.settings)
             .to_string()
             .replace("\\\\", "\\");
@@ -437,6 +438,7 @@ fn alert_time(times: &[(Vec<String>, f64)], category: &[String]) -> f64 {
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
     initialize(s);
     let state = &s.pages.alerts;
     let check_busy = state.check_loader.is_pending();
@@ -459,10 +461,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let hostnames = s.core_ready().map(supported_hostnames).unwrap_or_default();
 
     let mut page = page_card("page-alerts", t)
-        .child(page_title("Alerts", t))
+        .child(page_title(crate::i18n::tr(&locale, "nav.alerts"), t))
         .child(alert(
             "warning",
-            "This feature is still in early development.",
+            crate::i18n::tr(&locale, "ui.alerts.earlyDev"),
             t,
         ));
 
@@ -472,7 +474,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if hostnames.is_empty() {
         page = page.child(alert(
             "info",
-            "No host with both window and AFK buckets is available, so alerts cannot run yet.",
+            crate::i18n::tr(&locale, "ui.alerts.noHost"),
             t,
         ));
     }
@@ -500,20 +502,30 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .shrink()
                                 .min_w(0.0)
                                 .child(
-                                    text(format!("Goal name: {}", goal.name))
-                                        .font(type_::LABEL)
-                                        .color(t.text),
-                                )
-                                .child(
-                                    text(format!("Category: {}", goal.category.join(" > ")))
-                                        .font(type_::LABEL)
-                                        .color(t.text),
+                                    text(format!(
+                                        "{}: {}",
+                                        crate::i18n::tr(&locale, "ui.alerts.goalName"),
+                                        goal.name
+                                    ))
+                                    .font(type_::LABEL)
+                                    .color(t.text),
                                 )
                                 .child(
                                     text(format!(
-                                        "Current: {} / {} minutes {}",
+                                        "{}: {}",
+                                        crate::i18n::tr(&locale, "ui.alerts.category"),
+                                        goal.category.join(" > ")
+                                    ))
+                                    .font(type_::LABEL)
+                                    .color(t.text),
+                                )
+                                .child(
+                                    text(format!(
+                                        "{}: {} / {} {} {}",
+                                        crate::i18n::tr(&locale, "ui.alerts.current"),
                                         format_duration(current),
                                         goal.goal,
+                                        crate::i18n::tr(&locale, "ui.alerts.minutes"),
                                         if done { "✓" } else { "×" }
                                     ))
                                     .font(type_::LABEL)
@@ -572,7 +584,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .mt(12.0)
             .child(button(
                 "alerts-check",
-                if check_busy { "Checking…" } else { "Check" },
+                if check_busy {
+                    String::from("Checking…")
+                } else {
+                    crate::i18n::tr(&locale, "ui.alerts.check").to_string()
+                },
                 t.success,
                 !hostnames.is_empty() && !check_busy,
                 t,
@@ -597,7 +613,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         },
                     ))
                     .child(
-                        text("Auto-refresh every 10s")
+                        text(crate::i18n::tr(&locale, "ui.alerts.autoRefresh"))
                             .font(type_::LABEL)
                             .color(t.text),
                     ),
@@ -605,21 +621,25 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     );
     if !state.last_updated.borrow().is_empty() {
         page = page.child(
-            text(format!("Last updated {}", state.last_updated.borrow()))
-                .font(type_::LABEL)
-                .color(t.text_muted)
-                .mt(5.0),
+            text(format!(
+                "{} {}",
+                crate::i18n::tr(&locale, "ui.alerts.lastUpdated"),
+                state.last_updated.borrow()
+            ))
+            .font(type_::LABEL)
+            .color(t.text_muted)
+            .mt(5.0),
         );
     }
 
     page = page.child(hairline_el(t))
-        .child(section_title("New alert", t).mb(4.0))
+        .child(section_title(crate::i18n::tr(&locale, "ui.alerts.newAlert"), t).mb(4.0))
         .child(col().w_full().gap(10.0)
             .child(row().w_full().center_y()
-                .child(text("Name").font(type_::BODY).color(t.text).w(145.0))
+                .child(text(crate::i18n::tr(&locale, "ui.alerts.name")).font(type_::BODY).color(t.text).w(145.0))
                 .child(input("alert-name", &state.name, "", 720.0, t, |s: &mut AppState| &mut s.pages.alerts.name)))
             .child(row().w_full().center_y()
-                .child(text("Category").font(type_::BODY).color(t.text).w(145.0))
+                .child(text(crate::i18n::tr(&locale, "ui.alerts.category")).font(type_::BODY).color(t.text).w(145.0))
                 .child(select_menu(
                     "alert-category-select",
                     "",
@@ -634,10 +654,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     },
                 )))
             .child(row().w_full().center_y()
-                .child(text("Goal").font(type_::BODY).color(t.text).w(145.0))
+                .child(text(crate::i18n::tr(&locale, "ui.alerts.goal")).font(type_::BODY).color(t.text).w(145.0))
                 .child(input("alert-goal", &state.goal, "", 655.0, t, |s: &mut AppState| &mut s.pages.alerts.goal))
-                .child(el().w(65.0).h(38.0).center().border(1.0, t.border).fill(t.surface_muted).child(text("minutes").font(type_::LABEL).color(t.text_muted))))
-            .child(row().child(button("alert-add", if saving { "Saving…" } else { "+ Add alert" }, t.success, !saving, t, |s: &mut AppState, _tx| {
+                .child(el().w(65.0).h(38.0).center().border(1.0, t.border).fill(t.surface_muted).child(text(crate::i18n::tr(&locale, "ui.alerts.minutes")).font(type_::LABEL).color(t.text_muted))))
+            .child(row().child(button("alert-add", if saving {
+                        String::from("Saving…")
+                    } else {
+                        format!("+ {}", crate::i18n::tr(&locale, "ui.alerts.add"))
+                    }, t.success, !saving, t, |s: &mut AppState, _tx| {
                 let name = s.pages.alerts.name.text.trim().to_string();
                 let goal = s.pages.alerts.goal.text.trim().parse::<f64>().unwrap_or(-1.0);
                 let cats_now = categories(s.core_ready());
