@@ -69,11 +69,21 @@ pub(crate) fn local_storage_value(value: &Value) -> String {
     }
 }
 
+fn local_prefs() -> &'static std::sync::RwLock<rune::prefs::Prefs> {
+    static PREFS: std::sync::OnceLock<std::sync::RwLock<rune::prefs::Prefs>> =
+        std::sync::OnceLock::new();
+    PREFS.get_or_init(|| {
+        std::sync::RwLock::new(rune::prefs::Prefs::open("net.activitywatch.rune"))
+    })
+}
+
 fn read_local_setting(key: &str) -> Option<Value> {
     if !uses_upstream_local_cache(key) {
         return None;
     }
-    rune::prefs::Prefs::open("net.activitywatch.rune")
+    local_prefs()
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
         .get::<String>(key)
         .filter(|raw| raw != "null")
         .map(Value::String)
@@ -81,8 +91,10 @@ fn read_local_setting(key: &str) -> Option<Value> {
 
 fn write_local_setting(key: &str, value: &Value) {
     if uses_upstream_local_cache(key) {
-        let mut prefs = rune::prefs::Prefs::open("net.activitywatch.rune");
-        let _ = prefs.set(key, &local_storage_value(value));
+        let _ = local_prefs()
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .set(key, &local_storage_value(value));
     }
 }
 
