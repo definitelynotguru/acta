@@ -107,6 +107,12 @@ pub struct State {
     /// cannot be applied to a newer range/filter selection.
     pub category_loader: Latest<(String, Result<Vec<Event>, String>)>,
     pub afk_loader: Latest<(String, HashMap<String, Vec<Event>>)>,
+    pub range_events_loader: Latest<(
+        DateTime<Utc>,
+        DateTime<Utc>,
+        HashMap<String, Vec<Event>>,
+        Vec<String>,
+    )>,
     /// Visible vis-timeline window. The date inputs and queried interval remain the
     /// control-selected range; wheel/keyboard navigation only moves this viewport.
     pub view_range_start: Option<DateTime<Utc>>,
@@ -159,6 +165,7 @@ impl Default for State {
             afk_query_key: None,
             category_loader: Latest::default(),
             afk_loader: Latest::default(),
+            range_events_loader: Latest::default(),
             view_range_start: None,
             view_range_end: None,
             range_invalid: false,
@@ -1026,7 +1033,12 @@ fn collect_rows(
 
     let mut rows = Vec::new();
     let mut total_events = 0usize;
-    let events_by_bucket = effective_event_map(core, s, start, end);
+    let empty_range_events = HashMap::new();
+    let events_by_bucket = if !s.last_duration_mode && s.range_events_loader.is_pending() {
+        &empty_range_events
+    } else {
+        effective_event_map(core, s, start, end)
+    };
     let afk_server_key = afk_query_key(core, start, end);
     let afk_server_matches =
         s.filter_afk && s.afk_query_key.as_deref() == Some(afk_server_key.as_str());
@@ -2485,25 +2497,30 @@ fn load_range_events(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>)
         .core_ready()
         .map(|core| core.buckets.keys().cloned().collect::<Vec<_>>())
         .unwrap_or_default();
-    let mut events_by_bucket = HashMap::new();
-    let mut errors = Vec::new();
-    for bucket_id in bucket_ids {
-        match crate::api::fetch_events_for_range(&server_url, &bucket_id, start, end, None) {
-            Ok(events) => {
-                events_by_bucket.insert(bucket_id, events);
-            }
-            Err(err) => errors.push(format!("{bucket_id}: {err}")),
-        }
+    {
+        let state = &mut s.pages.timeline;
+        state.range_events_by_bucket.clear();
+        state.range_events_start = None;
+        state.range_events_end = None;
+        state.range_events_error = None;
     }
-    let state = &mut s.pages.timeline;
-    state.range_events_by_bucket = events_by_bucket;
-    state.range_events_start = Some(start);
-    state.range_events_end = Some(end);
-    state.range_events_error = if errors.is_empty() {
-        None
-    } else {
-        Some(errors.join("\n"))
-    };
+    s.pages.timeline.range_events_loader.request(
+        (server_url, bucket_ids, start, end),
+        |(server_url, bucket_ids, start, end)| {
+            let mut events_by_bucket = HashMap::new();
+            let mut errors = Vec::new();
+            for bucket_id in bucket_ids {
+                match crate::api::fetch_events_for_range(&server_url, &bucket_id, start, end, None)
+                {
+                    Ok(events) => {
+                        events_by_bucket.insert(bucket_id, events);
+                    }
+                    Err(err) => errors.push(format!("{bucket_id}: {err}")),
+                }
+            }
+            (start, end, events_by_bucket, errors)
+        },
+    );
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
