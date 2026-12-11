@@ -16,6 +16,16 @@ Detailed note: `activity.md`. Issue-ready draft: `issue-ready/proportional-posit
 
 Suggested upstream issue type: feature request for percent/fractional inset placement, for example `.absolute_frac(x, y)` or percent values in `.pin(...)`.
 
+### 2. No public embedded webview/HTML surface
+
+Evidence: the pinned Rune revision exposes no app-facing `WebView`, iframe, or embedded HTML element in the native element tree. The only iframe code is an internal hidden print frame in the web platform implementation.
+
+Port impact: upstream ActivityWatch `custom_vis` visualizations are server-hosted HTML pages embedded in Activity views. Acta can open them externally, but cannot render them in place, so that upstream feature is not fully portable without a Rune surface.
+
+Detailed note: `activity.md`. Issue-ready draft: `issue-ready/embedded-webview-surface.md`.
+
+Suggested upstream issue type: feature request for a native embeddable web/HTML surface with explicit navigation and remote-content policy controls.
+
 ## Verified non-issues
 
 These were initially suspected but are available in the pinned Rune revision:
