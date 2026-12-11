@@ -1114,3 +1114,68 @@ fn embedded_all_time_starts_at_earliest_relevant_event() {
         core.day_end - core.day_start
     );
 }
+
+#[test]
+fn embedded_core_fetch_does_not_truncate_large_bucket_ranges() {
+    let (_tempdir, base_url) = spawn_test_server("large-core-range");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+    let bucket = format!("aw-watcher-window_{}", info.hostname);
+    create_bucket_for_host(&client, &bucket, "currentwindow", &info.hostname);
+    let start = Utc::now() - Duration::hours(2);
+    let mut row = serde_json::Map::new();
+    row.insert("app".into(), "Code".into());
+    row.insert("title".into(), "large range".into());
+    let events = (0..5001)
+        .map(|index| {
+            Event::new(
+                start + Duration::milliseconds(index),
+                Duration::milliseconds(1),
+                row.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    client.insert_events(&bucket, events).expect("insert large range");
+
+    let mut request = core_request(
+        Some(info.hostname),
+        start - Duration::minutes(1),
+        start + Duration::minutes(1),
+    );
+    request.end = start + Duration::seconds(10);
+    let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch core");
+    assert_eq!(core.bucket_events(&bucket).len(), 5001);
+}
+
+#[test]
+fn embedded_all_time_custom_bucket_events_cover_older_imported_data() {
+    let (_tempdir, base_url) = spawn_test_server("alltime-custom-range");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+    let window = format!("aw-watcher-window_{}", info.hostname);
+    create_bucket_for_host(&client, &window, "currentwindow", &info.hostname);
+    create_bucket_for_host(&client, "imported-custom", "custom.imported", &info.hostname);
+
+    let recent = Utc::now() - Duration::hours(2);
+    let old = Utc::now() - Duration::days(40);
+    let mut row = serde_json::Map::new();
+    row.insert("value".into(), "old imported row".into());
+    client
+        .insert_events(
+            &window,
+            vec![Event::new(recent, Duration::minutes(5), row.clone())],
+        )
+        .expect("insert recent window event");
+    client
+        .insert_events(
+            "imported-custom",
+            vec![Event::new(old, Duration::minutes(5), row)],
+        )
+        .expect("insert old custom event");
+
+    let mut request = core_request(Some(info.hostname), recent, Utc::now());
+    request.period_length = Some("all".into());
+    request.period_date = None;
+    let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch all-time core");
+    assert_eq!(core.bucket_events("imported-custom").len(), 1);
+}

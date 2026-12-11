@@ -1743,6 +1743,57 @@ fn effective_period_range_with_data(
     (start, end)
 }
 
+fn earliest_bucket_event_cache(
+) -> &'static Mutex<HashMap<String, Option<DateTime<Utc>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<DateTime<Utc>>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Per-bucket exact earliest-event cache used for All-time custom-bucket
+/// widening, mirroring TopBucketData's `earliestByBucket` client-side cache.
+fn earliest_bucket_event_cached(
+    client: &AwClient,
+    server_url: &str,
+    bucket: &aw_models::Bucket,
+    force: bool,
+) -> Result<Option<DateTime<Utc>>, reqwest::Error> {
+    if let Some(start) = bucket.metadata.start {
+        return Ok(Some(start));
+    }
+    let key = serde_json::to_string(&(server_url, &bucket.id))
+        .unwrap_or_else(|_| format!("{server_url}:{}", bucket.id));
+    let cached = earliest_bucket_event_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&key)
+        .cloned();
+    if !force {
+        if let Some(cached) = cached {
+            return Ok(cached);
+        }
+    }
+    let found = earliest_event_in_bucket(client, bucket)?;
+    earliest_bucket_event_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(key, found.clone());
+    Ok(found)
+}
+
+/// Raw visualization events are fetched per bucket. Upstream's All-time
+/// shared range is based on the host's standard activity buckets, then
+/// TopBucketData widens only the selected custom bucket's own query with
+/// `rangeCoveringEarliest`; never shorten the shared range here because the
+/// canonical Activity query still uses it.
+fn widened_event_start(
+    day_start: DateTime<Utc>,
+    earliest: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    earliest
+        .filter(|start| *start < day_start)
+        .unwrap_or(day_start)
+}
+
 pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, String> {
     fetch_core_with_force(server_url, request, false)
 }
@@ -1796,8 +1847,25 @@ pub(crate) fn fetch_core_with_force(
         );
     let mut events_by_bucket = HashMap::new();
     let mut event_errors = HashMap::new();
+    let all_time = request.period_length.as_deref() == Some("all");
+    let standard_bucket_ids = if all_time {
+        relevant_activity_bucket_ids(&buckets, &query_hosts)
+    } else {
+        Vec::new()
+    };
     for bucket in buckets.values() {
-        match client.get_events(&bucket.id, Some(day_start), Some(day_end), Some(5000)) {
+        // TopBucketData widens out-of-standard buckets individually. Do the
+        // same for the native core's raw-event cache without changing the
+        // canonical query's shared All-time start. A lookup failure only means
+        // no widening here; the bucket's own event fetch error is still
+        // reported through `event_errors` below.
+        let earliest = if all_time && !standard_bucket_ids.iter().any(|id| id == &bucket.id) {
+            earliest_bucket_event_cached(&client, server_url, bucket, force).ok().flatten()
+        } else {
+            bucket.metadata.start
+        };
+        let event_start = widened_event_start(day_start, earliest);
+        match client.get_events(&bucket.id, Some(event_start), Some(day_end), None) {
             Ok(events) => {
                 events_by_bucket.insert(bucket.id.clone(), events);
             }
