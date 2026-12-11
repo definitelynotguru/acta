@@ -468,6 +468,22 @@ fn if_modified_since_matches(header: &str, mtime_seconds: i64) -> bool {
         .unwrap_or(false)
 }
 
+fn strong_etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*" || candidate == etag
+    })
+}
+
+fn has_parseable_etags(header: &str) -> bool {
+    header.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*"
+            || (candidate.len() >= 2 && candidate.starts_with('"') && candidate.ends_with('"'))
+            || (candidate.len() >= 4 && candidate.starts_with("W/\"") && candidate.ends_with('"'))
+    })
+}
+
 fn if_range_matches(header: &str, etag: &str, mtime_seconds: i64) -> bool {
     let trimmed = header.trim();
     if trimmed.starts_with('"') || trimmed.starts_with("W/") {
@@ -525,6 +541,37 @@ struct FlaskFile {
     path: PathBuf,
 }
 
+fn flask_file_response(
+    status: Status,
+    disposition: String,
+    content_type: String,
+    content_encoding: Option<&'static str>,
+    mtime_seconds: i64,
+    etag: String,
+    content_range: Option<String>,
+    body: Vec<u8>,
+) -> response::Result<'static> {
+    let mut response = Response::build();
+    response
+        .status(status)
+        .raw_header("Content-Disposition", disposition)
+        .raw_header("Content-Type", content_type)
+        .raw_header("Last-Modified", http_date(mtime_seconds))
+        .raw_header("Cache-Control", "no-cache")
+        .raw_header("ETag", etag);
+    if let Some(encoding) = content_encoding {
+        response.raw_header("Content-Encoding", encoding);
+    }
+    if content_range.is_some() {
+        response.raw_header("Accept-Ranges", "bytes");
+    }
+    if let Some(content_range) = content_range {
+        response.raw_header("Content-Range", content_range);
+    }
+    let len = body.len();
+    response.sized_body(len, std::io::Cursor::new(body)).ok()
+}
+
 impl<'r> Responder<'r, 'static> for FlaskFile {
     fn respond_to(self, req: &'r Request<'_>) -> response::Result<'static> {
         let not_found = || {
@@ -564,15 +611,67 @@ impl<'r> Responder<'r, 'static> for FlaskFile {
             .to_string();
         let disposition = content_disposition(&filename);
 
-        let not_modified = req
+        let (content_type, content_encoding) = flask_content_type_and_encoding(&self.path);
+
+        if size > 0 {
+            if let Some(range_header) = req.headers().get_one("Range") {
+                let if_range_allows = req
+                    .headers()
+                    .get_one("If-Range")
+                    .is_none_or(|if_range| if_range_matches(if_range, &etag, mtime_seconds));
+                if if_range_allows {
+                    let Some((start, end)) = parse_single_range(range_header, size) else {
+                        let body = flask_range_not_satisfiable_body();
+                        return Response::build()
+                            .status(Status::RangeNotSatisfiable)
+                            .header(ContentType::HTML)
+                            .raw_header("Content-Range", format!("bytes */{size}"))
+                            .sized_body(body.len(), std::io::Cursor::new(body))
+                            .ok();
+                    };
+                    return flask_file_response(
+                        Status::PartialContent,
+                        disposition,
+                        content_type,
+                        content_encoding,
+                        mtime_seconds,
+                        etag,
+                        Some(format!("bytes {start}-{end}/{size}")),
+                        bytes[start..=end].to_vec(),
+                    );
+                }
+            }
+        }
+
+        let mut unmodified = req
             .headers()
-            .get_one("If-None-Match")
-            .is_some_and(|header| etag_matches(header, &etag))
-            || req
-                .headers()
-                .get_one("If-Modified-Since")
-                .is_some_and(|header| if_modified_since_matches(header, mtime_seconds));
-        if not_modified {
+            .get_one("If-Modified-Since")
+            .is_some_and(|header| if_modified_since_matches(header, mtime_seconds));
+        if let Some(header) = req.headers().get_one("If-None-Match") {
+            if has_parseable_etags(header) {
+                unmodified = etag_matches(header, &etag);
+            }
+        }
+        let if_match = req.headers().get_one("If-Match");
+        if let Some(header) = if_match {
+            if has_parseable_etags(header) {
+                unmodified = !strong_etag_matches(header, &etag);
+            }
+        }
+
+        if unmodified {
+            if if_match.is_some_and(has_parseable_etags) {
+                return flask_file_response(
+                    Status::PreconditionFailed,
+                    disposition,
+                    content_type,
+                    content_encoding,
+                    mtime_seconds,
+                    etag,
+                    None,
+                    bytes,
+                );
+            }
             let mut response = Response::build();
             response
                 .status(Status::NotModified)
@@ -582,53 +681,16 @@ impl<'r> Responder<'r, 'static> for FlaskFile {
             return response.ok();
         }
 
-        let range = req.headers().get_one("Range").and_then(|header| {
-            if let Some(if_range) = req.headers().get_one("If-Range") {
-                if !if_range_matches(if_range, &etag, mtime_seconds) {
-                    return None;
-                }
-            }
-            Some(parse_single_range(header, size))
-        });
-        if matches!(range, Some(None)) {
-            let body = flask_range_not_satisfiable_body();
-            return Response::build()
-                .status(Status::RangeNotSatisfiable)
-                .header(ContentType::HTML)
-                .raw_header("Content-Range", format!("bytes */{size}"))
-                .sized_body(body.len(), std::io::Cursor::new(body))
-                .ok();
-        }
-        let (status, body, content_range) = if let Some(Some((start, end))) = range {
-            (
-                Status::PartialContent,
-                bytes[start..=end].to_vec(),
-                Some(format!("bytes {start}-{end}/{size}")),
-            )
-        } else {
-            (Status::Ok, bytes, None)
-        };
-
-        let (content_type, content_encoding) = flask_content_type_and_encoding(&self.path);
-        let mut response = Response::build();
-        response
-            .status(status)
-            .raw_header("Content-Disposition", disposition)
-            .raw_header("Content-Type", content_type)
-            .raw_header("Last-Modified", http_date(mtime_seconds))
-            .raw_header("Cache-Control", "no-cache")
-            .raw_header("ETag", etag);
-        if let Some(encoding) = content_encoding {
-            response.raw_header("Content-Encoding", encoding);
-        }
-        if content_range.is_some() {
-            response.raw_header("Accept-Ranges", "bytes");
-        }
-        if let Some(content_range) = content_range {
-            response.raw_header("Content-Range", content_range);
-        }
-        let len = body.len();
-        response.sized_body(len, std::io::Cursor::new(body)).ok()
+        flask_file_response(
+            Status::Ok,
+            disposition,
+            content_type,
+            content_encoding,
+            mtime_seconds,
+            etag,
+            None,
+            bytes,
+        )
     }
 }
 

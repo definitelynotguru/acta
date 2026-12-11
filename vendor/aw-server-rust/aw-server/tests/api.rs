@@ -2017,9 +2017,11 @@ mod api_tests {
             "end>.js",
             "colon:.js",
             "é.js",
+            "empty",
         ] {
             std::fs::write(tempdir.path().join(file), "x").unwrap();
         }
+        std::fs::write(tempdir.path().join("empty"), "").unwrap();
         let state = endpoints::ServerState::new(
             aw_datastore::Datastore::new_in_memory(false),
             endpoints::AssetResolver::new(None),
@@ -2135,6 +2137,39 @@ mod api_tests {
             response.into_string().unwrap(),
             "<!doctype html>\n<html lang=en>\n<title>416 Requested Range Not Satisfiable</title>\n<h1>Requested Range Not Satisfiable</h1>\n<p>The server cannot provide the requested range.</p>\n"
         );
+
+        let response = client
+            .get("/pages/registered/empty")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("Range", "bytes=0-0"))
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(response.headers().get_one("Content-Range"), None);
+        assert_eq!(response.into_string().unwrap(), "");
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("Range", "bytes=0-6"))
+            .header(Header::new("If-None-Match", etag.clone()))
+            .dispatch();
+        assert_eq!(response.status(), Status::PartialContent);
+        assert_eq!(response.into_string().unwrap(), "console");
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("If-Match", "\"bogus\""))
+            .dispatch();
+        assert_eq!(response.status(), Status::PreconditionFailed);
+        assert_eq!(response.into_string().unwrap(), "console.log(1)\n");
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("If-Match", etag.clone()))
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
 
         for (url, status, disposition) in [
             (
