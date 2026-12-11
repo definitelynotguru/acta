@@ -740,29 +740,24 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         .map(|core| core.hostnames())
         .unwrap_or_default();
 
-    // Language: the port currently ships English-only strings; upstream lists
-    // every locale. We list the same options but only English renders.
-    let locale = effective_str(s, "locale", "en");
-    let locale_label = match locale.as_str() {
-        "de" => "Deutsch",
-        "es" => "Español",
-        "fr" => "Français",
-        "zh-CN" => "中文（简体）",
-        "pt-BR" => "Português (Brasil)",
-        _ => "English",
+    // Upstream initializes the interface locale from the browser/platform
+    // language when no valid explicit setting exists. Native rendering is
+    // incrementally localized, but the setting/catalog contract is complete.
+    let configured_locale = effective_str(s, "locale", "");
+    let locale = if crate::i18n::is_supported_locale(&configured_locale) {
+        configured_locale
+    } else {
+        crate::i18n::detect_system_locale().to_string()
     };
+    let language_options = crate::i18n::SUPPORTED_LOCALES
+        .iter()
+        .map(|(id, name)| (json!(id), (*name).to_string()))
+        .collect();
     let language = select_control(
         "locale",
-        locale_label.to_string(),
+        crate::i18n::language_name(&locale).to_string(),
         json!(locale),
-        vec![
-            (json!("en"), "English".into()),
-            (json!("de"), "Deutsch".into()),
-            (json!("es"), "Español".into()),
-            (json!("fr"), "Français".into()),
-            (json!("zh-CN"), "中文（简体）".into()),
-            (json!("pt-BR"), "Português (Brasil)".into()),
-        ],
+        language_options,
         s,
         t,
     );
@@ -896,7 +891,12 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     );
 
     let mut section = col().w_full().gap(18.0)
-        .child(row_layout("Language", "Interface language for the web UI.", language, t))
+        .child(row_layout(
+            crate::i18n::tr(&locale, "settings.language.title"),
+            crate::i18n::tr(&locale, "settings.language.help"),
+            language,
+            t,
+        ))
         .child(row_layout(
             "Start of day",
             "The time at which days \"start\", since humans do not always go to bed before midnight. Set to 04:00 by default.",

@@ -6,6 +6,7 @@ pub mod app_profile;
 pub mod autostart;
 pub mod canonical_queries;
 pub mod fixtures;
+pub mod i18n;
 pub mod lifecycle;
 pub mod model;
 pub mod module_alert;
