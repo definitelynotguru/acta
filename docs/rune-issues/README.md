@@ -2,7 +2,7 @@
 
 Rune revision under test: `76271df103869e47017b6a0a32879c745e18b0ff`.
 
-This directory separates **verified framework limitations** from port implementation gaps. Before opening upstream issues, each verified item still needs a minimal standalone reproduction repository/example; the notes below identify the exact API surface and evidence gathered during the port.
+This directory separates **verified framework limitations** from port implementation gaps. Each issue-ready item has a minimal standalone reproduction under `repros/`; the notes below identify the exact API surface and evidence gathered during the port.
 
 ## Candidates verified against the Rune API/source
 

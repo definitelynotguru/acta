@@ -20,6 +20,8 @@ That implementation is not exposed to native desktop applications and is not a g
 
 ## Expected
 
+Compile-fail reproduction: `docs/rune-issues/repros/embedded-webview-surface` in the Acta repository. It uses the desired `rune::web_view()` shape and fails at the pinned revision because no such public API exists.
+
 A desktop embedding API conceptually like:
 
 ```rust

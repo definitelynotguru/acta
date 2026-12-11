@@ -16,6 +16,8 @@ In `crates/rune/src/el/layout/place.rs`:
 
 ## Minimal example
 
+Standalone reproduction: `docs/rune-issues/repros/proportional-positioning` in the Acta repository. Its hard-coded 240 px marker is correct only for a 640 px track and drifts as soon as the window changes size.
+
 ```rust
 use rune::{Color, col, el};
 
