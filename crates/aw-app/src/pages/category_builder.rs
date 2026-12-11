@@ -1507,7 +1507,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     if let Some(classes) = &mut editor.classes {
                         // Upstream permits duplicate category names; the store
                         // distinguishes classes by id even though the selector
-                        // displays paths.
+                        // displays paths. `addClass` assigns `max(id) + 1`,
+                        // never reusing deletion holes.
+                        let new_id = crate::pages::settings::categories::next_class_id(classes);
                         classes.push(crate::pages::settings::categories::CatEdit {
                             name: vec![name],
                             rule_none: false,
@@ -1516,6 +1518,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             color: None,
                             extra_rule: serde_json::Map::new(),
                             extra_data: serde_json::Map::new(),
+                            id: Some(new_id),
                         });
                         editor.dirty = true;
                         editor.status.clear();
@@ -1710,6 +1713,7 @@ mod tests {
             color: None,
             extra_rule: serde_json::Map::new(),
             extra_data: serde_json::Map::new(),
+            id: None,
         }
     }
 

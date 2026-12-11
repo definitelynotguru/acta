@@ -178,6 +178,7 @@ fn generated_parent(path: &[String]) -> CatEdit {
         color: None,
         extra_rule,
         extra_data: serde_json::Map::new(),
+        id: None,
     }
 }
 
@@ -194,8 +195,15 @@ pub fn is_empty_category_parent(cat: &CatEdit) -> bool {
         && cat.extra_data.values().all(Value::is_null)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct CatEdit {
+    /// Runtime-only numeric identity, assigned positionally by `assign_ids`
+    /// when classes are loaded (the port of upstream `assignIds`). Updates and
+    /// removals find categories by this id, so duplicate identical paths stay
+    /// independently addressable. It is never serialized: `to_json` omits it
+    /// and `from_json` never reads it, matching upstream where ids are
+    /// reassigned on every load and carry no persistent meaning.
+    pub id: Option<i64>,
     pub name: Vec<String>,
     /// `rule.type` is "none"/null: the category matches nothing by itself.
     pub rule_none: bool,
@@ -209,6 +217,40 @@ pub struct CatEdit {
     /// Data fields besides color (`score`, `private`, ...), preserved for the
     /// same reason.
     pub extra_data: serde_json::Map<String, Value>,
+}
+
+// Upstream compares categories by value with `id` omitted
+// (`_.omit(comparableCategory(c), 'id')` in `syncToPrimarySet`): the runtime
+// id is identity, not content.
+impl PartialEq for CatEdit {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.rule_none == other.rule_none
+            && self.regex == other.regex
+            && self.ignore_case == other.ignore_case
+            && self.color == other.color
+            && self.extra_rule == other.extra_rule
+            && self.extra_data == other.extra_data
+    }
+}
+
+/// Port of upstream `assignIds`: effective classes get sequential numeric
+/// runtime ids in array order, overwriting whatever they had.
+pub fn assign_ids(classes: &mut [CatEdit]) {
+    for (index, cat) in classes.iter_mut().enumerate() {
+        cat.id = Some(index as i64);
+    }
+}
+/// The id upstream `addClass`/`updateClass` give an appended class:
+/// `max(existing ids) + 1`, or 0 when the list is empty. Deletion holes are
+/// never reused.
+pub fn next_class_id(classes: &[CatEdit]) -> i64 {
+    classes
+        .iter()
+        .filter_map(|cat| cat.id)
+        .max()
+        .map(|max| max + 1)
+        .unwrap_or(0)
 }
 
 fn integer_json(value: &Value) -> Option<i64> {
@@ -369,6 +411,7 @@ impl CatEdit {
                 .map(str::to_string),
             extra_rule,
             extra_data,
+            id: None,
         })
     }
 }
@@ -465,6 +508,7 @@ pub fn default_classes() -> Vec<CatEdit> {
                 color: color.map(str::to_string),
                 extra_rule: serde_json::Map::new(),
                 extra_data,
+                id: None,
             }
         })
         .collect()
@@ -591,7 +635,9 @@ pub(crate) fn apply_import_answer(s: &mut AppState, answer: CategoryImportAnswer
     s.pages.category_builder.editor.pending_import_path = None;
     let editor = &mut s.pages.category_builder.editor;
     match answer.result {
-        Ok(categories) => {
+        Ok(mut categories) => {
+            // Upstream `import()` is `assignIds(createMissingParents(classes))`.
+            assign_ids(&mut categories);
             editor.classes = Some(categories);
             editor.dirty = true;
             editor.editing = None;
@@ -667,7 +713,10 @@ pub struct EditorState {
     pub classes: Option<Vec<CatEdit>>,
     pub dirty: bool,
     pub collapsed: HashSet<String>,
-    pub editing: Option<String>,
+    /// Runtime id of the category being edited, matching upstream where the
+    /// modal is opened with a numeric `categoryId`. Path keys cannot
+    /// distinguish duplicate identical paths; ids can.
+    pub editing: Option<i64>,
     pub edit_name: TextEdit,
     pub edit_rule_none: bool,
     pub edit_regex: TextEdit,
@@ -729,12 +778,20 @@ impl EditorState {
         if let Some(classes) = &self.classes {
             return classes.clone();
         }
-        parse_classes(&effective(s, "classes"))
+        // Upstream's store assigns positional runtime ids at load; the
+        // read-only mirror does the same so rows are id-addressable before
+        // the first mutation copies them into the editor.
+        let mut classes = parse_classes(&effective(s, "classes"));
+        assign_ids(&mut classes);
+        classes
     }
 
     /// Copy the server classes into the editor on the first mutation.
-    pub fn ensure_loaded(&mut self, server_classes: Vec<CatEdit>) {
+    pub fn ensure_loaded(&mut self, mut server_classes: Vec<CatEdit>) {
         if self.classes.is_none() {
+            // `assignIds` is positional, so this is a no-op for classes that
+            // already came through `compute_effective_classes`.
+            assign_ids(&mut server_classes);
             self.classes = Some(server_classes);
         }
     }
@@ -747,7 +804,7 @@ impl EditorState {
     }
 
     /// Populate the inline editor exactly as upstream `resetModal` does.
-    pub fn begin_edit(&mut self, key: String, cat: &CatEdit) {
+    pub fn begin_edit(&mut self, id: i64, cat: &CatEdit) {
         self.edit_name = TextEdit::new(cat.name.join(" ➤ "));
         self.edit_rule_none = cat.rule_none;
         self.edit_regex = TextEdit::new(cat.regex.clone());
@@ -769,7 +826,7 @@ impl EditorState {
             .map(score_input_text)
             .unwrap_or_default();
         self.edit_score = TextEdit::new(score_text);
-        self.editing = Some(key);
+        self.editing = Some(id);
     }
 }
 
@@ -956,14 +1013,10 @@ pub enum CategoryUpdateError {
 /// checked, while generated empty parents at destination paths may be replaced.
 pub fn find_name_collision(
     classes: &[CatEdit],
-    edited_key: &str,
+    edited_id: Option<i64>,
     new_name: &[String],
 ) -> Option<(Vec<String>, bool)> {
-    let own = classes
-        .iter()
-        .find(|cat| cat.key() == edited_key)?
-        .name
-        .clone();
+    let own = classes.iter().find(|cat| cat.id == edited_id)?.name.clone();
     let depth = own.len();
     let is_moving = |cat: &CatEdit| {
         cat.name == own || (cat.name.len() > depth && path_starts_with(&cat.name, &own))
@@ -992,11 +1045,13 @@ pub fn find_name_collision(
 }
 
 /// Apply the upstream `updateClass` mutation, including validation performed
-/// by `CategoryEditModal.handleSubmit`. This operates at the existing public
-/// path-key seam of this editor (it has no upstream numeric ids).
+/// by `CategoryEditModal.handleSubmit`. The category is found by numeric
+/// runtime id, never by path: duplicate identical paths remain independently
+/// addressable. An idless (`None`) submission is appended with
+/// `max(existing ids) + 1`, matching upstream's `new_class.id` branch.
 pub fn apply_category_update(
     classes: &mut Vec<CatEdit>,
-    edited_key: &str,
+    edited_id: Option<i64>,
     draft: &CategoryDraft,
 ) -> Result<(), CategoryUpdateError> {
     if draft.name.is_empty() || draft.name.iter().any(|part| part.is_empty()) {
@@ -1013,11 +1068,20 @@ pub fn apply_category_update(
     let Some(priority) = priority else {
         return Err(CategoryUpdateError::InvalidPriority);
     };
-    let Some(original_cat) = classes.iter().find(|cat| cat.key() == edited_key) else {
+    // Upstream reads `old_class` as `classes.find(c => c.id === new_class.id)`
+    // before the idless branch, so an idless submission takes its rename
+    // propagation origin from the first idless class in the list. When no
+    // class matches, upstream throws; the append still makes sense without an
+    // origin, so the draft itself is used, which makes propagation a no-op.
+    let appending = edited_id.is_none();
+    let original_index = classes.iter().position(|cat| cat.id == edited_id);
+    if !appending && original_index.is_none() {
         return Err(CategoryUpdateError::InvalidParent);
+    }
+    let (own, original_score) = match original_index {
+        Some(index) => (classes[index].name.clone(), classes[index].score().cloned()),
+        None => (draft.name.clone(), None),
     };
-    let original_score = original_cat.score().cloned();
-    let own = original_cat.name.clone();
     // Upstream does not parse or validate the productivity-score input. An
     // untouched input submits the original JavaScript value (often numeric);
     // once edited, DOM input semantics submit its exact string.
@@ -1044,7 +1108,7 @@ pub fn apply_category_update(
     {
         return Err(CategoryUpdateError::InvalidParent);
     }
-    if let Some((path, descendant)) = find_name_collision(classes, edited_key, &draft.name) {
+    if let Some((path, descendant)) = find_name_collision(classes, edited_id, &draft.name) {
         return Err(CategoryUpdateError::NameCollision { path, descendant });
     }
 
@@ -1071,7 +1135,46 @@ pub fn apply_category_update(
         !is_empty_category_parent(cat) || is_moving(cat) || !destinations.contains(&cat.name)
     });
 
-    let Some(index) = classes.iter().position(|cat| cat.key() == edited_key) else {
+    if appending {
+        // Upstream's idless branch: the submitted class is appended, never
+        // merged into the class the id lookup happened to find. The modal
+        // submits a fresh rule/data object, so no unknown fields survive.
+        let mut extra_rule = serde_json::Map::new();
+        let mut extra_data = serde_json::Map::new();
+        if !draft.rule_none {
+            if let Some(keys) = normalize_select_key_list(&draft.select_keys) {
+                extra_rule.insert("select_keys".into(), json!(keys));
+            }
+            if let Some(value) = priority {
+                extra_rule.insert("priority".into(), json!(value));
+            }
+        }
+        if let Some(value) = &score {
+            extra_data.insert("score".into(), value.clone());
+        }
+        let id = next_class_id(classes);
+        classes.push(CatEdit {
+            id: Some(id),
+            name: draft.name.clone(),
+            rule_none: draft.rule_none,
+            regex: if draft.rule_none {
+                String::new()
+            } else {
+                draft.regex.clone()
+            },
+            ignore_case: !draft.rule_none && draft.ignore_case,
+            color: draft.color.clone(),
+            extra_rule,
+            extra_data,
+        });
+        // No children can hang below a class that did not exist before this
+        // submit, so upstream's rename propagation is necessarily a no-op
+        // here (or a duplicate-path rename, which the shared loop below
+        // already covers when `own` came from a found idless class).
+        return Ok(());
+    }
+
+    let Some(index) = classes.iter().position(|cat| cat.id == edited_id) else {
         return Err(CategoryUpdateError::InvalidParent);
     };
     {
@@ -1210,9 +1313,14 @@ pub fn ordered_active_sets<'a>(
 }
 
 /// The effective class list: active sets merged in priority order with
-/// implicit parents synthesized.
+/// implicit parents synthesized. Mirrors upstream `computeEffectiveClasses`,
+/// which is `assignIds(createMissingParents(merged))`: positional runtime ids
+/// are part of the effective view.
 pub fn compute_effective_classes(sets: &[CategorySet], active_ids: &[String]) -> Vec<CatEdit> {
-    create_missing_parents(&merge_category_sets(&ordered_active_sets(sets, active_ids)))
+    let mut classes =
+        create_missing_parents(&merge_category_sets(&ordered_active_sets(sets, active_ids)));
+    assign_ids(&mut classes);
+    classes
 }
 
 /// Port of `syncToPrimarySet`: copy the current effective classes back into
@@ -1540,9 +1648,17 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 
     let mut list = col().w_full().gap(2.0);
     for (depth, cat, has_children) in &rows {
-        let key = cat.key();
-        let collapsed = editor.collapsed.contains(&key);
-        let editing_this = editor.editing.as_deref() == Some(key.as_str());
+        // Rows are keyed by the numeric runtime id, matching upstream's
+        // `_class.id` modal/element identity: duplicate identical paths must
+        // not share element keys or editing state. The path remains part of
+        // the key as a fallback for rows that never went through `assign_ids`.
+        let path_key = cat.key();
+        let key = match cat.id {
+            Some(id) => format!("{id}:{path_key}"),
+            None => format!("x:{path_key}"),
+        };
+        let collapsed = editor.collapsed.contains(&path_key);
+        let editing_this = cat.id.is_some() && editor.editing == cat.id;
         let indent = *depth as f32 * 22.0;
         let expander = if *has_children {
             if collapsed { "+" } else { "-" }
@@ -1564,9 +1680,9 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             )
         };
 
-        let key_for_toggle = key.clone();
-        let key_for_edit = key.clone();
-        let key_for_delete = key.clone();
+        let key_for_toggle = path_key.clone();
+        let id_for_edit = cat.id;
+        let id_for_delete = cat.id;
         let cat_for_edit = cat.clone();
         let cat_name_for_child = cat.name.clone();
 
@@ -1613,10 +1729,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     let server_classes = parse_classes(&effective(s, "classes"));
                     let editor = &mut s.pages.category_builder.editor;
                     editor.ensure_loaded(server_classes);
-                    if editor.editing.as_deref() == Some(key_for_edit.as_str()) {
+                    if editor.editing == id_for_edit {
                         editor.editing = None;
-                    } else {
-                        editor.begin_edit(key_for_edit.clone(), &cat_for_edit);
+                    } else if let Some(id) = id_for_edit {
+                        editor.begin_edit(id, &cat_for_edit);
                     }
                 },
             ))
@@ -1647,6 +1763,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             name = retry;
                             counter += 1;
                         }
+                        // Upstream `addClass` assigns `max(id) + 1` before
+                        // the modal opens on the new row, so deletion holes
+                        // are never reused.
+                        let new_id = next_class_id(classes);
                         let new_cat = CatEdit {
                             name: name.clone(),
                             rule_none: false,
@@ -1655,11 +1775,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             color: None,
                             extra_rule: serde_json::Map::new(),
                             extra_data: serde_json::Map::new(),
+                            id: Some(new_id),
                         };
                         classes.push(new_cat.clone());
                         editor.dirty = true;
-                        let new_key = name.join("\u{1}");
-                        editor.begin_edit(new_key, &new_cat);
+                        editor.begin_edit(new_id, &new_cat);
                     }
                 },
             ));
@@ -1673,8 +1793,8 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 
         if editing_this {
             // Inline editor, the upstream modal inlined under the row.
-            let key_for_apply = key.clone();
-            let key_for_delete2 = key_for_delete.clone();
+            let id_for_apply = cat.id;
+            let id_for_delete2 = id_for_delete;
             let mut edit_col = col()
                 .w_full()
                 .gap(8.0)
@@ -2022,7 +2142,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 score_input_pristine: editor.edit_score.is_pristine(),
                             };
                             let result = editor.classes.as_mut().map(|classes| {
-                                apply_category_update(classes, &key_for_apply, &draft)
+                                apply_category_update(classes, id_for_apply, &draft)
                             });
                             match result {
                                 Some(Ok(())) => {
@@ -2087,10 +2207,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .ensure_loaded(server_classes);
                             let editor = &mut s.pages.category_builder.editor;
                             if let Some(classes) = &mut editor.classes {
-                                // Upstream `removeClass` deletes only the category
-                                // itself; orphaned children keep their path and the
-                                // missing parent is synthesized again implicitly.
-                                classes.retain(|c| c.key() != key_for_delete2);
+                                // Upstream `removeClass` deletes by numeric id:
+                                // only the category itself, never a duplicate
+                                // twin; orphaned children keep their path and
+                                // the missing parent is synthesized again implicitly.
+                                classes.retain(|c| c.id != id_for_delete2);
                                 editor.dirty = true;
                             }
                             editor.editing = None;
@@ -2154,6 +2275,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         name = vec![format!("New category ({counter})")];
                         counter += 1;
                     }
+                    let new_id = next_class_id(classes);
                     let new_cat = CatEdit {
                         name: name.clone(),
                         rule_none: false,
@@ -2162,11 +2284,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         color: None,
                         extra_rule: serde_json::Map::new(),
                         extra_data: serde_json::Map::new(),
+                        id: Some(new_id),
                     };
                     classes.push(new_cat.clone());
                     editor.dirty = true;
-                    let key = name.join("\u{1}");
-                    editor.begin_edit(key, &new_cat);
+                    editor.begin_edit(new_id, &new_cat);
                 }
             },
         ))
@@ -2274,7 +2396,12 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             false,
             |s: &mut AppState, _tx: &mut Tx| {
                 let editor = &mut s.pages.category_builder.editor;
-                editor.classes = Some(default_classes());
+                // Upstream `restoreDefaultClasses` is
+                // `assignIds(createMissingParents(getDefaultClasses(activeId)))`;
+                // the defaults have no missing parents, only the ids matter.
+                let mut classes = default_classes();
+                assign_ids(&mut classes);
+                editor.classes = Some(classes);
                 editor.dirty = true;
                 editor.editing = None;
             },
@@ -2379,6 +2506,7 @@ mod tests {
             color: None,
             extra_rule: serde_json::Map::new(),
             extra_data: serde_json::Map::new(),
+            id: None,
         }
     }
 
@@ -2588,6 +2716,7 @@ mod tests {
             color: None,
             extra_rule: serde_json::Map::new(),
             extra_data: serde_json::Map::new(),
+            id: None,
         }
     }
 
@@ -2834,8 +2963,9 @@ mod tests {
         work.extra_rule
             .insert("select_keys".into(), json!(["title"]));
         work.extra_data.insert("private".into(), json!(true));
-        let key = work.key();
         let mut classes = vec![work];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
         let mut draft = draft_for(&["Work"]);
         draft.ignore_case = true;
         draft.select_keys = vec!["app".into(), "app".into(), String::new(), "title".into()];
@@ -2843,7 +2973,7 @@ mod tests {
         draft.score_input = Some("1,5".into());
         draft.color = Some("#123456".into());
 
-        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        super::apply_category_update(&mut classes, key, &draft).unwrap();
 
         let work = &classes[0];
         assert_eq!(work.priority(), Some(3));
@@ -2860,17 +2990,17 @@ mod tests {
 
     #[test]
     fn explicit_score_input_round_trips_as_upstream_input_text() {
-        let key;
         let mut classes = vec![catpath(&["Work"])];
-        key = classes[0].key();
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
         let mut draft = draft_for(&["Work"]);
         draft.score_input = Some("not a number".into());
-        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        super::apply_category_update(&mut classes, key, &draft).unwrap();
         assert_eq!(classes[0].score(), Some(&json!("not a number")));
 
         let mut draft = draft_for(&["Work"]);
         draft.score_input = Some(String::new());
-        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        super::apply_category_update(&mut classes, key, &draft).unwrap();
         assert_eq!(classes[0].score(), Some(&json!("")));
     }
 
@@ -2878,12 +3008,13 @@ mod tests {
     fn pristine_numeric_score_input_preserves_stored_json_type() {
         let mut work = catpath(&["Work"]);
         work.extra_data.insert("score".into(), json!(10));
-        let key = work.key();
         let mut classes = vec![work];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
         let mut draft = draft_for(&["Work"]);
         draft.score_input = Some("10".into());
         draft.score_input_pristine = true;
-        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        super::apply_category_update(&mut classes, key, &draft).unwrap();
         assert_eq!(classes[0].score(), Some(&json!(10)));
     }
 
@@ -2892,10 +3023,11 @@ mod tests {
         let mut work = catpath(&["Work"]);
         work.extra_rule.insert("priority".into(), json!(2));
         work.extra_rule.insert("select_keys".into(), json!(["app"]));
-        let key = work.key();
         let mut classes = vec![work];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
 
-        super::apply_category_update(&mut classes, &key, &draft_for(&["Work"])).unwrap();
+        super::apply_category_update(&mut classes, key, &draft_for(&["Work"])).unwrap();
 
         assert!(!classes[0].extra_rule.contains_key("priority"));
         assert!(!classes[0].extra_rule.contains_key("select_keys"));
@@ -2910,12 +3042,13 @@ mod tests {
         work.extra_rule.insert("select_keys".into(), json!(["app"]));
         work.extra_data.insert("score".into(), json!(5));
         work.extra_data.insert("private".into(), json!(true));
-        let key = work.key();
         let mut classes = vec![work];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
         let mut draft = draft_for(&["Work"]);
         draft.rule_none = true;
 
-        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        super::apply_category_update(&mut classes, key, &draft).unwrap();
 
         assert!(classes[0].rule_none);
         assert!(classes[0].extra_rule.is_empty());
@@ -2926,20 +3059,21 @@ mod tests {
 
     #[test]
     fn explicit_empty_regex_is_invalid_but_none_accepts_it() {
-        let classes = vec![catpath(&["Work"])];
-        let key = classes[0].key();
+        let mut classes = vec![catpath(&["Work"])];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
         let mut invalid = classes.clone();
         let mut draft = draft_for(&["Work"]);
         draft.regex.clear();
         assert_eq!(
-            super::apply_category_update(&mut invalid, &key, &draft),
+            super::apply_category_update(&mut invalid, key, &draft),
             Err(super::CategoryUpdateError::InvalidRegex)
         );
         assert_eq!(invalid, classes);
 
         let mut valid_none = classes;
         draft.rule_none = true;
-        super::apply_category_update(&mut valid_none, &key, &draft).unwrap();
+        super::apply_category_update(&mut valid_none, key, &draft).unwrap();
         assert!(valid_none[0].rule_none);
     }
 
@@ -2947,14 +3081,15 @@ mod tests {
     fn color_inheritance_removes_explicit_value_and_custom_values_round_trip() {
         let mut work = catpath(&["Work"]);
         work.color = Some("#fff000".into());
-        let key = work.key();
         let mut classes = vec![work];
-        super::apply_category_update(&mut classes, &key, &draft_for(&["Work"])).unwrap();
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
+        super::apply_category_update(&mut classes, key, &draft_for(&["Work"])).unwrap();
         assert_eq!(classes[0].color, None);
 
         let mut draft = draft_for(&["Work"]);
         draft.color = Some("rgba(1, 2, 3, 0.5)".into());
-        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        super::apply_category_update(&mut classes, key, &draft).unwrap();
         assert_eq!(classes[0].color.as_deref(), Some("rgba(1, 2, 3, 0.5)"));
         assert_eq!(
             classes[0].to_json()["data"]["color"],
@@ -2964,10 +3099,10 @@ mod tests {
 
     #[test]
     fn moving_parent_renames_only_strict_descendants() {
-        let classes = vec![catpath(&["Work"]), catpath(&["Work", "Programming"])];
-        let key = classes[0].key();
-        let mut classes = classes;
-        super::apply_category_update(&mut classes, &key, &draft_for(&["Office"])).unwrap();
+        let mut classes = vec![catpath(&["Work"]), catpath(&["Work", "Programming"])];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
+        super::apply_category_update(&mut classes, key, &draft_for(&["Office"])).unwrap();
         assert!(classes.iter().any(|cat| cat.name == ["Office"]));
         assert!(
             classes
@@ -2978,14 +3113,14 @@ mod tests {
 
     #[test]
     fn descendant_destination_collision_is_rejected() {
-        let classes = vec![
+        let mut classes = vec![
             catpath(&["Work"]),
             catpath(&["Work", "Programming"]),
             catpath(&["Office", "Programming"]),
         ];
-        let key = classes[0].key();
-        let mut classes = classes;
-        let err = super::apply_category_update(&mut classes, &key, &draft_for(&["Office"]));
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
+        let err = super::apply_category_update(&mut classes, key, &draft_for(&["Office"]));
         assert_eq!(
             err,
             Err(super::CategoryUpdateError::NameCollision {
@@ -2999,10 +3134,10 @@ mod tests {
     fn generated_empty_parent_at_destination_is_replaced() {
         let generated = super::generated_parent(&["Media".to_string()]);
         assert!(super::is_empty_category_parent(&generated));
-        let classes = vec![generated, catpath(&["Media", "Video"]), catpath(&["Work"])];
-        let key = classes[2].key();
-        let mut classes = classes;
-        super::apply_category_update(&mut classes, &key, &draft_for(&["Media"])).unwrap();
+        let mut classes = vec![generated, catpath(&["Media", "Video"]), catpath(&["Work"])];
+        super::assign_ids(&mut classes);
+        let key = classes[2].id;
+        super::apply_category_update(&mut classes, key, &draft_for(&["Media"])).unwrap();
         assert_eq!(
             classes.iter().filter(|cat| cat.name == ["Media"]).count(),
             1
@@ -3014,10 +3149,10 @@ mod tests {
     fn rule_less_parent_with_metadata_is_a_real_collision() {
         let mut media = catpath(&["Media"]);
         media.color = Some("#fff000".into());
-        let classes = vec![media, catpath(&["Work"])];
-        let key = classes[1].key();
-        let mut classes = classes;
-        let err = super::apply_category_update(&mut classes, &key, &draft_for(&["Media"]));
+        let mut classes = vec![media, catpath(&["Work"])];
+        super::assign_ids(&mut classes);
+        let key = classes[1].id;
+        let err = super::apply_category_update(&mut classes, key, &draft_for(&["Media"]));
         assert!(matches!(
             err,
             Err(super::CategoryUpdateError::NameCollision {
@@ -3029,16 +3164,18 @@ mod tests {
 
     #[test]
     fn nonexistent_or_self_nested_parent_is_rejected() {
-        let classes = vec![catpath(&["Work"])];
-        let key = classes[0].key();
+        let mut base = vec![catpath(&["Work"])];
+        super::assign_ids(&mut base);
+        let key = base[0].id;
+        let classes = base;
         let mut moved = classes.clone();
         assert_eq!(
-            super::apply_category_update(&mut moved, &key, &draft_for(&["New parent", "Work"])),
+            super::apply_category_update(&mut moved, key, &draft_for(&["New parent", "Work"])),
             Err(super::CategoryUpdateError::InvalidParent)
         );
         let mut nested = classes;
         assert_eq!(
-            super::apply_category_update(&mut nested, &key, &draft_for(&["Work", "Child"])),
+            super::apply_category_update(&mut nested, key, &draft_for(&["Work", "Child"])),
             Err(super::CategoryUpdateError::InvalidParent)
         );
     }
@@ -3058,5 +3195,136 @@ mod tests {
             .find(|c| c.name == ["Work"])
             .unwrap();
         assert_eq!(work.score(), Some(&json!(10)));
+    }
+
+    #[test]
+    fn assign_ids_is_positional_and_overwrites_stale_ids() {
+        let mut classes = vec![catpath(&["A"]), catpath(&["B"]), catpath(&["C"])];
+        classes[0].id = Some(9);
+        classes[2].id = Some(42);
+        super::assign_ids(&mut classes);
+        assert_eq!(classes[0].id, Some(0));
+        assert_eq!(classes[1].id, Some(1));
+        assert_eq!(classes[2].id, Some(2));
+    }
+
+    #[test]
+    fn duplicate_identical_paths_are_independently_addressable() {
+        let mut classes = vec![catpath(&["Work"]), catpath(&["Work"])];
+        super::assign_ids(&mut classes);
+        assert_eq!(classes[0].id, Some(0));
+        assert_eq!(classes[1].id, Some(1));
+
+        // Updating the second twin by id leaves the first untouched, even
+        // though their paths compare equal.
+        let mut draft = draft_for(&["Work"]);
+        draft.color = Some("#123456".into());
+        super::apply_category_update(&mut classes, Some(1), &draft).unwrap();
+        assert_eq!(classes.len(), 2);
+        assert_eq!(classes[0].color, None);
+        assert_eq!(classes[1].color.as_deref(), Some("#123456"));
+
+        // Removing the first twin by id leaves the second in place, unlike a
+        // path-keyed delete which could not tell them apart.
+        classes.retain(|cat| cat.id != Some(0));
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].id, Some(1));
+        assert_eq!(classes[0].color.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn deletion_holes_are_not_reused_by_appends() {
+        let mut classes = vec![catpath(&["A"]), catpath(&["B"]), catpath(&["C"])];
+        super::assign_ids(&mut classes);
+        // Remove the middle class, leaving the hole at id 1.
+        classes.retain(|cat| cat.id != Some(1));
+        assert_eq!(super::next_class_id(&classes), 3);
+        // An idless submission is appended with max(id) + 1, never the hole.
+        super::apply_category_update(&mut classes, None, &draft_for(&["D"])).unwrap();
+        let appended = classes.iter().find(|cat| cat.name == ["D"]).unwrap();
+        assert_eq!(appended.id, Some(3));
+        // After clearAll, upstream assigns id 0 rather than NaN.
+        assert_eq!(super::next_class_id(&[]), 0);
+    }
+
+    #[test]
+    fn idless_append_normalizes_rule_like_the_modal_submit() {
+        let mut classes = vec![catpath(&["A"])];
+        super::assign_ids(&mut classes);
+        let mut draft = draft_for(&["New"]);
+        draft.priority_input = "4".into();
+        draft.select_keys = vec!["app".into()];
+        draft.score_input = Some("7".into());
+        super::apply_category_update(&mut classes, None, &draft).unwrap();
+        assert_eq!(classes.len(), 2);
+        let appended = &classes[1];
+        assert_eq!(appended.id, Some(1));
+        assert_eq!(appended.priority(), Some(4));
+        assert_eq!(appended.select_keys(), Some(vec!["app".to_string()]));
+        assert_eq!(appended.score(), Some(&json!("7")));
+        // The original class is untouched by the append.
+        assert_eq!(classes[0].name, ["A"]);
+    }
+
+    #[test]
+    fn rename_propagates_to_strict_descendants_not_same_length_duplicates() {
+        let mut classes = vec![
+            catpath(&["Work"]),
+            catpath(&["Work", "Programming"]),
+            catpath(&["Work"]),
+            catpath(&["Workshop"]),
+        ];
+        super::assign_ids(&mut classes);
+        // Rename the first twin; upstream propagation is prefix-based, so
+        // strictly deeper paths move while the same-length duplicate twin and
+        // mere prefix-sharing siblings keep their names (#702).
+        super::apply_category_update(&mut classes, Some(0), &draft_for(&["Office"])).unwrap();
+        assert_eq!(classes[0].name, ["Office"]);
+        assert_eq!(classes[1].name, ["Office", "Programming"]);
+        assert_eq!(classes[2].name, ["Work"]);
+        assert_eq!(classes[3].name, ["Workshop"]);
+    }
+
+    #[test]
+    fn wire_serialization_never_contains_runtime_ids() {
+        let mut work = catpath(&["Work"]);
+        work.id = Some(7);
+        let out = work.to_json();
+        assert!(out.get("id").is_none());
+        assert_eq!(
+            serde_json::to_string(&out).unwrap().contains("\"id\""),
+            false
+        );
+
+        // A stray id in stored wire data is not read back and does not
+        // round-trip: ids are runtime-only, reassigned on every load.
+        let parsed = CatEdit::from_json(&json!({
+            "id": 11,
+            "name": ["Work"],
+            "rule": {"type": "regex", "regex": "code"},
+        }))
+        .unwrap();
+        assert_eq!(parsed.id, None);
+        assert!(parsed.to_json().get("id").is_none());
+
+        // The category_sets wire shape keeps only the set's own string id.
+        let mut set = set("default", vec![work]);
+        set.categories[0].id = Some(3);
+        let wire = super::sets_to_json(&[set]);
+        assert_eq!(wire[0]["id"], json!("default"));
+        assert!(wire[0]["categories"][0].get("id").is_none());
+    }
+
+    #[test]
+    fn effective_classes_carry_positional_runtime_ids() {
+        let shared = catpath(&["Media", "Video"]);
+        let sets = vec![set("default", vec![shared])];
+        let ids = vec!["default".to_string()];
+        let classes = super::compute_effective_classes(&sets, &ids);
+        // Media's synthesized parent is part of the id sequence, matching
+        // upstream `assignIds(createMissingParents(merged))`.
+        for (index, cat) in classes.iter().enumerate() {
+            assert_eq!(cat.id, Some(index as i64));
+        }
     }
 }
