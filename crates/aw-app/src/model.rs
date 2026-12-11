@@ -52,6 +52,13 @@ pub enum Load<T> {
     Error(String),
 }
 
+#[derive(Clone, Debug)]
+pub struct ActiveHistoryPeriod {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub events: Vec<Event>,
+}
+
 pub struct CoreData {
     pub server_version: String,
     pub hostname: String,
@@ -67,6 +74,16 @@ pub struct CoreData {
     pub settings: serde_json::Value,
     pub activity_query: serde_json::Value,
     pub editor_query: serde_json::Value,
+    /// Upstream `active.history`: 31 same-sized periods around the selected
+    /// period, used by the period-usage strip.
+    pub active_history: Vec<ActiveHistoryPeriod>,
+    pub active_history_error: Option<String>,
+    /// Per-barchart-bucket category aggregates from upstream `categoryQuery`.
+    /// Hours for a single day, days for week/month-length views, and calendar
+    /// months for year/long ranges.
+    pub category_by_period: Vec<ActiveHistoryPeriod>,
+    pub category_by_period_error: Option<String>,
+    pub period_length: String,
     pub day_start: DateTime<Utc>,
     pub day_end: DateTime<Utc>,
     /// Concrete hosts used by the activity query after `@all`/comma-selection

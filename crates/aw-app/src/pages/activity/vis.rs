@@ -31,8 +31,8 @@ use super::transform::Categorized;
 use super::tree::{CatNode, category_tree, sunburst};
 use super::views::{self, View, ViewElement};
 use super::{
-    browser_events, editor_events, hourly_barchart, keyed_usage, last_path_component,
-    missing_watcher_note, query_events, query_usage, vis_title,
+    browser_events, category_period_barchart, editor_events, hourly_barchart, keyed_usage,
+    last_path_component, missing_watcher_note, query_events, query_usage, vis_title,
 };
 
 const META_SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
@@ -1287,7 +1287,11 @@ fn visualization_body(
         ),
         "category_sunburst" => sunburst(data.cat_nodes, data.classes, t),
         "timeline_barchart" => {
-            hourly_barchart(data.category_events, data.classes, data.start_hour, t)
+            if data.core.category_by_period.is_empty() {
+                hourly_barchart(data.category_events, data.classes, data.start_hour, t)
+            } else {
+                category_period_barchart(data.core, data.classes, t)
+            }
         }
         "sunburst_clock" => sunburst_clock_body(data, t),
         "custom_vis" => custom_vis_body(element, data, t),

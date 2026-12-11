@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
 use aw_client_rust::blocking::AwClient;
-use chrono::{DateTime, Timelike, Utc};
+use chrono::{DateTime, Duration, Local, TimeZone, Timelike, Utc};
 
 use crate::canonical_queries::{BaseQueryParams, Categories, DesktopQueryParams};
 use crate::model::{
-    CoreData, CoreRequest, HostAvailability, buckets_afk, buckets_android, buckets_browser,
-    buckets_editor, buckets_stopwatch, buckets_window, build_multidevice_host_params,
-    eligible_multidevice_hosts, host_availability, parse_host_param, resolve_host_selection,
-    sorted_hosts,
+    ActiveHistoryPeriod, CoreData, CoreRequest, HostAvailability, buckets_afk, buckets_android,
+    buckets_browser, buckets_editor, buckets_stopwatch, buckets_window,
+    build_multidevice_host_params, eligible_multidevice_hosts, host_availability, parse_host_param,
+    resolve_host_selection, sorted_hosts,
 };
 
 pub fn client_for(server_url: &str) -> Result<AwClient, String> {
@@ -974,6 +974,384 @@ fn multidevice_activity_query(
     Ok(merged)
 }
 
+fn shift_wallclock_units(start: DateTime<Utc>, units: i64, unit: &str) -> DateTime<Utc> {
+    let local = start.with_timezone(&Local).naive_local();
+    let shifted = match unit {
+        "months" => {
+            if units >= 0 {
+                local.checked_add_months(chrono::Months::new(units as u32))
+            } else {
+                local.checked_sub_months(chrono::Months::new(units.unsigned_abs() as u32))
+            }
+        }
+        _ => Some(local + Duration::days(units)),
+    };
+    shifted
+        .and_then(|naive| Local.from_local_datetime(&naive).earliest())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or(start)
+}
+
+/// Upstream `timeperiodsAroundTimeperiod`: 31 same-sized periods centered on
+/// the selected period. Calendar units shift wall-clock time rather than a
+/// fixed number of seconds so day-start settings survive DST transitions.
+fn periods_around(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    period_length: &str,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    let span = end - start;
+    let (unit, multiplier) = match period_length {
+        "week" => ("days", 7),
+        "month" => ("months", 1),
+        "year" => ("months", 12),
+        "range" => ("days", span.num_days().max(1)),
+        "interval" => ("exact", 1),
+        _ => ("days", 1),
+    };
+    (-15..=15)
+        .map(|index| {
+            if unit == "exact" {
+                (start + span * index as i32, end + span * index as i32)
+            } else {
+                let units = index * multiplier;
+                (
+                    shift_wallclock_units(start, units, unit),
+                    shift_wallclock_units(end, units, unit),
+                )
+            }
+        })
+        .collect()
+}
+
+fn chunk_periods_by_span(
+    periods: &[(DateTime<Utc>, DateTime<Utc>)],
+    max_days: f64,
+) -> Vec<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
+    let mut chunks: Vec<Vec<(DateTime<Utc>, DateTime<Utc>)>> = Vec::new();
+    let mut current = Vec::new();
+    let mut span = 0.0;
+    for period in periods {
+        let days = (period.1 - period.0).num_milliseconds() as f64 / 86_400_000.0;
+        if !current.is_empty() && span + days > max_days {
+            chunks.push(current);
+            current = Vec::new();
+            span = 0.0;
+        }
+        current.push(*period);
+        span += days;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+fn active_history_sources(
+    buckets: &HashMap<String, aw_models::Bucket>,
+    hosts: &[String],
+    single_host: &str,
+    availability: &HostAvailability,
+) -> (
+    Vec<crate::canonical_queries::ActivityQuerySource>,
+    Option<String>,
+) {
+    use crate::canonical_queries::ActivityQuerySource;
+    if hosts.len() > 1 {
+        let (host_params, resolved) = build_multidevice_host_params(hosts, buckets);
+        let sources = resolved
+            .iter()
+            .filter_map(|host| host_params.get(host))
+            .map(|params| {
+                if let Some(android) = &params.android {
+                    ActivityQuerySource {
+                        bid_android: android.bid_android.clone(),
+                        ..Default::default()
+                    }
+                } else if let Some(desktop) = &params.desktop {
+                    ActivityQuerySource {
+                        bid_afk: desktop.bid_afk.clone(),
+                        bid_window: desktop.bid_window.clone(),
+                        // Browser/audible evidence is unavailable in upstream's
+                        // multidevice active-history query.
+                        bid_browsers: Vec::new(),
+                        ..Default::default()
+                    }
+                } else {
+                    ActivityQuerySource::default()
+                }
+            })
+            .collect::<Vec<_>>();
+        return (sources, None);
+    }
+    if availability.android && !availability.window {
+        let ids = buckets_android(buckets, single_host);
+        let selected = ids
+            .iter()
+            .find(|id| id.starts_with("aw-import-screentime"))
+            .or_else(|| ids.first())
+            .cloned();
+        return (Vec::new(), selected);
+    }
+    (
+        vec![ActivityQuerySource {
+            bid_afk: buckets_afk(buckets, single_host).first().cloned(),
+            bid_window: buckets_window(buckets, single_host).first().cloned(),
+            bid_browsers: buckets_browser(buckets, single_host),
+            ..Default::default()
+        }],
+        None,
+    )
+}
+
+fn deserialize_query_events(value: &serde_json::Value) -> Vec<aw_models::Event> {
+    value
+        .as_array()
+        .map(|events| {
+            events
+                .iter()
+                .filter_map(|event| serde_json::from_value::<aw_models::Event>(event.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Upstream `timeperiodsForBarchart`: hourly buckets for day/exact short
+/// intervals, day buckets up to 92 days, then calendar-month buckets clipped
+/// to the selected bounds.
+fn barchart_periods(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    period_length: &str,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    let mut periods = Vec::new();
+    let span_ms = (end - start).num_milliseconds();
+    if span_ms <= 24 * 3600 * 1000
+        && (period_length == "day" || period_length == "interval" || period_length == "range")
+    {
+        let mut cursor = start;
+        while cursor < end {
+            let next = (cursor + Duration::hours(1)).min(end);
+            periods.push((cursor, next));
+            cursor = next;
+        }
+        return periods;
+    }
+    if span_ms <= 92 * 24 * 3600 * 1000 && period_length != "year" {
+        let mut cursor = start;
+        while cursor < end {
+            let next = shift_wallclock_units(cursor, 1, "days").min(end);
+            if next <= cursor {
+                break;
+            }
+            periods.push((cursor, next));
+            cursor = next;
+        }
+        return periods;
+    }
+    let mut cursor = start;
+    while cursor < end {
+        let next = shift_wallclock_units(cursor, 1, "months").min(end);
+        if next <= cursor {
+            break;
+        }
+        periods.push((cursor, next));
+        cursor = next;
+    }
+    periods
+}
+
+fn category_query_for_context(
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    hosts: &[String],
+    availability: &HostAvailability,
+    request: &CoreRequest,
+) -> Option<Vec<String>> {
+    let categories = Some(classes_for_query_from_settings(settings));
+    if hosts.len() > 1 {
+        let (host_params, hosts_with_buckets) = build_multidevice_host_params(hosts, buckets);
+        if hosts_with_buckets.is_empty() {
+            return None;
+        }
+        let params = crate::canonical_queries::MultiQueryParams {
+            hosts: hosts_with_buckets,
+            filter_afk: request.filter_afk,
+            always_active_pattern: settings
+                .get("always_active_pattern")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            host_params,
+            base: BaseQueryParams {
+                categories,
+                filter_categories: request.filter_categories.clone(),
+                ..Default::default()
+            },
+        };
+        return Some(crate::canonical_queries::category_query(
+            crate::canonical_queries::CategoryQueryParams::Multi(&params),
+        ));
+    }
+    let host = hosts.first().map(String::as_str).unwrap_or("");
+    if availability.android && !availability.window {
+        let ids = buckets_android(buckets, host);
+        let bid_android = ids
+            .iter()
+            .find(|id| id.starts_with("aw-import-screentime"))
+            .or_else(|| ids.first())?
+            .clone();
+        let params = crate::canonical_queries::AndroidQueryParams {
+            bid_android: bid_android.clone(),
+            is_ios: bid_android.starts_with("aw-import-screentime"),
+            keep_event_timestamps: false,
+            base: BaseQueryParams {
+                categories,
+                filter_categories: request.filter_categories.clone(),
+                bid_browsers: buckets_browser(buckets, host),
+                bid_stopwatch: if request.include_stopwatch {
+                    buckets_stopwatch(buckets, host).first().cloned()
+                } else {
+                    None
+                },
+                ..Default::default()
+            },
+        };
+        return Some(crate::canonical_queries::category_query(
+            crate::canonical_queries::CategoryQueryParams::Android(&params),
+        ));
+    }
+    if !availability.window {
+        return None;
+    }
+    let params = desktop_params(
+        buckets,
+        settings,
+        host,
+        request.filter_afk,
+        request.include_audible,
+        request.include_stopwatch,
+        request.filter_categories.clone(),
+    )?;
+    Some(crate::canonical_queries::category_query(
+        crate::canonical_queries::CategoryQueryParams::Desktop(&params),
+    ))
+}
+
+fn query_category_by_period(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    hosts: &[String],
+    availability: &HostAvailability,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    period_length: &str,
+    request: &CoreRequest,
+) -> Result<Vec<ActiveHistoryPeriod>, String> {
+    let Some(query) = category_query_for_context(buckets, settings, hosts, availability, request)
+    else {
+        return Ok(Vec::new());
+    };
+    let query = query.join("\n");
+    let now = Utc::now();
+    let mut out = Vec::new();
+    for (period_start, period_end) in barchart_periods(start, end, period_length) {
+        // Upstream drops buckets whose start is in the future.
+        if period_start >= now {
+            continue;
+        }
+        let mut result = client
+            .query(&query, vec![(period_start, period_end)])
+            .map_err(|err| err.to_string())?;
+        let result = result.pop().unwrap_or(serde_json::Value::Null);
+        let events = result
+            .get("cat_events")
+            .map(deserialize_query_events)
+            .unwrap_or_default();
+        out.push(ActiveHistoryPeriod {
+            start: period_start,
+            end: period_end,
+            events,
+        });
+    }
+    Ok(out)
+}
+
+fn query_active_history(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    hosts: &[String],
+    availability: &HostAvailability,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    period_length: &str,
+    request: &CoreRequest,
+) -> Result<Vec<ActiveHistoryPeriod>, String> {
+    let periods = periods_around(start, end, period_length);
+    let host = hosts.first().map(String::as_str).unwrap_or("");
+    let (sources, android_bucket) = active_history_sources(buckets, hosts, host, availability);
+    let mut out = Vec::new();
+    if let Some(bucket) = android_bucket.filter(|bucket| !bucket.is_empty()) {
+        let query = crate::canonical_queries::activity_query_android(&bucket).join("\n");
+        for chunk in chunk_periods_by_span(&periods, 366.0) {
+            let results = client
+                .query(&query, chunk.clone())
+                .map_err(|err| err.to_string())?;
+            for ((period_start, period_end), result) in chunk.iter().zip(results.iter()) {
+                let duration = result.as_f64().unwrap_or(0.0);
+                let mut data = serde_json::Map::new();
+                data.insert("status".into(), "not-afk".into());
+                out.push(ActiveHistoryPeriod {
+                    start: *period_start,
+                    end: *period_end,
+                    events: vec![aw_models::Event::new(
+                        *period_start,
+                        Duration::milliseconds((duration * 1000.0) as i64),
+                        data,
+                    )],
+                });
+            }
+        }
+        return Ok(out);
+    }
+    if sources.is_empty() {
+        return Ok(out);
+    }
+    let options = crate::canonical_queries::ActivityQueryOptions {
+        filter_afk: Some(request.filter_afk),
+        include_audible: request.include_audible && hosts.len() == 1,
+        always_active_pattern: settings
+            .get("always_active_pattern")
+            .or_else(|| settings.get("alwaysActivePattern"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+    };
+    let query = crate::canonical_queries::active_duration_query(&sources, &options).join("\n");
+    for chunk in chunk_periods_by_span(&periods, 366.0) {
+        let results = client
+            .query(&query, chunk.clone())
+            .map_err(|err| err.to_string())?;
+        for ((period_start, period_end), result) in chunk.iter().zip(results.iter()) {
+            let mut events = deserialize_query_events(result);
+            // Upstream normalizes every active-evidence event, including window
+            // and audible/browser fragments, to `status: "not-afk"` before the
+            // period-usage visualization consumes it.
+            for event in &mut events {
+                event.data.insert("status".into(), "not-afk".into());
+            }
+            out.push(ActiveHistoryPeriod {
+                start: *period_start,
+                end: *period_end,
+                events,
+            });
+        }
+    }
+    Ok(out)
+}
+
 fn unified_activity_query(
     client: &AwClient,
     buckets: &HashMap<String, aw_models::Bucket>,
@@ -1169,6 +1547,38 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
             .unwrap_or_default()
     };
     let editor_query = editor_activity_query_for_ids(&client, &editor_ids, day_start, day_end)?;
+    let period_length = request
+        .period_length
+        .clone()
+        .unwrap_or_else(|| "interval".into());
+    let (active_history, active_history_error) = match query_active_history(
+        &client,
+        &buckets,
+        &settings,
+        &query_hosts,
+        &availability,
+        day_start,
+        day_end,
+        &period_length,
+        &effective_request,
+    ) {
+        Ok(history) => (history, None),
+        Err(err) => (Vec::new(), Some(err)),
+    };
+    let (category_by_period, category_by_period_error) = match query_category_by_period(
+        &client,
+        &buckets,
+        &settings,
+        &query_hosts,
+        &availability,
+        day_start,
+        day_end,
+        &period_length,
+        &effective_request,
+    ) {
+        Ok(history) => (history, None),
+        Err(err) => (Vec::new(), Some(err)),
+    };
 
     Ok(CoreData {
         server_version: info.version,
@@ -1182,6 +1592,11 @@ pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, S
         settings,
         activity_query,
         editor_query,
+        active_history,
+        active_history_error,
+        category_by_period,
+        category_by_period_error,
+        period_length,
         day_start,
         day_end,
         query_hosts,

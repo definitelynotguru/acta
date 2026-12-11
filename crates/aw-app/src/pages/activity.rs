@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, Timelike, Utc};
 use rune::tok::TextStyle;
 use rune::{
     Align, Color, Cursor, Cx, El, Icon, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row,
@@ -781,55 +781,294 @@ fn more_less(
     )
 }
 
+fn category_path_from_event(event: &Event) -> Vec<String> {
+    event
+        .data
+        .get("$category")
+        .and_then(|value| value.as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+/// Server-driven upstream `TimelineBarChart`: each input period already has
+/// canonical `cat_events` aggregated by `$category`, so unlike the fallback
+/// raw-event chart no merged event can smear duration across the wrong hour.
+fn category_period_barchart(core: &CoreData, classes: &[ClassRule], t: AwTheme) -> El {
+    const WIDTH: f32 = 340.0;
+    const HEIGHT: f32 = 320.0;
+    const LEFT: f32 = 38.0;
+    const TOP: f32 = 8.0;
+    const PLOT_W: f32 = 302.0;
+    const PLOT_H: f32 = 286.0;
+
+    let periods = &core.category_by_period;
+    let bucket_count = periods.len();
+    let mut by_category: std::collections::HashMap<String, (Vec<String>, Vec<f64>)> =
+        std::collections::HashMap::new();
+    for (index, period) in periods.iter().enumerate() {
+        for event in &period.events {
+            let path = category_path_from_event(event);
+            let key = if path.is_empty() {
+                "Uncategorized".to_string()
+            } else {
+                path.join(" > ")
+            };
+            let entry = by_category
+                .entry(key)
+                .or_insert_with(|| (path.clone(), vec![0.0; bucket_count]));
+            entry.1[index] += event_seconds(event);
+        }
+    }
+    if by_category.is_empty() {
+        return col().key("activity-timeline-barchart").w(WIDTH).child(
+            text("No data")
+                .font(TextStyle::new(21.3, 400.0).lh(32.0))
+                .color(crate::theme::rgb(170, 170, 170))
+                .py(8.0),
+        );
+    }
+
+    let mut series = by_category.into_iter().collect::<Vec<_>>();
+    series.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut bucket_totals = vec![0.0f64; bucket_count];
+    for (_, (_, values)) in &series {
+        for (index, seconds) in values.iter().enumerate() {
+            bucket_totals[index] += seconds;
+        }
+    }
+    let hourly = core.period_length == "day" || core.period_length == "interval";
+    let y_max = if hourly {
+        3600.0
+    } else {
+        bucket_totals.iter().copied().fold(0.0, f64::max).max(1.0)
+    };
+
+    let grid = crate::theme::rgb(229, 229, 229);
+    let axis = crate::theme::rgb(206, 206, 206);
+    let tick_color = crate::theme::rgb(102, 102, 102);
+    let mut shape = Shape::new();
+    let slot = PLOT_W / bucket_count.max(1) as f32;
+    let grid_lines = if bucket_count <= 24 { 12 } else { 6 };
+    for step in 0..=grid_lines {
+        let x = LEFT + step as f32 / grid_lines as f32 * PLOT_W;
+        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 0.7, LineCap::Butt, grid);
+    }
+    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let y = TOP + PLOT_H - fraction * PLOT_H;
+        shape = shape.line(
+            [LEFT, y],
+            [LEFT + PLOT_W, y],
+            if fraction == 0.0 { 1.0 } else { 0.7 },
+            LineCap::Butt,
+            if fraction == 0.0 { axis } else { grid },
+        );
+    }
+
+    let mut stacked = vec![0.0f32; bucket_count];
+    let bar_w = (slot * 0.65).clamp(3.0, 10.0);
+    for (_, (path, values)) in &series {
+        let color = color_for_category(classes, path, t.uncategorized);
+        for (index, seconds) in values.iter().copied().enumerate() {
+            if seconds <= 0.0 {
+                continue;
+            }
+            let h = ((seconds / y_max).min(1.0) * PLOT_H as f64) as f32;
+            let x = LEFT + index as f32 * slot + (slot - bar_w) * 0.5;
+            let y = TOP + PLOT_H - stacked[index] - h;
+            shape = shape.fill(rect(x, y, bar_w, h), color);
+            stacked[index] += h;
+        }
+    }
+
+    let mut chart = el()
+        .key("activity-timeline-barchart")
+        .size(WIDTH, HEIGHT)
+        .child(
+            canvas(shape.view_box(WIDTH, HEIGHT))
+                .size(WIDTH, HEIGHT)
+                .absolute(0.0, 0.0),
+        );
+    for fraction in [1.0, 0.75, 0.5, 0.25, 0.0] {
+        let seconds = y_max * fraction as f64;
+        let label = if seconds >= 3600.0 {
+            format!("{}h", (seconds / 3600.0).round() as i64)
+        } else if seconds == 0.0 {
+            "0".into()
+        } else {
+            format!("{}m", (seconds / 60.0).round() as i64)
+        };
+        let y = TOP + PLOT_H - fraction * PLOT_H;
+        chart = chart.child(
+            text(label)
+                .font(TICK)
+                .color(tick_color)
+                .w(29.0)
+                .h(14.0)
+                .align(Align::End)
+                .absolute(0.0, y - 7.0),
+        );
+    }
+    let label_step = (bucket_count / 12).max(1);
+    for (index, period) in periods.iter().enumerate().step_by(label_step) {
+        let local = period.start.with_timezone(&Local);
+        let label = match core.period_length.as_str() {
+            "day" | "interval" => format!("{}", local.hour()),
+            "week" => local.format("%a").to_string(),
+            "month" | "range" => local.format("%d").to_string(),
+            "year" => local.format("%b").to_string(),
+            _ => local.format("%d").to_string(),
+        };
+        let center = LEFT + (index as f32 + 0.5) * slot;
+        chart = chart.child(
+            text(label)
+                .font(TICK)
+                .color(tick_color)
+                .w(24.0)
+                .h(14.0)
+                .align(Align::Center)
+                .rotate(-std::f32::consts::FRAC_PI_4)
+                .absolute(center - 12.0, TOP + PLOT_H + 5.0),
+        );
+    }
+    col()
+        .key("activity-timeline-barchart")
+        .w(WIDTH)
+        .child(chart)
+}
+
 /// The 31-period `aw-periodusage` strip. The centre period is the selected
 /// day; in the deterministic fixture it is also the only period with usage,
 /// so the neighbouring periods collapse to the dark one-pixel strokes seen in
 /// upstream's SVG just below the strip.
-fn period_usage_ruler(t: AwTheme) -> El {
+fn period_usage_ruler(core: &CoreData, t: AwTheme) -> El {
     const W: f32 = 1088.0;
     const H: f32 = 53.0;
-    let slot = W / 31.0;
-    let bar_w = slot * 0.70;
     let mut shape = Shape::new();
-    let gray = crate::theme::rgb(113, 113, 113);
-    for i in 0..31 {
-        let x = i as f32 * slot + slot * 0.175;
-        if i == 15 {
-            let r = rect(x, 8.0, bar_w, H - 6.0);
-            shape = shape
-                .fill(r.clone(), crate::theme::rgb(255, 204, 85))
-                .stroke_with(r, true, 1.0, LineCap::Butt, crate::theme::rgb(34, 34, 34));
-        } else {
-            shape = shape.line([x, H - 1.0], [x + bar_w, H - 1.0], 1.0, LineCap::Butt, gray);
+    let normal = crate::theme::rgb(170, 170, 170);
+    let selected = crate::theme::rgb(255, 204, 85);
+    let stroke = crate::theme::rgb(34, 34, 34);
+    let periods = &core.active_history;
+    let mut today_x = None;
+    let mut click_targets = Vec::new();
+    if !periods.is_empty() {
+        let usage_times = periods
+            .iter()
+            .map(|period| {
+                period
+                    .events
+                    .iter()
+                    .filter(|event| data_string(event, "status") == Some("not-afk"))
+                    .map(event_seconds)
+                    .sum::<f64>()
+            })
+            .collect::<Vec<_>>();
+        let longest = usage_times
+            .iter()
+            .copied()
+            .fold(0.0f64, f64::max)
+            .max(0.00000000001);
+        let count = periods.len() as f32;
+        let padding_pct = 0.3 * (100.0 / count);
+        let width_pct = 100.0 / count - padding_pct;
+        let center = periods.len() / 2;
+        let now = Utc::now();
+        for (index, (period, usage_time)) in periods.iter().zip(usage_times.iter()).enumerate() {
+            let usage_time = *usage_time;
+            let height_pct = 85.0 * usage_time / longest;
+            let x_pct = index as f32 * padding_pct + index as f32 * width_pct + 0.25 * width_pct;
+            let x = x_pct / 100.0 * W;
+            let bar_w = width_pct / 100.0 * W;
+            click_targets.push((
+                x,
+                bar_w,
+                period
+                    .start
+                    .with_timezone(&Local)
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            ));
+            // Upstream uses SVG percentage coordinates whose zero-usage bars
+            // start just below the viewport; taller use reveals proportionally
+            // more of the bottom-anchored rectangle.
+            let y = H * (101.0 - height_pct as f32) / 100.0;
+            let h = H * (height_pct as f32 + 50.0) / 100.0;
+            let color = if index == center { selected } else { normal };
+            shape = shape.fill(rect(x, y, bar_w, h), color).stroke_with(
+                rect(x, y, bar_w, h),
+                true,
+                1.0,
+                LineCap::Butt,
+                stroke,
+            );
+            if now >= period.start && now < period.end {
+                today_x = Some(x + 1.5 * bar_w);
+                let center_x = x + bar_w * 0.5;
+                let mut dash_y = 0.0;
+                while dash_y < H {
+                    shape = shape.line(
+                        [center_x, dash_y],
+                        [center_x, (dash_y + 2.0).min(H)],
+                        1.3,
+                        LineCap::Butt,
+                        crate::theme::rgb(136, 136, 136),
+                    );
+                    dash_y += 4.0;
+                }
+            }
         }
     }
-    // Upstream draws a dashed vertical "today" marker at the centre of the
-    // current period. Only its cap above the selected bar is visible here.
-    let center_x = W * 0.5;
-    for y in [0.0, 4.0, 8.0] {
-        shape = shape.line(
-            [center_x, y],
-            [center_x, y + 2.0],
-            1.3,
-            LineCap::Butt,
-            crate::theme::rgb(136, 136, 136),
-        );
-    }
-    let selected_x = 15.0 * slot + slot * 0.175;
-    el().key("activity-periodusage")
+    let mut root = el()
+        .key("activity-periodusage")
         .w_full()
         .h(H)
         .mt(16.0)
         .radius(8.0)
         .clip_rounded(8.0)
         .border_sides([1.0, 1.0, 0.0, 1.0], t.border)
-        .child(canvas(shape.view_box(W, H)).w_full().h(H))
-        .child(
+        .child(canvas(shape.view_box(W, H)).w_full().h(H));
+    for (index, (x, bar_w, date)) in click_targets.into_iter().enumerate() {
+        root = root.child(
+            el().key(format!("activity-periodusage-hit-{index}"))
+                .role("button")
+                .label(format!("Open period starting {date}"))
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .fill(Color::TRANSPARENT)
+                .absolute(x, 0.0)
+                .size(bar_w, H)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    if let Route::Activity {
+                        date: route_date, ..
+                    } = &mut s.route
+                    {
+                        *route_date = Some(date.clone());
+                        s.force_refresh = true;
+                    }
+                }),
+        );
+    }
+    if periods.is_empty() {
+        root = root.child(
+            text("No data")
+                .font(TextStyle::new(21.3, 400.0).lh(32.0))
+                .color(crate::theme::rgb(170, 170, 170))
+                .absolute(W * 0.5 - 42.0, 10.0),
+        );
+    } else if let Some(x) = today_x {
+        root = root.child(
             text("Today")
                 .font(type_::BODY)
                 .color(crate::theme::rgb(51, 51, 51))
-                .absolute(selected_x + bar_w * 1.5, 15.0),
-        )
+                .absolute(x, 15.0),
+        );
+    }
+    root
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -1191,7 +1430,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     // Period usage ruler.
-    root = root.child(period_usage_ruler(t));
+    if core.period_length != "range" && core.period_length != "interval" {
+        root = root.child(period_usage_ruler(core, t));
+    }
 
     // Tabs. The tab list is the server-persisted view array, in stored order.
     // Bootstrap's nav row has negative 15px side margins, so its bottom rule

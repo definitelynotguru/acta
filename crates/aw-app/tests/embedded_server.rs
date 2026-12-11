@@ -624,6 +624,116 @@ fn embedded_multidevice_union_uses_ordered_hosts_without_double_counting_overlap
 }
 
 #[test]
+fn embedded_active_history_covers_31_periods_around_selected_day() {
+    let (_tempdir, base_url) = spawn_test_server("active-history");
+    let client = client_for(&base_url).expect("client");
+    let (day_start, day_end) = aw_app::model::local_period_range(None, "day");
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                day_start + Duration::minutes(5),
+                Duration::minutes(10),
+                data(&[("app", "Code".into()), ("title", "main.rs".into())]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            "aw-watcher-afk_lap",
+            vec![Event::new(
+                day_start,
+                Duration::minutes(20),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+
+    let mut request = core_request(Some("lap".into()), day_start, day_end);
+    request.period_length = Some("day".into());
+    request.period_date = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
+    let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch core");
+    assert_eq!(core.active_history.len(), 31);
+    let selected = &core.active_history[15];
+    assert_eq!(selected.start, day_start);
+    assert_eq!(selected.end, day_end);
+    assert_eq!(
+        selected
+            .events
+            .iter()
+            .map(|event| event.duration.num_seconds())
+            .sum::<i64>(),
+        20 * 60,
+        "selected active history: {:?}",
+        selected.events
+    );
+}
+
+#[test]
+fn embedded_category_by_period_queries_hourly_canonical_categories() {
+    let (_tempdir, base_url) = spawn_test_server("category-history");
+    let client = client_for(&base_url).expect("client");
+    let yesterday = (chrono::Local::now().date_naive() - Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (day_start, day_end) = aw_app::model::local_period_range(Some(&yesterday), "day");
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                day_start + Duration::minutes(5),
+                Duration::minutes(10),
+                data(&[("app", "Code".into()), ("title", "main.rs".into())]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            "aw-watcher-afk_lap",
+            vec![Event::new(
+                day_start,
+                Duration::minutes(20),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+
+    let mut request = core_request(Some("lap".into()), day_start, day_end);
+    request.period_length = Some("day".into());
+    request.period_date = Some(yesterday);
+    let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch core");
+    assert_eq!(core.category_by_period.len(), 24);
+    let event_start = day_start + Duration::minutes(5);
+    let bucket = core
+        .category_by_period
+        .iter()
+        .find(|period| period.start <= event_start && event_start < period.end)
+        .expect("hour bucket");
+    assert_eq!(
+        bucket
+            .events
+            .iter()
+            .map(|event| event.duration.num_seconds())
+            .sum::<i64>(),
+        10 * 60,
+        "category bucket: {:?}",
+        bucket.events
+    );
+    assert!(
+        bucket
+            .events
+            .iter()
+            .all(|event| event.data.contains_key("$category")),
+        "canonical category missing: {:?}",
+        bucket.events
+    );
+}
+
+#[test]
 fn embedded_multidevice_screentime_names_remap_bundle_ids() {
     let (_tempdir, base_url) = spawn_test_server("multidevice-screentime");
     let client = client_for(&base_url).expect("client");

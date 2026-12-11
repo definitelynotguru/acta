@@ -217,6 +217,64 @@ pub fn core_fixture() -> CoreData {
         .map(|class| class.to_json())
         .collect::<Vec<_>>();
 
+    let mut category_by_period = Vec::new();
+    let mut hour_cursor = day_start;
+    while hour_cursor < day_end {
+        let hour_end = (hour_cursor + chrono::Duration::hours(1)).min(day_end);
+        let mut totals: HashMap<Vec<String>, i64> = HashMap::new();
+        for event in &app_events {
+            let event_end = event.timestamp + event.duration;
+            let start = event.timestamp.max(hour_cursor);
+            let end = event_end.min(hour_end);
+            if end <= start {
+                continue;
+            }
+            let category = event
+                .data
+                .get("$category")
+                .and_then(|value| value.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|part| part.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|| vec!["Uncategorized".into()]);
+            *totals.entry(category).or_insert(0) += (end - start).num_seconds();
+        }
+        let events = totals
+            .into_iter()
+            .map(|(category, seconds)| {
+                let mut data = Map::new();
+                data.insert("$category".into(), serde_json::json!(category));
+                Event::new(hour_cursor, chrono::Duration::seconds(seconds), data)
+            })
+            .collect();
+        category_by_period.push(crate::model::ActiveHistoryPeriod {
+            start: hour_cursor,
+            end: hour_end,
+            events,
+        });
+        hour_cursor = hour_end;
+    }
+
+    let active_history = (-15..=15)
+        .map(|offset| {
+            let start = day_start + chrono::Duration::days(offset);
+            let end = day_end + chrono::Duration::days(offset);
+            let events = if offset == 0 {
+                vec![Event::new(
+                    start + chrono::Duration::hours(7),
+                    chrono::Duration::seconds(9420),
+                    map(&[("status", "not-afk")]),
+                )]
+            } else {
+                Vec::new()
+            };
+            crate::model::ActiveHistoryPeriod { start, end, events }
+        })
+        .collect::<Vec<_>>();
+
     CoreData {
         server_version: "v0.14.0 (rust)".into(),
         hostname: aw_server_upstream::hostname::hostname_string(),
@@ -240,6 +298,11 @@ pub fn core_fixture() -> CoreData {
             }
         }),
         editor_query: serde_json::Value::Null,
+        active_history,
+        active_history_error: None,
+        category_by_period,
+        category_by_period_error: None,
+        period_length: "day".into(),
         settings: json!({
             "theme": "light",
             "startOfDay": "04:00",
