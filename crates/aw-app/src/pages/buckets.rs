@@ -341,8 +341,16 @@ fn group_devices(core: &crate::model::CoreData) -> Vec<DeviceGroup> {
             }
         })
         .collect();
-    // Sort by last_updated descending, current device first.
-    devices.sort_by_key(|d| std::cmp::Reverse(d.last_updated));
+    // Upstream sorts with lodash `orderBy(..., 'desc')`, whose ordering puts
+    // missing timestamps before dated devices in descending order. Dated
+    // devices still sort newest first, and Rust's stable sort preserves the
+    // id-ordered first-seen device order for exact ties.
+    devices.sort_by(|left, right| match (left.last_updated, right.last_updated) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (Some(left), Some(right)) => right.cmp(&left),
+    });
     if let Some(pos) = devices.iter().position(|d| d.group_key == core.hostname) {
         let current = devices.remove(pos);
         devices.insert(0, current);
@@ -1707,6 +1715,21 @@ mod tests {
 
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].group_key, "device-synced");
+    }
+
+    #[test]
+    fn device_groups_without_events_sort_before_dated_groups_like_lodash_desc() {
+        let mut dated = test_bucket("aw-watcher-window_host", "currentwindow", "host");
+        dated.last_updated = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+            .ok()
+            .map(|date| date.with_timezone(&chrono::Utc));
+        let empty = test_bucket("aw-stopwatch", "general.stopwatch", "unknown");
+        let core = core_with_buckets(vec![dated, empty]);
+
+        let devices = group_devices(&core);
+
+        assert_eq!(devices[0].hostname, "unknown");
+        assert_eq!(devices[1].hostname, "host");
     }
 
     #[test]
