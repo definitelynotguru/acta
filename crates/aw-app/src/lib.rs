@@ -666,6 +666,26 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((answer, result)) = s.pages.buckets.validate_events_loader.take() {
+        crate::pages::buckets::apply_tool_events_answer(s, answer, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((answer, result)) = s.pages.buckets.merge_from_events_loader.take() {
+        crate::pages::buckets::apply_tool_events_answer(s, answer, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((answer, result)) = s.pages.buckets.merge_to_events_loader.take() {
+        crate::pages::buckets::apply_tool_events_answer(s, answer, result);
+        tx.instant();
+        changed = true;
+    }
+    if let Some((answer, result)) = s.pages.buckets.merge_insert_loader.take() {
+        crate::pages::buckets::apply_merge_insert_answer(s, answer, result);
+        tx.instant();
+        changed = true;
+    }
     if let Some(answer) = s.pages.query.saved_query_mutation_loader.take() {
         crate::pages::query::apply_saved_query_mutation(s, answer);
         tx.instant();
@@ -773,6 +793,10 @@ pub fn async_work_pending(s: &AppState) -> bool {
         || s.pages.buckets.export_write_loader.is_pending()
         || s.pages.buckets.import_loader.is_pending()
         || s.pages.buckets.delete_loader.is_pending()
+        || s.pages.buckets.validate_events_loader.is_pending()
+        || s.pages.buckets.merge_from_events_loader.is_pending()
+        || s.pages.buckets.merge_to_events_loader.is_pending()
+        || s.pages.buckets.merge_insert_loader.is_pending()
         || s.pages.query.saved_query_mutation_loader.is_pending()
         || s.pages.notifications.startup_write_loader.is_pending()
         || s.pages
@@ -1019,6 +1043,22 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.buckets.export_write_loader.set_waker(waker.clone());
             s.pages.buckets.import_loader.set_waker(waker.clone());
             s.pages.buckets.delete_loader.set_waker(waker.clone());
+            s.pages
+                .buckets
+                .validate_events_loader
+                .set_waker(waker.clone());
+            s.pages
+                .buckets
+                .merge_from_events_loader
+                .set_waker(waker.clone());
+            s.pages
+                .buckets
+                .merge_to_events_loader
+                .set_waker(waker.clone());
+            s.pages
+                .buckets
+                .merge_insert_loader
+                .set_waker(waker.clone());
             s.pages
                 .query
                 .saved_query_mutation_loader
