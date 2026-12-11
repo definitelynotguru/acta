@@ -1,19 +1,22 @@
-# ActivityWatch Rune
+# Acta
 
-A faithful Rust + Rune port of [ActivityWatch](https://github.com/ActivityWatch/activitywatch), targeting upstream API, data, watcher, and visual parity.
+**Acta** — Latin for deeds, actions, and records — is a faithful Rust + Rune reimplementation of [ActivityWatch](https://github.com/ActivityWatch/activitywatch). It targets upstream API, data, watcher, query, lifecycle, packaging, and near-visual parity while evolving into its own product.
 
-Status: **active parity port**. The production upstream Rust server/datastore/query/transform/client/sync crates are vendored and integrated as the compatibility core. The Rune-native interface and remaining watcher/platform/shell behavior are not complete yet.
+Status: **active parity port**. The production upstream Rust server/datastore/query/transform/client/sync crates are vendored and integrated as the compatibility core. Most application pages, native watchers, lifecycle behavior, settings/privacy/sync surfaces, packaging scaffolding, and oracle validation are implemented; deep interaction/runtime parity work is still active.
 
 ![Current Rune scene](docs/assets/dashboard.png)
 
 ## Workspace
 
 - `vendor/aw-server-rust`: vendored upstream ActivityWatch Rust implementation (`aw-models`, `aw-datastore`, `aw-transform`, `aw-query`, `aw-server`, `aw-client-rust`, `aw-sync`) at the commit recorded in `vendor/aw-server-rust/PROVENANCE.md`.
-- `aw-app`: native Rune application; embeds the vendored ActivityWatch server in-process.
+- `vendor/aw-notify-rs`: vendored upstream notification daemon.
+- `vendor/awatcher`: vendored upstream Linux watcher/packaging reference.
+- `aw-app`: native Rune application; embeds the vendored ActivityWatch-compatible server in-process.
 - `aw-watcher-window`: native active-window watcher using ActivityWatch-compatible queued heartbeats.
 - `aw-watcher-afk`: native AFK/idle watcher using ActivityWatch-compatible queued heartbeats.
+- `aw-watcher-input`: native input-activity watcher.
 
-The controlling scope document is [docs/parity-matrix.md](docs/parity-matrix.md). Migration lessons are in [docs/rust-rewrite-playbook.md](docs/rust-rewrite-playbook.md). Upstream visual reference captures are in `docs/oracle-screenshots/`.
+The controlling scope document is [docs/parity-matrix.md](docs/parity-matrix.md). Migration lessons are in [docs/rust-rewrite-playbook.md](docs/rust-rewrite-playbook.md). Upstream visual reference captures are in `docs/oracle-screenshots/`; verification instructions are in [docs/verification.md](docs/verification.md).
 
 ## Build
 
@@ -53,11 +56,9 @@ Run the vendored upstream-compatible API server directly:
 cargo run -p aw-server -- --host 127.0.0.1 --port 5600
 ```
 
-## Parity expectations
+## Naming and compatibility
 
-The vendored compatibility core already supplies the full upstream server surface: buckets, events, heartbeats, query language, transforms, settings, import/export, privacy filtering, query caching, profiles, legacy migration, CORS/host/API-key fairings, and sync primitives. Integration and product completion are still in progress; see the parity matrix instead of treating this README as a completeness claim.
-
-Known current gaps include the Rune-native 1:1 UI, exact watcher configuration/research/privacy/platform behavior, tray/module lifecycle, packaging, browser/editor producer integration, and full visual/API oracle validation.
+Acta is the product/project name. Internal crate, module, bucket, API, config, and producer names deliberately retain `aw-*`/`activitywatch` compatibility where existing ActivityWatch tools depend on those wire and filesystem contracts. User-facing shell branding is being migrated to Acta; upstream references remain when documenting or linking to ActivityWatch itself.
 
 ## Privacy
 

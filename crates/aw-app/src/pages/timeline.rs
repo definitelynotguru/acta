@@ -1,22 +1,2531 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+pub mod viz;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::theme::awtype as type_;
+use aw_models::Event;
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use rune::{
+    Color, Cursor, Cx, El, Key, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row, spacer,
+    text, text_input,
+};
 
 use crate::AppState;
+use crate::model::{CoreData, Load, event_seconds};
 use crate::shell::{page_card, page_title};
-use crate::theme::AwTheme;
+use crate::theme::{AwTheme, rgb};
+use viz::{
+    FILTER_ICON, SYNC_ICON, active_periods_for_host, button, button_light, categorize_event,
+    checkbox_row, clickable_chip, event_end, filter_period_intersect, format_clock,
+    format_datetime, friendly_duration, icon_button_dark, short_bucket_label, small_chip,
+    title_for_event, warning_alert,
+};
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum TimelineViewMode {
+    #[default]
+    Timeline,
+    List,
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-timeline", t)
-        .child(page_title("Timeline", t))
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Swimlane {
+    #[default]
+    None,
+    Category,
+    BucketType,
+}
+
+/// Editable copy of one stored event. The text fields mirror the upstream
+/// EventEditor: start/end datetimes plus every scalar data value, with the
+/// original JSON value retained so numbers and booleans round-trip as the
+/// same type rather than becoming strings.
+pub struct EditDraft {
+    pub bucket_id: String,
+    pub event_id: i64,
+    pub start: TextEdit,
+    pub end: TextEdit,
+    pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
+    pub error: Option<String>,
+}
+
+pub struct State {
+    pub duration_hours: f64,
+    pub duration_configured: bool,
+    pub last_duration_mode: bool,
+    pub filters_open: bool,
+    pub host_index: usize,
+    pub client_index: usize,
+    pub duration_index: usize,
+    pub filter_afk: bool,
+    pub merge_similar: bool,
+    pub category_pick: usize,
+    pub filter_categories: Vec<Vec<String>>,
+    pub swimlane: Swimlane,
+    pub swimlane_menu_open: bool,
+    pub view_mode: TimelineViewMode,
+    pub list_limit: usize,
+    pub list_key: String,
+    pub selected_event: Option<String>,
+    pub edit: Option<EditDraft>,
+    /// Composite short-event groups expanded by clicking them.
+    pub expanded_groups: Vec<String>,
+    /// Positive values pan the visible window backwards from the natural end anchor.
+    pub pan_offset_seconds: f64,
+    pub range_start_date: TextEdit,
+    pub range_start_time: TextEdit,
+    pub range_end_date: TextEdit,
+    pub range_end_time: TextEdit,
+    pub range_start: Option<DateTime<Utc>>,
+    pub range_end: Option<DateTime<Utc>>,
+    /// Visible vis-timeline window. The date inputs and queried interval remain the
+    /// control-selected range; wheel/keyboard navigation only moves this viewport.
+    pub view_range_start: Option<DateTime<Utc>>,
+    pub view_range_end: Option<DateTime<Utc>>,
+    pub range_invalid: bool,
+    /// Laid-out width of the visualization frame, used to size the vector chart
+    /// to the same fluid width vis-timeline occupies upstream.
+    pub visual_width: f32,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            duration_hours: 4.0,
+            duration_configured: false,
+            last_duration_mode: true,
+            filters_open: false,
+            host_index: 0,
+            client_index: 0,
+            duration_index: 0,
+            filter_afk: false,
+            merge_similar: false,
+            category_pick: 0,
+            filter_categories: Vec::new(),
+            swimlane: Swimlane::None,
+            swimlane_menu_open: false,
+            view_mode: TimelineViewMode::Timeline,
+            list_limit: 100,
+            list_key: String::new(),
+            selected_event: None,
+            edit: None,
+            expanded_groups: Vec::new(),
+            pan_offset_seconds: 0.0,
+            range_start_date: TextEdit::new(""),
+            range_start_time: TextEdit::new(""),
+            range_end_date: TextEdit::new(""),
+            range_end_time: TextEdit::new(""),
+            range_start: None,
+            range_end: None,
+            view_range_start: None,
+            view_range_end: None,
+            range_invalid: false,
+            visual_width: 0.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RowEvent {
+    bucket_id: String,
+    bucket_type: String,
+    hostname: String,
+    event: Event,
+    category: Vec<String>,
+    color: Color,
+    title: String,
+    /// Stable identifier for a grouped short-event composite.
+    group_id: Option<String>,
+    /// Members of a grouped short-event composite. Empty for ordinary events.
+    group_members: Vec<RowEvent>,
+}
+
+#[derive(Clone)]
+struct TimelineRow {
+    id: String,
+    label: String,
+    bucket_type: String,
+    events: Vec<RowEvent>,
+}
+
+const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
+const FILTER_DURATIONS: [f64; 11] = [
+    2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 180.0, 600.0, 1800.0, 3600.0, 7200.0,
+];
+
+fn duration_label(hours: f64) -> String {
+    if hours < 1.0 {
+        if hours == 0.25 {
+            "¼h".into()
+        } else {
+            "½h".into()
+        }
+    } else if hours.fract() == 0.0 {
+        format!("{}h", hours as i64)
+    } else {
+        format!("{hours}h")
+    }
+}
+
+fn filter_duration_label(seconds: f64) -> String {
+    if seconds < 60.0 {
+        format!("{}+ secs", seconds as i64)
+    } else if seconds < 3600.0 {
+        format!("{}+ mins", (seconds / 60.0) as i64)
+    } else {
+        format!("{}+ hrs", (seconds / 3600.0) as i64)
+    }
+}
+
+fn merge_similar(events: Vec<RowEvent>) -> Vec<RowEvent> {
+    if events.len() <= 1 {
+        return events;
+    }
+    let mut sorted = events;
+    sorted.sort_by_key(|row| row.event.timestamp);
+    let mut merged: Vec<RowEvent> = Vec::new();
+    for row in sorted {
+        if let Some(last) = merged.last_mut() {
+            let same_app = last.bucket_type == "currentwindow"
+                && row.bucket_type == "currentwindow"
+                && crate::model::data_string(&last.event, "app")
+                    == crate::model::data_string(&row.event, "app");
+            let gap = row.event.timestamp - event_end(&last.event);
+            if same_app && gap < Duration::seconds(30) {
+                let end = event_end(&last.event).max(event_end(&row.event));
+                last.event.duration = end - last.event.timestamp;
+                continue;
+            }
+        }
+        merged.push(row);
+    }
+    merged
+}
+
+fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
+    let data_fields = event
+        .data
+        .iter()
+        .map(|(key, value)| {
+            let text_value = match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            (key.clone(), TextEdit::new(text_value), value.clone())
+        })
+        .collect();
+    EditDraft {
+        bucket_id: bucket_id.to_string(),
+        event_id: event.id.unwrap_or(0),
+        start: TextEdit::new(event.timestamp.to_rfc3339()),
+        end: TextEdit::new((event.timestamp + event.duration).to_rfc3339()),
+        data_fields,
+        error: None,
+    }
+}
+
+fn parse_edit_datetime(text: &str) -> Result<DateTime<Utc>, String> {
+    DateTime::parse_from_rfc3339(text.trim())
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|err| format!("Invalid datetime \"{text}\": {err}"))
+}
+
+fn build_edit_event(draft: &EditDraft) -> Result<Event, String> {
+    let start = parse_edit_datetime(&draft.start.text)?;
+    let end = parse_edit_datetime(&draft.end.text)?;
+    let duration = end - start;
+    let mut data = serde_json::Map::new();
+    for (key, value_edit, original) in &draft.data_fields {
+        let text = value_edit.text.clone();
+        let value = match original {
+            serde_json::Value::Bool(_) => serde_json::Value::Bool(text.trim() == "true"),
+            serde_json::Value::Number(number) => {
+                if number.is_f64() {
+                    text.trim()
+                        .parse::<f64>()
+                        .map(|value| serde_json::json!(value))
+                        .map_err(|_| format!("Invalid number for {key}"))?
+                } else {
+                    text.trim()
+                        .parse::<i64>()
+                        .map(|value| serde_json::json!(value))
+                        .map_err(|_| format!("Invalid number for {key}"))?
+                }
+            }
+            serde_json::Value::String(_) => serde_json::Value::String(text),
+            _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+        };
+        data.insert(key.clone(), value);
+    }
+    Ok(Event {
+        id: Some(draft.event_id),
+        timestamp: start,
+        duration,
+        data,
+    })
+}
+
+fn editor_button(
+    key: &'static str,
+    label: &'static str,
+    fill: Option<Color>,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(12.0)
+        .py(6.0)
+        .radius(4.0)
+        .fill(fill.unwrap_or(t.surface))
+        .hover_fill(t.surface_muted)
+        .border(1.0, t.border)
+        .child(text(label).font(type_::BODY).color(if fill.is_some() {
+            Color::WHITE
+        } else {
+            t.text
+        }))
+        .on_press(on_press)
+}
+
+fn editor_text_input(
+    key: String,
+    value: &TextEdit,
+    width: f32,
+    t: AwTheme,
+    on_edit: impl Fn(&mut AppState) -> &mut TextEdit + 'static,
+) -> El {
+    el().w(width)
+        .border(1.0, t.border)
+        .radius(3.0)
+        .px(4.0)
         .child(
-            text("This route is registered but its full upstream implementation is still being ported.")
-                .font(type_::BODY)
-                .color(t.text_muted)
-                .mt(14.0),
+            text_input(value, type_::BODY)
+                .key(key)
+                .single_line()
+                .color(t.text)
+                .on_edit(on_edit),
         )
+}
+
+fn timeline_editor_modal(draft: &EditDraft, t: AwTheme) -> El {
+    let mut rows = col().px(16.0).py(12.0).gap(6.0);
+    if let Some(error) = &draft.error {
+        rows = rows.child(
+            el().w_full()
+                .px(12.0)
+                .py(8.0)
+                .radius(4.0)
+                .fill(rgb(248, 215, 218))
+                .border(1.0, rgb(245, 194, 199))
+                .child(
+                    text(error.clone())
+                        .font(type_::BODY)
+                        .color(rgb(114, 28, 36)),
+                ),
+        );
+    }
+    rows = rows.child(
+        row()
+            .center_y()
+            .child(text("Bucket").font(type_::LABEL).color(t.text).w(130.0))
+            .child(
+                text(draft.bucket_id.clone())
+                    .font(type_::BODY.mono())
+                    .color(t.text),
+            ),
+    );
+    rows = rows.child(
+        row()
+            .center_y()
+            .child(text("ID").font(type_::LABEL).color(t.text).w(130.0))
+            .child(
+                text(draft.event_id.to_string())
+                    .font(type_::BODY.mono())
+                    .color(t.text),
+            ),
+    );
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .py(2.0)
+            .child(text("Start").font(type_::LABEL).color(t.text).w(130.0))
+            .child(editor_text_input(
+                "timeline-edit-start".into(),
+                &draft.start,
+                340.0,
+                t,
+                |s: &mut AppState| {
+                    &mut s
+                        .pages
+                        .timeline
+                        .edit
+                        .as_mut()
+                        .expect("timeline edit draft")
+                        .start
+                },
+            )),
+    );
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .py(2.0)
+            .child(text("End").font(type_::LABEL).color(t.text).w(130.0))
+            .child(editor_text_input(
+                "timeline-edit-end".into(),
+                &draft.end,
+                340.0,
+                t,
+                |s: &mut AppState| {
+                    &mut s
+                        .pages
+                        .timeline
+                        .edit
+                        .as_mut()
+                        .expect("timeline edit draft")
+                        .end
+                },
+            )),
+    );
+    if let (Ok(start), Ok(end)) = (
+        parse_edit_datetime(&draft.start.text),
+        parse_edit_datetime(&draft.end.text),
+    ) {
+        rows = rows.child(
+            row()
+                .center_y()
+                .child(text("Duration").font(type_::LABEL).color(t.text).w(130.0))
+                .child(
+                    text(friendly_duration(
+                        (end - start).num_milliseconds().max(0) as f64 / 1000.0,
+                    ))
+                    .font(type_::BODY)
+                    .color(t.text_muted),
+                ),
+        );
+    }
+    rows = rows.child(el().h(1.0).w_full().fill(t.border_light).my(4.0));
+    rows = rows.child(
+        row()
+            .w_full()
+            .child(text("Key").font(type_::LABEL).color(t.text).w(130.0))
+            .child(text("Value").font(type_::LABEL).color(t.text)),
+    );
+    for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+        let value_control = if original.is_boolean() {
+            let checked = value_edit.text.trim() == "true";
+            el().key(format!("timeline-edit-bool-{key}"))
+                .role("checkbox")
+                .label(format!("{key}: {checked}"))
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .size(16.0, 16.0)
+                .radius(3.0)
+                .fill(if checked { t.primary } else { t.surface })
+                .border(
+                    1.0,
+                    if checked {
+                        t.primary
+                    } else {
+                        rgb(206, 212, 218)
+                    },
+                )
+                .center()
+                .child(if checked {
+                    text("✓").font(type_::LABEL).color(Color::WHITE)
+                } else {
+                    text("").font(type_::LABEL)
+                })
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    let Some(draft) = s.pages.timeline.edit.as_mut() else {
+                        return;
+                    };
+                    let edit = &mut draft.data_fields[field_index].1;
+                    edit.text = if edit.text.trim() == "true" {
+                        "false".into()
+                    } else {
+                        "true".into()
+                    };
+                })
+        } else {
+            editor_text_input(
+                format!("timeline-edit-data-{key}"),
+                value_edit,
+                340.0,
+                t,
+                move |s: &mut AppState| {
+                    &mut s
+                        .pages
+                        .timeline
+                        .edit
+                        .as_mut()
+                        .expect("timeline edit draft")
+                        .data_fields[field_index]
+                        .1
+                },
+            )
+        };
+        rows = rows.child(
+            row()
+                .w_full()
+                .center_y()
+                .py(2.0)
+                .child(
+                    text(key.clone())
+                        .font(type_::BODY.mono())
+                        .color(t.text_muted)
+                        .w(130.0),
+                )
+                .child(value_control),
+        );
+    }
+
+    let buttons = row()
+        .w_full()
+        .justify_between()
+        .px(16.0)
+        .py(12.0)
+        .child(editor_button(
+            "timeline-event-delete",
+            "✕ Delete",
+            Some(t.danger),
+            t,
+            |s, _tx| {
+                let Some(draft) = s.pages.timeline.edit.take() else {
+                    return;
+                };
+                let result = crate::api::client_for(&s.server_url).and_then(|client| {
+                    client
+                        .delete_event(&draft.bucket_id, draft.event_id)
+                        .map_err(|err| err.to_string())
+                });
+                if let Err(error) = result {
+                    let mut failed = draft;
+                    failed.error = Some(format!("Failed to delete event: {error}"));
+                    s.pages.timeline.edit = Some(failed);
+                } else {
+                    s.force_refresh = true;
+                }
+            },
+        ))
+        .child(
+            row()
+                .gap(8.0)
+                .child(editor_button(
+                    "timeline-event-cancel",
+                    "✕ Cancel",
+                    None,
+                    t,
+                    |s, _tx| {
+                        s.pages.timeline.edit = None;
+                    },
+                ))
+                .child(editor_button(
+                    "timeline-event-save",
+                    "▣ Save",
+                    Some(t.primary),
+                    t,
+                    |s, _tx| {
+                        let Some(draft) = s.pages.timeline.edit.take() else {
+                            return;
+                        };
+                        match build_edit_event(&draft) {
+                            Ok(event) => {
+                                let result =
+                                    crate::api::client_for(&s.server_url).and_then(|client| {
+                                        client
+                                            .insert_event(&draft.bucket_id, &event)
+                                            .map_err(|err| err.to_string())
+                                    });
+                                if let Err(error) = result {
+                                    let mut failed = draft;
+                                    failed.error = Some(format!("Failed to save event: {error}"));
+                                    s.pages.timeline.edit = Some(failed);
+                                } else {
+                                    s.force_refresh = true;
+                                }
+                            }
+                            Err(error) => {
+                                let mut failed = draft;
+                                failed.error = Some(error);
+                                s.pages.timeline.edit = Some(failed);
+                            }
+                        }
+                    },
+                )),
+        );
+
+    el().key("timeline-editor-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.45,
+        })
+        .center()
+        .child(
+            col()
+                .key("timeline-editor-dialog")
+                .w(560.0)
+                .radius(6.0)
+                .fill(t.surface)
+                .border(1.0, t.border_light)
+                .child(
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .py(12.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                        .child(text("Edit event").font(type_::H5).color(t.text)),
+                )
+                .child(rows)
+                .child(el().h(1.0).w_full().fill(t.border_light))
+                .child(buttons),
+        )
+}
+
+fn collect_rows(
+    core: &CoreData,
+    s: &crate::pages::timeline::State,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> (Vec<TimelineRow>, Vec<String>, Vec<String>, usize) {
+    let mut hosts = core.hostnames();
+    hosts.sort();
+    let mut clients = core
+        .buckets
+        .values()
+        .map(|bucket| bucket.client.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    clients.sort();
+
+    let host_filter = if s.host_index > 0 {
+        hosts.get(s.host_index - 1).cloned()
+    } else {
+        None
+    };
+    let client_filter = if s.client_index > 0 {
+        clients.get(s.client_index - 1).cloned()
+    } else {
+        None
+    };
+    let duration_filter = if s.duration_index > 0 {
+        FILTER_DURATIONS.get(s.duration_index - 1).copied()
+    } else {
+        None
+    };
+    let mut active_periods_by_host: HashMap<String, Vec<(DateTime<Utc>, DateTime<Utc>)>> =
+        HashMap::new();
+
+    let mut rows = Vec::new();
+    let mut total_events = 0usize;
+    let mut bucket_ids = core.buckets.keys().collect::<Vec<_>>();
+    bucket_ids.sort();
+    for bucket_id in bucket_ids {
+        let bucket = &core.buckets[bucket_id];
+        if let Some(host) = &host_filter
+            && bucket.hostname != *host
+        {
+            continue;
+        }
+        if let Some(client) = &client_filter
+            && bucket.client != *client
+        {
+            continue;
+        }
+        if s.filter_afk && bucket._type == "afkstatus" {
+            continue;
+        }
+
+        let mut events = Vec::new();
+        for original in core.bucket_events(&bucket.id) {
+            let candidates = if s.filter_afk && bucket._type == "currentwindow" {
+                let periods = active_periods_by_host
+                    .entry(bucket.hostname.clone())
+                    .or_insert_with(|| active_periods_for_host(core, &bucket.hostname));
+                filter_period_intersect(original, periods)
+            } else {
+                vec![original.clone()]
+            };
+            for event in candidates {
+                if event_end(&event) < start || event.timestamp > end {
+                    continue;
+                }
+                if duration_filter.is_some_and(|minimum| event_seconds(&event) < minimum) {
+                    continue;
+                }
+                let (category, color) = categorize_event(&bucket._type, &event, &core.settings);
+                if !s.filter_categories.is_empty() && bucket._type != "afkstatus" {
+                    // Events from bucket types without a categorization string are always kept,
+                    // matching getCategorizationStringFromEvent returning null upstream.
+                    let categorizable = bucket._type == "currentwindow"
+                        || bucket._type == "web.tab.current"
+                        || bucket._type.starts_with("app.editor")
+                        || bucket._type.starts_with("general.stopwatch");
+                    if categorizable {
+                        let matches = s.filter_categories.iter().any(|filter| {
+                            category.len() >= filter.len() && category[..filter.len()] == filter[..]
+                        });
+                        if !matches {
+                            continue;
+                        }
+                    }
+                }
+                let title = title_for_event(&bucket._type, &event);
+                events.push(RowEvent {
+                    bucket_id: bucket.id.clone(),
+                    bucket_type: bucket._type.clone(),
+                    hostname: bucket.hostname.clone(),
+                    event,
+                    category,
+                    color,
+                    title,
+                    group_id: None,
+                    group_members: Vec::new(),
+                });
+            }
+        }
+        events.sort_by_key(|row| row.event.timestamp);
+        if s.merge_similar {
+            events = merge_similar(events);
+        }
+        total_events += events.len();
+        if !events.is_empty() {
+            rows.push(TimelineRow {
+                id: bucket.id.clone(),
+                label: short_bucket_label(&bucket.id),
+                bucket_type: bucket._type.clone(),
+                events,
+            });
+        }
+    }
+
+    // The upstream category row is a separate canonical-events query, not a recoloring of the
+    // filtered raw rows. It uses only window/ScreenTime sources, is AFK-filtered whenever that
+    // host has an AFK bucket (independent of the raw-row AFK switch), resolves overlaps with
+    // earlier visible sources winning, applies category filters after overlap resolution, and only
+    // then applies the minimum-duration filter to the merged category intervals.
+    let mut canonical: Vec<RowEvent> = Vec::new();
+    let mut category_bucket_ids = core.buckets.keys().collect::<Vec<_>>();
+    category_bucket_ids.sort();
+    for bucket_id in category_bucket_ids {
+        let bucket = &core.buckets[bucket_id];
+        let is_source = bucket._type == "currentwindow"
+            || (bucket._type == "app" && bucket.id.starts_with("aw-import-screentime"));
+        if !is_source {
+            continue;
+        }
+        if let Some(host) = &host_filter
+            && bucket.hostname != *host
+        {
+            continue;
+        }
+        if let Some(client) = &client_filter
+            && bucket.client != *client
+        {
+            continue;
+        }
+        let has_afk = core.buckets.values().any(|candidate| {
+            candidate._type == "afkstatus" && candidate.hostname == bucket.hostname
+        });
+        let periods = if has_afk {
+            active_periods_by_host
+                .entry(bucket.hostname.clone())
+                .or_insert_with(|| active_periods_for_host(core, &bucket.hostname))
+                .clone()
+        } else {
+            Vec::new()
+        };
+        let mut source_events = Vec::new();
+        for original in core.bucket_events(&bucket.id) {
+            let candidates = if has_afk {
+                filter_period_intersect(original, &periods)
+            } else {
+                vec![original.clone()]
+            };
+            for event in candidates {
+                if event_end(&event) < start || event.timestamp > end {
+                    continue;
+                }
+                let (category, color) = categorize_event(&bucket._type, &event, &core.settings);
+                let title = title_for_event(&bucket._type, &event);
+                source_events.push(RowEvent {
+                    bucket_id: bucket.id.clone(),
+                    bucket_type: bucket._type.clone(),
+                    hostname: bucket.hostname.clone(),
+                    event,
+                    category,
+                    color,
+                    title,
+                    group_id: None,
+                    group_members: Vec::new(),
+                });
+            }
+        }
+        source_events.sort_by_key(|row| row.event.timestamp);
+
+        // union_no_overlap: existing/higher-priority intervals keep their time; lower-priority
+        // events contribute only the fragments not covered by anything already present.
+        for incoming in source_events {
+            let mut fragments = vec![incoming];
+            for existing in &canonical {
+                let high_start = existing.event.timestamp;
+                let high_end = event_end(&existing.event);
+                let mut next = Vec::new();
+                for fragment in fragments {
+                    let low_start = fragment.event.timestamp;
+                    let low_end = event_end(&fragment.event);
+                    if high_end <= low_start || high_start >= low_end {
+                        next.push(fragment);
+                        continue;
+                    }
+                    if high_start > low_start {
+                        let mut before = fragment.clone();
+                        before.event.duration = high_start - low_start;
+                        next.push(before);
+                    }
+                    if high_end < low_end {
+                        let mut after = fragment;
+                        after.event.timestamp = high_end;
+                        after.event.duration = low_end - high_end;
+                        next.push(after);
+                    }
+                }
+                fragments = next;
+                if fragments.is_empty() {
+                    break;
+                }
+            }
+            canonical.extend(fragments);
+        }
+        canonical.sort_by_key(|row| row.event.timestamp);
+    }
+
+    // Category filtering deliberately happens after overlap resolution: hiding a high-priority
+    // category must not reveal lower-priority device activity underneath it.
+    if !s.filter_categories.is_empty() {
+        canonical.retain(|row| {
+            s.filter_categories.iter().any(|filter| {
+                row.category.len() >= filter.len() && row.category[..filter.len()] == filter[..]
+            })
+        });
+    }
+
+    let mut merged_cat: Vec<RowEvent> = Vec::new();
+    for row in canonical {
+        if event_seconds(&row.event) <= 0.0 {
+            continue;
+        }
+        if let Some(last) = merged_cat.last_mut() {
+            // mergeCategoryIntervals merges overlapping or touching equal categories, but does
+            // not bridge even a one-second gap of no data.
+            if last.category == row.category && row.event.timestamp <= event_end(&last.event) {
+                let end = event_end(&last.event).max(event_end(&row.event));
+                last.event.duration = end - last.event.timestamp;
+                continue;
+            }
+        }
+        let mut data = serde_json::Map::new();
+        data.insert(
+            "$category".into(),
+            serde_json::Value::Array(
+                row.category
+                    .iter()
+                    .map(|part| serde_json::Value::String(part.clone()))
+                    .collect(),
+            ),
+        );
+        merged_cat.push(RowEvent {
+            bucket_id: "__categorized__".into(),
+            bucket_type: "categorized".into(),
+            hostname: row.hostname.clone(),
+            event: Event {
+                id: None,
+                timestamp: row.event.timestamp,
+                duration: row.event.duration,
+                data,
+            },
+            category: row.category,
+            color: row.color,
+            title: row.title,
+            group_id: None,
+            group_members: Vec::new(),
+        });
+    }
+    if let Some(minimum) = duration_filter {
+        merged_cat.retain(|row| event_seconds(&row.event) >= minimum);
+    }
+    if !merged_cat.is_empty() {
+        rows.insert(
+            0,
+            TimelineRow {
+                id: "__categorized__".into(),
+                label: "Categorized".into(),
+                bucket_type: "categorized".into(),
+                events: merged_cat,
+            },
+        );
+    }
+    (rows, hosts, clients, total_events)
+}
+
+fn finish_event_group(
+    members: &mut Vec<RowEvent>,
+    output: &mut Vec<RowEvent>,
+    expanded_groups: &[String],
+) {
+    if members.len() <= 1 {
+        output.append(members);
+        return;
+    }
+    let first = members[0].clone();
+    let last_end = members
+        .iter()
+        .map(event_end_for_row)
+        .max()
+        .unwrap_or_else(|| event_end_for_row(&first));
+    let member_key = members
+        .iter()
+        .map(|member| {
+            member
+                .event
+                .id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| member.event.timestamp.timestamp_micros().to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let group_id = format!("{}:group:{member_key}", first.bucket_id);
+    if expanded_groups.iter().any(|id| id == &group_id) {
+        output.append(members);
+        return;
+    }
+
+    let total_duration: f64 = members
+        .iter()
+        .map(|member| event_seconds(&member.event))
+        .sum();
+    let count = members.len();
+    let visible_duration = Duration::microseconds(
+        (last_end - first.event.timestamp)
+            .num_microseconds()
+            .unwrap_or(0),
+    );
+    let mut composite = first.clone();
+    composite.event = Event {
+        id: None,
+        timestamp: first.event.timestamp,
+        duration: visible_duration,
+        data: serde_json::Map::new(),
+    };
+    composite.category.clear();
+    composite.color = rgb(119, 119, 119);
+    composite.title = format!("{count} events, {}", friendly_duration(total_duration));
+    composite.group_id = Some(group_id);
+    composite.group_members = std::mem::take(members);
+    output.push(composite);
+}
+
+fn event_end_for_row(row: &RowEvent) -> DateTime<Utc> {
+    event_end(&row.event)
+}
+
+/// Group consecutive short raw events according to the upstream
+/// `timelineGroupGranularity` setting. The categorized row is exempt because
+/// it is already a merged query result in VisTimeline.vue.
+fn apply_event_grouping(
+    rows: &mut [TimelineRow],
+    threshold_seconds: f64,
+    expanded_groups: &[String],
+) {
+    if !(threshold_seconds.is_finite() && threshold_seconds > 0.0) {
+        return;
+    }
+    for row in rows
+        .iter_mut()
+        .filter(|row| row.bucket_type != "categorized")
+    {
+        let events = std::mem::take(&mut row.events);
+        let mut output = Vec::with_capacity(events.len());
+        let mut members: Vec<RowEvent> = Vec::new();
+        for event in events {
+            if event_seconds(&event.event) >= threshold_seconds {
+                finish_event_group(&mut members, &mut output, expanded_groups);
+                output.push(event);
+                continue;
+            }
+            if let Some(last) = members.last() {
+                let gap_ms = (event.event.timestamp - event_end_for_row(last))
+                    .num_milliseconds()
+                    .abs();
+                if gap_ms >= 1 {
+                    finish_event_group(&mut members, &mut output, expanded_groups);
+                }
+            }
+            members.push(event);
+            if let Some(first) = members.first() {
+                let span_ms = (event_end_for_row(members.last().unwrap()) - first.event.timestamp)
+                    .num_milliseconds();
+                if span_ms as f64 >= threshold_seconds * 1000.0 {
+                    finish_event_group(&mut members, &mut output, expanded_groups);
+                }
+            }
+        }
+        finish_event_group(&mut members, &mut output, expanded_groups);
+        row.events = output;
+    }
+}
+
+fn input_shell(child: El, width: f32, t: AwTheme) -> El {
+    el().w(width)
+        .h(32.0)
+        .px(8.0)
+        .center_y()
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(child)
+}
+
+fn date_keyless_today() -> DateTime<Local> {
+    let today = Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
+    Local
+        .from_local_datetime(&today)
+        .single()
+        .unwrap_or_else(Local::now)
+}
+
+fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Utc>> {
+    let time = time.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+    let naive = date.and_time(time);
+    Some(
+        Local
+            .from_local_datetime(&naive)
+            .single()?
+            .with_timezone(&Utc),
+    )
+}
+
+fn parse_timeline_range(state: &State) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let start_date =
+        NaiveDate::parse_from_str(state.range_start_date.text.trim(), "%Y-%m-%d").ok()?;
+    let start_time = if state.range_start_time.text.trim().is_empty() {
+        None
+    } else {
+        Some(NaiveTime::parse_from_str(state.range_start_time.text.trim(), "%H:%M").ok()?)
+    };
+    let end_date = if state.range_end_date.text.trim().is_empty() {
+        start_date
+    } else {
+        NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d").ok()?
+    };
+    let start = wall_datetime(start_date, start_time)?;
+    let end = if state.range_end_time.text.trim().is_empty() {
+        wall_datetime(end_date + Duration::days(1), None)?
+    } else {
+        let end_time = NaiveTime::parse_from_str(state.range_end_time.text.trim(), "%H:%M").ok()?;
+        wall_datetime(end_date, Some(end_time))?
+    };
+    (end > start && (end - start) <= Duration::days(31)).then_some((start, end))
+}
+
+fn sync_range_inputs(state: &mut State, start: DateTime<Utc>, end: DateTime<Utc>) {
+    let local_start = start.with_timezone(&Local);
+    // End is exclusive in the date-only upstream semantics; display its final inclusive date.
+    let local_end = (end - Duration::seconds(1)).with_timezone(&Local);
+    state.range_start_date = TextEdit::new(local_start.format("%Y-%m-%d").to_string());
+    state.range_start_time = TextEdit::new(local_start.format("%H:%M").to_string());
+    state.range_end_date = TextEdit::new(local_end.format("%Y-%m-%d").to_string());
+    state.range_end_time = TextEdit::new(
+        (end - Duration::seconds(1))
+            .with_timezone(&Local)
+            .format("%H:%M")
+            .to_string(),
+    );
+}
+
+fn time_axis_step(seconds: f64) -> f64 {
+    if seconds <= 2.0 * 3600.0 {
+        15.0 * 60.0
+    } else if seconds <= 6.0 * 3600.0 {
+        15.0 * 60.0
+    } else if seconds <= 12.0 * 3600.0 {
+        30.0 * 60.0
+    } else if seconds <= 24.0 * 3600.0 {
+        3600.0
+    } else {
+        6.0 * 3600.0
+    }
+}
+
+fn swimlane_key(row: &RowEvent, swimlane: Swimlane) -> String {
+    match swimlane {
+        Swimlane::None => String::new(),
+        // Upstream's category swimlane actually uses the event color as the subgroup key.
+        Swimlane::Category => format!(
+            "{}:{}:{}",
+            (row.color.r * 255.0).round() as u8,
+            (row.color.g * 255.0).round() as u8,
+            (row.color.b * 255.0).round() as u8
+        ),
+        Swimlane::BucketType => match row.bucket_type.as_str() {
+            "currentwindow" => crate::model::data_string(&row.event, "app")
+                .unwrap_or("unknown")
+                .to_string(),
+            "web.tab.current" => crate::model::data_string(&row.event, "url")
+                .and_then(|url| url.split("://").nth(1))
+                .and_then(|rest| rest.split('/').next())
+                .map(|host| host.strip_prefix("www.").unwrap_or(host).to_string())
+                .filter(|host| !host.is_empty())
+                .unwrap_or_else(|| "unknown".into()),
+            kind if kind.starts_with("app.editor") => {
+                crate::model::data_string(&row.event, "language")
+                    .unwrap_or("unknown")
+                    .to_string()
+            }
+            kind if kind.starts_with("general.stopwatch") => {
+                crate::model::data_string(&row.event, "label")
+                    .unwrap_or("unknown")
+                    .to_string()
+            }
+            _ => "unknown".into(),
+        },
+    }
+}
+
+fn pan_timeline_window(state: &mut State, seconds: f64) {
+    if !state.last_duration_mode
+        && let (Some(query_start), Some(query_end)) = (state.range_start, state.range_end)
+    {
+        let view_start = state.view_range_start.unwrap_or(query_start);
+        let view_end = state.view_range_end.unwrap_or(query_end);
+        let shift = Duration::milliseconds((seconds * 1000.0).round() as i64);
+        let mut new_start = view_start + shift;
+        let mut new_end = view_end + shift;
+        let width = view_end - view_start;
+        if width < query_end - query_start {
+            if new_start < query_start {
+                new_start = query_start;
+                new_end = new_start + width;
+            }
+            if new_end > query_end {
+                new_end = query_end;
+                new_start = new_end - width;
+            }
+        } else {
+            new_start = query_start;
+            new_end = query_end;
+        }
+        state.view_range_start = Some(new_start);
+        state.view_range_end = Some(new_end);
+    } else {
+        // Positive pan_offset means backwards from the live/default end anchor.
+        state.pan_offset_seconds -= seconds;
+    }
+}
+
+fn zoom_timeline_window(state: &mut State, factor: f64, pointer_fraction: f64) {
+    let min_seconds = 10.0 * 60.0;
+    let max_seconds = 24.0 * 31.0 * 3.0 * 3600.0;
+    if !state.last_duration_mode
+        && let (Some(query_start), Some(query_end)) = (state.range_start, state.range_end)
+    {
+        let start = state.view_range_start.unwrap_or(query_start);
+        let end = state.view_range_end.unwrap_or(query_end);
+        let old_seconds = (end - start).num_milliseconds().max(1) as f64 / 1000.0;
+        let query_seconds = (query_end - query_start).num_milliseconds().max(1) as f64 / 1000.0;
+        let new_seconds = (old_seconds * factor)
+            .clamp(min_seconds, max_seconds)
+            .min(query_seconds);
+        if (new_seconds - query_seconds).abs() < 0.001 {
+            state.view_range_start = Some(query_start);
+            state.view_range_end = Some(query_end);
+            return;
+        }
+        let anchor_seconds =
+            start.timestamp_millis() as f64 / 1000.0 + old_seconds * pointer_fraction;
+        let mut new_start_ms =
+            ((anchor_seconds - new_seconds * pointer_fraction) * 1000.0).round() as i64;
+        let width_ms = (new_seconds * 1000.0).round() as i64;
+        if width_ms >= query_end.timestamp_millis() - query_start.timestamp_millis() {
+            state.view_range_start = Some(query_start);
+            state.view_range_end = Some(query_end);
+            return;
+        }
+        new_start_ms = new_start_ms.clamp(
+            query_start.timestamp_millis(),
+            query_end.timestamp_millis() - width_ms,
+        );
+        let new_end_ms = new_start_ms + width_ms;
+        if let (Some(new_start), Some(new_end)) = (
+            DateTime::<Utc>::from_timestamp_millis(new_start_ms),
+            DateTime::<Utc>::from_timestamp_millis(new_end_ms),
+        ) {
+            state.view_range_start = Some(new_start);
+            state.view_range_end = Some(new_end);
+        }
+    } else {
+        let old_seconds = state.duration_hours * 3600.0;
+        let new_seconds = (old_seconds * factor).clamp(min_seconds, max_seconds);
+        state.pan_offset_seconds += (old_seconds - new_seconds) * (1.0 - pointer_fraction);
+        state.duration_hours = new_seconds / 3600.0;
+    }
+}
+
+fn timeline_canvas(
+    rows: &[TimelineRow],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    swimlane: Swimlane,
+    state_selected: &Option<String>,
+    width: f32,
+    t: AwTheme,
+) -> El {
+    const LABEL_W: f32 = 98.0;
+    const AXIS_H: f32 = 60.0;
+    const ROW_H: f32 = 44.0;
+    let width = width.max(360.0);
+    // vis-timeline subgroups are dynamic per row. The category option keys subgroups by
+    // event color; the bucket-type option keys them by app/domain/language/label.
+    let lane_maps = rows
+        .iter()
+        .map(|row| {
+            let mut keys = row
+                .events
+                .iter()
+                .map(|event| {
+                    if swimlane == Swimlane::None
+                        || row.bucket_type == "categorized"
+                        || !event.group_members.is_empty()
+                    {
+                        String::new()
+                    } else {
+                        swimlane_key(event, swimlane)
+                    }
+                })
+                .collect::<Vec<_>>();
+            keys.sort();
+            keys.dedup();
+            keys.into_iter()
+                .enumerate()
+                .map(|(index, key)| (key, index))
+                .collect::<HashMap<String, usize>>()
+        })
+        .collect::<Vec<_>>();
+    let lanes = lane_maps.iter().map(HashMap::len).max().unwrap_or(1).max(1);
+    let row_h = if lanes == 1 {
+        ROW_H
+    } else {
+        lanes as f32 * 25.0 + 12.0
+    };
+    // An empty vis-timeline still leaves a one-row-high center panel. Measured from
+    // the oracle DOM raster: 31 px center plus a 60 px bottom time axis.
+    let plot_h = if rows.is_empty() {
+        31.0
+    } else {
+        rows.len() as f32 * row_h
+    };
+    let height = plot_h + AXIS_H;
+    // Empty vis-timeline instances have no label column; rows reserve it only when present.
+    let label_w = if rows.is_empty() { 0.0 } else { LABEL_W };
+    let plot_x = label_w;
+    let plot_w = width - label_w - 2.0;
+    let range_seconds = (end - start).num_milliseconds().max(1) as f64 / 1000.0;
+    let x_for = |ts: DateTime<Utc>| {
+        plot_x + (((ts - start).num_milliseconds() as f64 / 1000.0) / range_seconds) as f32 * plot_w
+    };
+
+    let axis_line = crate::theme::rgb(191, 191, 191);
+    let minor_grid = crate::theme::rgb(229, 229, 229);
+    let axis_text = crate::theme::rgb(77, 77, 77);
+    let mut shape = Shape::new();
+    shape = shape.rect([0.0, 0.0, width, height], t.surface);
+    // vis-timeline panels use a #bfbfbf outer border, independent of the app's card border.
+    shape = shape.line([0.0, 0.0], [width, 0.0], 1.0, LineCap::Butt, axis_line);
+    shape = shape.line(
+        [0.0, height - 1.0],
+        [width, height - 1.0],
+        1.0,
+        LineCap::Butt,
+        axis_line,
+    );
+    shape = shape.line([0.0, 0.0], [0.0, height], 1.0, LineCap::Butt, axis_line);
+    shape = shape.line(
+        [width - 1.0, 0.0],
+        [width - 1.0, height],
+        1.0,
+        LineCap::Butt,
+        axis_line,
+    );
+    if rows.len() > 0 {
+        shape = shape.line(
+            [plot_x, 0.0],
+            [plot_x, plot_h],
+            0.7,
+            LineCap::Butt,
+            axis_line,
+        );
+    }
+    for r in 1..rows.len() {
+        let y = r as f32 * row_h;
+        shape = shape.line([0.0, y], [width, y], 1.0, LineCap::Butt, minor_grid);
+    }
+
+    // Time-grid verticals continue through the bottom axis, exactly as the absolutely
+    // positioned vis-grid lines do upstream. Hour boundaries use the darker major color.
+    let step = time_axis_step(range_seconds);
+    let first_tick = start.timestamp().div_euclid(step as i64) * step as i64;
+    let mut tick = first_tick;
+    while tick <= end.timestamp() + step as i64 {
+        if tick >= start.timestamp() {
+            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(start);
+            let x = x_for(ts);
+            // vis-timeline clips its absolutely positioned grid at the panel edge;
+            // omit the first out-of-range line rather than letting it escape the card.
+            if x <= width - 1.0 {
+                let major = ts.with_timezone(&Local).minute() == 0;
+                shape = shape.line(
+                    [x, 0.0],
+                    [x, height - 1.0],
+                    1.0,
+                    LineCap::Butt,
+                    if major { axis_line } else { minor_grid },
+                );
+            }
+        }
+        tick += step as i64;
+    }
+    shape = shape.line(
+        [0.0, plot_h],
+        [width, plot_h],
+        1.0,
+        LineCap::Butt,
+        axis_line,
+    );
+
+    let mut overlay = el()
+        .w_full()
+        .h(height)
+        .key("timeline-visualization")
+        .focusable(true)
+        .focus_on_press()
+        .label("Timeline visualization");
+    overlay = overlay.child(
+        canvas(shape.view_box(width, height))
+            .size(width, height)
+            .absolute(0.0, 0.0),
+    );
+
+    // Row labels.
+    for (row_index, row) in rows.iter().enumerate() {
+        let y = row_index as f32 * row_h + 11.0;
+        overlay = overlay.child(
+            text(row.label.clone())
+                .font(type_::BODY)
+                .color(t.text)
+                .absolute(7.0, y)
+                .w(LABEL_W - 12.0)
+                .truncate(),
+        );
+    }
+
+    // Bars and hit targets.
+    for (row_index, row) in rows.iter().enumerate() {
+        let base_y = row_index as f32 * row_h;
+        for (event_index, event) in row.events.iter().enumerate() {
+            let ev_start = event.event.timestamp.max(start);
+            let ev_end = event_end(&event.event).min(end);
+            if ev_end <= ev_start {
+                continue;
+            }
+            let x = x_for(ev_start).max(plot_x);
+            let x2 = x_for(ev_end).min(plot_x + plot_w);
+            let bar_width = (x2 - x).max(2.0);
+            let lane_key = if swimlane == Swimlane::None
+                || row.bucket_type == "categorized"
+                || !event.group_members.is_empty()
+            {
+                String::new()
+            } else {
+                swimlane_key(event, swimlane)
+            };
+            let lane = lane_maps
+                .get(row_index)
+                .and_then(|lanes| lanes.get(&lane_key).copied())
+                .unwrap_or(0);
+            let lane_h = if lanes == 1 { 36.0 } else { 22.0 };
+            let y = base_y + 4.0 + lane as f32 * (lane_h + 3.0);
+            let color = event.color;
+            let mut bar = Shape::new().rounded_rect([x, y, bar_width, lane_h], 2.0, color);
+            let border = Color {
+                r: color.r * 0.65,
+                g: color.g * 0.65,
+                b: color.b * 0.65,
+                a: 1.0,
+            };
+            bar = bar.stroke_with(
+                vec![
+                    [x, y],
+                    [x + bar_width, y],
+                    [x + bar_width, y + lane_h],
+                    [x, y + lane_h],
+                    [x, y],
+                ],
+                true,
+                0.8,
+                LineCap::Butt,
+                border,
+            );
+            overlay = overlay.child(
+                canvas(bar.view_box(width, height))
+                    .size(width, height)
+                    .absolute(0.0, 0.0),
+            );
+
+            let label = if row.bucket_type == "categorized" {
+                event.category.join(" > ")
+            } else {
+                event.title.clone()
+            };
+            if bar_width > 42.0 {
+                overlay = overlay.child(
+                    text(label.clone())
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .absolute(x + 5.0, y + lane_h / 2.0 - 7.0)
+                        .w(bar_width - 8.0)
+                        .truncate(),
+                );
+            }
+
+            let detail = if event.group_members.is_empty() {
+                format!(
+                    "{} — {}\n{} → {}\nDuration: {}\nBucket: {}",
+                    label,
+                    event.category.join(" > "),
+                    format_datetime(event.event.timestamp),
+                    format_datetime(event_end(&event.event)),
+                    friendly_duration(event_seconds(&event.event)),
+                    event.bucket_id
+                )
+            } else {
+                // Composite tooltips in VisTimeline.vue aggregate member titles and durations.
+                let mut totals: Vec<(String, f64)> = Vec::new();
+                for member in &event.group_members {
+                    if let Some((_, total)) =
+                        totals.iter_mut().find(|(title, _)| *title == member.title)
+                    {
+                        *total += event_seconds(&member.event);
+                    } else {
+                        totals.push((member.title.clone(), event_seconds(&member.event)));
+                    }
+                }
+                totals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                let rows = totals
+                    .iter()
+                    .map(|(title, seconds)| format!("{title}: {}", friendly_duration(*seconds)))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("Group breakdown\n{rows}")
+            };
+            let hover_detail = detail.clone();
+            let press_detail = detail.clone();
+            let editable = row.bucket_type != "categorized";
+            let group_id = event.group_id.clone();
+            let edit_bucket_id = event.bucket_id.clone();
+            let edit_event = event.event.clone();
+            let edit_event_id = event.event.id;
+            let key = format!(
+                "timeline-hit-{}-{}-{}",
+                row.id,
+                event_index,
+                event.event.timestamp.timestamp_millis()
+            );
+            overlay = overlay.child(
+                el().key(key)
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .absolute(x, y)
+                    .size(bar_width, lane_h)
+                    .on_hover_change(move |s: &mut AppState, inside, _tx: &mut Tx| {
+                        s.pages.timeline.selected_event = inside.then(|| hover_detail.clone());
+                    })
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.pages.timeline.selected_event = Some(press_detail.clone());
+                        if let Some(group_id) = group_id.clone() {
+                            if !s.pages.timeline.expanded_groups.contains(&group_id) {
+                                s.pages.timeline.expanded_groups.push(group_id);
+                            }
+                            return;
+                        }
+                        // Upstream opens EventEditor directly for stored raw events. Merged
+                        // categorized intervals intentionally have no ID and are not editable.
+                        if editable && let Some(event_id) = edit_event_id {
+                            let stored = crate::api::client_for(&s.server_url)
+                                .and_then(|client| {
+                                    client
+                                        .get_event(&edit_bucket_id, event_id)
+                                        .map_err(|err| err.to_string())
+                                })
+                                .ok()
+                                .flatten()
+                                .unwrap_or_else(|| edit_event.clone());
+                            s.pages.timeline.edit =
+                                Some(draft_from_event(&edit_bucket_id, &stored));
+                        }
+                    }),
+            );
+        }
+    }
+
+    // Time labels along the axis. vis-time-axis inherits the document's 16px
+    // sans-serif type and uses #4d4d4d, rather than Bootstrap's muted form-label size.
+    let step = time_axis_step(range_seconds);
+    let first_tick = start.timestamp().div_euclid(step as i64) * step as i64;
+    let mut tick = first_tick;
+    while tick <= end.timestamp() {
+        if tick >= start.timestamp() {
+            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(start);
+            let x = x_for(ts);
+            overlay = overlay.child(
+                text(format_clock(ts))
+                    .font(type_::BODY)
+                    .color(axis_text)
+                    .absolute(x - 18.0, plot_h + 7.0)
+                    .w(42.0),
+            );
+        }
+        tick += step as i64;
+    }
+
+    // Day labels are major-tick labels: the first visible day begins at the left edge,
+    // and following days begin at their midnight gridline (not at the right edge).
+    let start_day = start.with_timezone(&Local).date_naive();
+    let end_day = end.with_timezone(&Local).date_naive();
+    let mut day = start_day;
+    while day <= end_day {
+        let midnight = day
+            .and_hms_opt(0, 0, 0)
+            .and_then(|naive| Local.from_local_datetime(&naive).single())
+            .map(|dt| dt.with_timezone(&Utc));
+        let x = if day == start_day {
+            plot_x + 3.0
+        } else if let Some(midnight) = midnight {
+            x_for(midnight) + 3.0
+        } else {
+            f32::NAN
+        };
+        if x.is_finite() && x < width - 20.0 {
+            overlay = overlay.child(
+                text(day.format("%a %-d %B").to_string())
+                    .font(type_::BODY)
+                    .color(axis_text)
+                    .absolute(x, plot_h + 36.0),
+            );
+        }
+        day += Duration::days(1);
+    }
+
+    if let Some(selected) = state_selected {
+        overlay = overlay.child(
+            el().absolute(110.0, height - 36.0)
+                .max_w(720.0)
+                .padding(8.0)
+                .radius(4.0)
+                .fill(t.surface)
+                .border(1.0, t.border)
+                .child(
+                    text(selected.clone())
+                        .font(type_::MONO_CAPTION)
+                        .color(t.text),
+                ),
+        );
+    }
+    overlay
+        .on_wheel(move |s: &mut AppState, ev, _| {
+            let state = &mut s.pages.timeline;
+            if ev.dx.abs() > ev.dy.abs() {
+                // Horizontal scrolling pans by the same window fraction as vis-timeline.
+                let window_seconds = if !state.last_duration_mode
+                    && let (Some(query_start), Some(query_end)) =
+                        (state.range_start, state.range_end)
+                {
+                    let start = state.view_range_start.unwrap_or(query_start);
+                    let end = state.view_range_end.unwrap_or(query_end);
+                    (end - start).num_milliseconds().max(1) as f64 / 1000.0
+                } else {
+                    state.duration_hours * 3600.0
+                };
+                pan_timeline_window(state, ev.dx as f64 / 120.0 * window_seconds / 20.0);
+            } else {
+                let factor = if ev.dy < 0.0 { 0.82 } else { 1.22 };
+                // vis-timeline zooms around the pointer: keep the timestamp under the cursor fixed.
+                let frac = ((ev.x - plot_x) / plot_w.max(1.0)).clamp(0.0, 1.0) as f64;
+                zoom_timeline_window(state, factor, frac);
+            }
+            true
+        })
+        .on_key(|s: &mut AppState, ev: &rune::KeyEvent, _| {
+            let state = &mut s.pages.timeline;
+            let window_seconds = if !state.last_duration_mode
+                && let (Some(query_start), Some(query_end)) = (state.range_start, state.range_end)
+            {
+                let start = state.view_range_start.unwrap_or(query_start);
+                let end = state.view_range_end.unwrap_or(query_end);
+                (end - start).num_milliseconds().max(1) as f64 / 1000.0
+            } else {
+                state.duration_hours * 3600.0
+            };
+            let step = window_seconds / 10.0;
+            match ev.key {
+                Key::Left => pan_timeline_window(state, -step),
+                Key::Right => pan_timeline_window(state, step),
+                Key::Up => zoom_timeline_window(state, 0.82, 0.5),
+                Key::Down => zoom_timeline_window(state, 1.22, 0.5),
+                _ => return false,
+            }
+            true
+        })
+}
+
+fn cycle_filter_row(
+    label: &'static str,
+    value: String,
+    key: &'static str,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(text(label).font(type_::BODY).color(t.text).w(82.0))
+        .child(clickable_chip(key, value, t, on_press))
+}
+
+fn filter_panel(
+    core: &CoreData,
+    s: &AppState,
+    hosts: &[String],
+    clients: &[String],
+    t: AwTheme,
+) -> El {
+    let state = &s.pages.timeline;
+    let host_value = if state.host_index == 0 {
+        "All".into()
+    } else {
+        hosts
+            .get(state.host_index - 1)
+            .cloned()
+            .unwrap_or_else(|| "All".into())
+    };
+    let client_value = if state.client_index == 0 {
+        "All".into()
+    } else {
+        clients
+            .get(state.client_index - 1)
+            .cloned()
+            .unwrap_or_else(|| "All".into())
+    };
+    let duration_value = if state.duration_index == 0 {
+        "All".into()
+    } else {
+        FILTER_DURATIONS
+            .get(state.duration_index - 1)
+            .map(|v| filter_duration_label(*v))
+            .unwrap_or_else(|| "All".into())
+    };
+    let host_count = hosts.len();
+    let client_count = clients.len();
+    let duration_count = FILTER_DURATIONS.len();
+    let cats = viz::categories(&core.settings);
+    let cat_value = cats
+        .get(state.category_pick)
+        .map(|cat| cat.path.join(" > "))
+        .unwrap_or_else(|| "All".into());
+    let cat_count = cats.len();
+    let selected_category = cats.get(state.category_pick).map(|cat| cat.path.clone());
+
+    let mut panel = col()
+        .key("timeline-filters-panel")
+        .w_full()
+        .mt(8.0)
+        .padding(12.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, t.border_light)
+        .gap(9.0);
+    panel = panel.child(cycle_filter_row(
+        "Host:",
+        host_value,
+        "timeline-cycle-host",
+        t,
+        move |s, _| {
+            s.pages.timeline.host_index = (s.pages.timeline.host_index + 1) % (host_count + 1);
+        },
+    ));
+    panel = panel.child(cycle_filter_row(
+        "Client:",
+        client_value,
+        "timeline-cycle-client",
+        t,
+        move |s, _| {
+            s.pages.timeline.client_index =
+                (s.pages.timeline.client_index + 1) % (client_count + 1);
+        },
+    ));
+    panel = panel.child(cycle_filter_row(
+        "Duration:",
+        duration_value,
+        "timeline-cycle-duration",
+        t,
+        move |s, _| {
+            s.pages.timeline.duration_index =
+                (s.pages.timeline.duration_index + 1) % (duration_count + 1);
+        },
+    ));
+    panel = panel.child(checkbox_row(
+        "timeline-filter-afk",
+        "Filter AFK",
+        state.filter_afk,
+        t,
+        |s, _| {
+            s.pages.timeline.filter_afk = !s.pages.timeline.filter_afk;
+        },
+    ));
+    panel = panel.child(checkbox_row(
+        "timeline-merge-app",
+        "Merge by app",
+        state.merge_similar,
+        t,
+        |s, _| {
+            s.pages.timeline.merge_similar = !s.pages.timeline.merge_similar;
+        },
+    ));
+    panel = panel.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(text("Categories:").font(type_::BODY).color(t.text).w(82.0))
+            .child(clickable_chip(
+                "timeline-cycle-category",
+                cat_value,
+                t,
+                move |s, _| {
+                    s.pages.timeline.category_pick =
+                        (s.pages.timeline.category_pick + 1) % cat_count.max(1);
+                },
+            ))
+            .child(button(
+                "timeline-add-category",
+                "+ Add category",
+                false,
+                t,
+                move |s, _| {
+                    if let Some(cat) = &selected_category
+                        && !s.pages.timeline.filter_categories.contains(cat)
+                    {
+                        s.pages.timeline.filter_categories.push(cat.clone());
+                    }
+                },
+            ))
+            .child(button(
+                "timeline-clear-categories",
+                "Clear",
+                false,
+                t,
+                |s, _| {
+                    s.pages.timeline.filter_categories.clear();
+                },
+            )),
+    );
+    if !state.filter_categories.is_empty() {
+        let mut selected = row().center_y().gap(5.0);
+        for (index, cat) in state.filter_categories.iter().enumerate() {
+            selected = selected.child(
+                row()
+                    .center_y()
+                    .h(22.0)
+                    .px(7.0)
+                    .radius(4.0)
+                    .fill(rgb(23, 162, 184))
+                    .child(text(cat.join(" > ")).font(type_::LABEL).color(Color::WHITE))
+                    .child(text(" ×").font(type_::LABEL).color(Color::WHITE))
+                    .key(format!("timeline-filter-category-{index}"))
+                    .role("button")
+                    .label(format!("Remove category {}", cat.join(" > ")))
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        if index < s.pages.timeline.filter_categories.len() {
+                            s.pages.timeline.filter_categories.remove(index);
+                        }
+                    }),
+            );
+        }
+        panel = panel.child(selected);
+    }
+    panel
+}
+
+fn fnv_feed(hash: &mut u64, value: u64) {
+    for byte in value.to_le_bytes() {
+        *hash ^= u64::from(byte);
+        *hash = hash.wrapping_mul(0x100000001b3);
+    }
+}
+
+fn timeline_rows_key(rows: &[TimelineRow], start: DateTime<Utc>, end: DateTime<Utc>) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    fnv_feed(&mut hash, start.timestamp_millis() as u64);
+    fnv_feed(&mut hash, end.timestamp_millis() as u64);
+    for row in rows {
+        fnv_feed(&mut hash, row.events.len() as u64);
+        for byte in row.id.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        for event in &row.events {
+            fnv_feed(&mut hash, event.event.timestamp.timestamp_millis() as u64);
+            fnv_feed(&mut hash, event.event.duration.num_milliseconds() as u64);
+            fnv_feed(&mut hash, event.event.id.unwrap_or(-1) as u64);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+fn event_list(
+    rows: &[TimelineRow],
+    state: &State,
+    rows_key: &str,
+    range_start: DateTime<Utc>,
+    range_end: DateTime<Utc>,
+    t: AwTheme,
+) -> El {
+    let mut flat = rows
+        .iter()
+        .filter(|row| row.bucket_type != "categorized")
+        .flat_map(|row| row.events.iter().cloned())
+        .collect::<Vec<_>>();
+    flat.sort_by(|a, b| {
+        a.event
+            .timestamp
+            .cmp(&b.event.timestamp)
+            .then_with(|| a.bucket_id.cmp(&b.bucket_id))
+    });
+    let total = flat.len();
+    // TimelineEventList resets its 100-row page whenever the filtered bucket set changes.
+    // Keep the key in state only after the user explicitly expands; before that a changed
+    // filter/range naturally falls back to the first page.
+    let effective_limit = if state.list_key == rows_key {
+        state.list_limit
+    } else {
+        100
+    };
+    let shown = total.min(effective_limit);
+    let mut table = col().key("timeline-event-list").w_full().mt(10.0).gap(0.0);
+    table = table.child(
+        row()
+            .w_full()
+            .py(6.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(text("Start").font(type_::LABEL).color(t.text).w(155.0))
+            .child(text("End").font(type_::LABEL).color(t.text).w(155.0))
+            .child(text("Duration").font(type_::LABEL).color(t.text).w(80.0))
+            .child(text("Bucket").font(type_::LABEL).color(t.text).w(210.0))
+            .child(text("Title").font(type_::LABEL).color(t.text).grow(1.0)),
+    );
+    for row_event in flat.iter().take(shown) {
+        // Mirrors timelineListRows: prefer a distinct title, then a distinct URL,
+        // and only fall back to a compact data summary when the bucket has no label.
+        let detail = crate::model::data_string(&row_event.event, "title")
+            .filter(|title| !title.is_empty() && *title != row_event.title)
+            .map(str::to_string)
+            .or_else(|| {
+                crate::model::data_string(&row_event.event, "url")
+                    .filter(|url| !url.is_empty() && *url != row_event.title)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| {
+                if !row_event.title.is_empty() {
+                    return String::new();
+                }
+                let summary = row_event
+                    .event
+                    .data
+                    .iter()
+                    .map(|(key, value)| match value {
+                        serde_json::Value::String(text) => format!("{key}: {text}"),
+                        other => format!("{key}: {other}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if summary.chars().count() > 120 {
+                    format!("{}…", summary.chars().take(119).collect::<String>())
+                } else {
+                    summary
+                }
+            });
+        let clipped_start = row_event.event.timestamp <= range_start;
+        let end = event_end(&row_event.event);
+        let clipped_end = end >= range_end;
+        let start_text = format!(
+            "{}{}",
+            if clipped_start { "≤ " } else { "" },
+            format_datetime(row_event.event.timestamp)
+        );
+        let end_text = format!(
+            "{}{}",
+            if clipped_end { "≥ " } else { "" },
+            format_datetime(end)
+        );
+        let duration_text = format!(
+            "{}{}",
+            if clipped_start || clipped_end {
+                "≥ "
+            } else {
+                ""
+            },
+            friendly_duration(event_seconds(&row_event.event))
+        );
+        let mut title_cell = row().grow(1.0).center_y();
+        if !row_event.title.is_empty() {
+            title_cell = title_cell.child(
+                text(row_event.title.clone())
+                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .color(t.text)
+                    .truncate(),
+            );
+        }
+        if !detail.is_empty() {
+            title_cell = title_cell.child(
+                text(format!(
+                    "{}{detail}",
+                    if row_event.title.is_empty() {
+                        ""
+                    } else {
+                        " — "
+                    }
+                ))
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .truncate(),
+            );
+        }
+        table = table.child(
+            row()
+                .w_full()
+                .py(5.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(text(start_text).font(type_::LABEL).color(t.text).w(155.0))
+                .child(text(end_text).font(type_::LABEL).color(t.text).w(155.0))
+                .child(
+                    text(duration_text)
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .w(80.0)
+                        .align(rune::Align::End),
+                )
+                .child(
+                    text(format!("{} ({})", row_event.bucket_id, row_event.hostname))
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .w(210.0)
+                        .truncate(),
+                )
+                .child(title_cell),
+        );
+    }
+    table = table.child(
+        row()
+            .w_full()
+            .center_y()
+            .mt(8.0)
+            .gap(8.0)
+            .child(
+                text(format!("Showing {shown} of {total} events"))
+                    .font(type_::LABEL)
+                    .color(t.text_muted),
+            )
+            .child(if shown < total {
+                let rows_key = rows_key.to_string();
+                button(
+                    "timeline-list-show-more",
+                    "Show more",
+                    false,
+                    t,
+                    move |s, _| {
+                        if s.pages.timeline.list_key == rows_key {
+                            s.pages.timeline.list_limit += 100;
+                        } else {
+                            s.pages.timeline.list_key = rows_key.clone();
+                            s.pages.timeline.list_limit = 200;
+                        }
+                    },
+                )
+            } else {
+                el().w(1.0).h(1.0)
+            }),
+    );
+    table
+}
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let state = &s.pages.timeline;
+    let Some(core) = (match &s.core {
+        Load::Ready(core) => Some(core),
+        _ => None,
+    }) else {
+        return page_card("page-timeline", t)
+            .child(page_title("Timeline", t))
+            .child(
+                text("Loading...")
+                    .font(type_::SECTION)
+                    .color(t.text_muted)
+                    .mt(20.0),
+            );
+    };
+
+    let mut end = Utc::now();
+    // Recorded demos and synchronized testing buckets can be ahead of the machine clock. The
+    // upstream control normally ends at `now`; when that would put literally every event in the
+    // future, anchor the same duration at the newest window event instead of rendering a false empty state.
+    let mut event_starts = Vec::new();
+    let mut latest_window_end: Option<DateTime<Utc>> = None;
+    for bucket in core.buckets.values() {
+        for event in core.bucket_events(&bucket.id) {
+            event_starts.push(event.timestamp);
+            if bucket._type == "currentwindow" {
+                let event_end = event_end(event);
+                latest_window_end =
+                    Some(latest_window_end.map_or(event_end, |latest| latest.max(event_end)));
+            }
+        }
+    }
+    if event_starts.iter().all(|start| *start > end)
+        && let Some(latest) = latest_window_end
+    {
+        end = latest;
+    }
+    // The queried interval never moves when vis-timeline is panned or zoomed.
+    let mut query_end = end;
+    let mut query_start =
+        query_end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64);
+    if !state.last_duration_mode
+        && let (Some(range_start), Some(range_end)) = (state.range_start, state.range_end)
+    {
+        query_start = range_start;
+        query_end = range_end;
+    }
+    let (view_start, view_end) = if !state.last_duration_mode {
+        (
+            state.view_range_start.unwrap_or(query_start),
+            state.view_range_end.unwrap_or(query_end),
+        )
+    } else {
+        let view_end =
+            query_end - Duration::milliseconds((state.pan_offset_seconds * 1000.0) as i64);
+        (
+            view_end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
+            view_end,
+        )
+    };
+    let (rows, hosts, clients, total_events) = collect_rows(core, state, query_start, query_end);
+    // Grouping is a VisTimeline-only display transform. List mode receives the same ungrouped
+    // filtered buckets upstream, so keep a separate visual copy.
+    let mut visual_rows = rows.clone();
+    let granularity =
+        crate::pages::settings::categories::effective_f64(s, "timelineGroupGranularity", 0.0);
+    apply_event_grouping(&mut visual_rows, granularity, &state.expanded_groups);
+    let filter_bits = [
+        if state.host_index > 0 {
+            hosts.get(state.host_index - 1).cloned()
+        } else {
+            None
+        },
+        if state.client_index > 0 {
+            clients.get(state.client_index - 1).cloned()
+        } else {
+            None
+        },
+        if state.duration_index > 0 {
+            FILTER_DURATIONS
+                .get(state.duration_index - 1)
+                .map(|v| filter_duration_label(*v))
+        } else {
+            None
+        },
+        if state.filter_afk {
+            Some("AFK filtered".into())
+        } else {
+            None
+        },
+        if state.merge_similar {
+            Some("merged by app".into())
+        } else {
+            None
+        },
+        if !state.filter_categories.is_empty() {
+            Some(format!("{} categories", state.filter_categories.len()))
+        } else {
+            None
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    let filter_summary = if filter_bits.is_empty() {
+        "none".into()
+    } else {
+        filter_bits.join(", ")
+    };
+
+    let mut root = page_card("page-timeline", t).gap(0.0);
+    root = root.child(page_title("Timeline", t));
+
+    // input-timeinterval port: the mode/range grid is flush left while Refresh and
+    // the update timestamp form a separate right-aligned column, as upstream.
+    let mode_buttons = row()
+        .center_y()
+        .gap(0.0)
+        .child(
+            button(
+                "timeline-mode-last",
+                "Last duration",
+                state.last_duration_mode,
+                t,
+                |s, _| {
+                    s.pages.timeline.last_duration_mode = true;
+                },
+            )
+            .w(190.0),
+        )
+        .child(
+            button(
+                "timeline-mode-range",
+                "Date range",
+                !state.last_duration_mode,
+                t,
+                |s, _| {
+                    s.pages.timeline.last_duration_mode = false;
+                },
+            )
+            .w(173.0),
+        );
+    let refresh_column = col()
+        .items_end()
+        .child(icon_button_dark(
+            "timeline-refresh",
+            &SYNC_ICON,
+            "Refresh",
+            false,
+            t,
+            |s, _| {
+                s.force_refresh = true;
+            },
+        ))
+        .child(
+            text("Last update: 0s ago")
+                .font(type_::SMALL)
+                .color(t.text_muted)
+                .mt(4.0),
+        );
+    let mode_row = row()
+        .center_y()
+        .gap(0.0)
+        .child(text("Mode").font(type_::LABEL).color(t.text).w(64.0))
+        .child(el().w(12.0))
+        .child(mode_buttons);
+    let mut range_row = row()
+        .center_y()
+        .gap(0.0)
+        .child(text("Range").font(type_::LABEL).color(t.text).w(64.0))
+        .child(el().w(12.0));
+    if state.last_duration_mode {
+        for hours in DURATIONS {
+            range_row = range_row.child(button_light(
+                format!("timeline-duration-{hours}"),
+                duration_label(hours),
+                (state.duration_hours - hours).abs() < 0.001,
+                t,
+                move |s, _| {
+                    s.pages.timeline.duration_hours = hours;
+                    s.pages.timeline.pan_offset_seconds = 0.0;
+                    s.pages.timeline.last_duration_mode = true;
+                },
+            ));
+        }
+    } else {
+        range_row = range_row
+            .child(input_shell(
+                text_input(&state.range_start_date, type_::BODY)
+                    .key("timeline-range-start-date")
+                    .label("Start date")
+                    .single_line()
+                    .color(t.text)
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_date),
+                100.0,
+                t,
+            ))
+            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(input_shell(
+                text_input(&state.range_start_time, type_::BODY)
+                    .key("timeline-range-start-time")
+                    .label("Start time")
+                    .single_line()
+                    .color(t.text)
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_time),
+                72.0,
+                t,
+            ))
+            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(input_shell(
+                text_input(&state.range_end_date, type_::BODY)
+                    .key("timeline-range-end-date")
+                    .label("End date (optional)")
+                    .single_line()
+                    .color(t.text)
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_date),
+                100.0,
+                t,
+            ))
+            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(input_shell(
+                text_input(&state.range_end_time, type_::BODY)
+                    .key("timeline-range-end-time")
+                    .label("End time")
+                    .single_line()
+                    .color(t.text)
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_time),
+                72.0,
+                t,
+            ))
+            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(button("timeline-apply-range", "Apply", false, t, |s, _| {
+                let state = &mut s.pages.timeline;
+                if let Some((start, end)) = parse_timeline_range(state) {
+                    state.range_start = Some(start);
+                    state.range_end = Some(end);
+                    state.view_range_start = None;
+                    state.view_range_end = None;
+                    state.range_invalid = false;
+                    state.last_duration_mode = false;
+                    state.pan_offset_seconds = 0.0;
+                } else {
+                    state.range_invalid = true;
+                }
+            }));
+    }
+    let mut interval_rows = col().gap(8.0).child(mode_row).child(range_row);
+
+    if !state.last_duration_mode {
+        let mut shifts = row()
+            .center_y()
+            .gap(0.0)
+            .child(text("Shift").font(type_::LABEL).color(t.text).w(64.0))
+            .child(el().w(12.0));
+        for (label, days) in [("-1w", -7), ("-1d", -1), ("+1d", 1), ("+1w", 7)] {
+            shifts = shifts.child(button(
+                format!("timeline-shift-{label}"),
+                label,
+                false,
+                t,
+                move |s, _| {
+                    let state = &mut s.pages.timeline;
+                    let start = state
+                        .range_start
+                        .unwrap_or_else(|| date_keyless_today().with_timezone(&Utc));
+                    let end = state.range_end.unwrap_or_else(|| start + Duration::days(1));
+                    let shifted_start = start + Duration::days(days);
+                    let shifted_end = end + Duration::days(days);
+                    state.range_start = Some(shifted_start);
+                    state.range_end = Some(shifted_end);
+                    state.view_range_start = None;
+                    state.view_range_end = None;
+                    state.range_invalid = false;
+                    sync_range_inputs(state, shifted_start, shifted_end);
+                },
+            ));
+        }
+        shifts = shifts.child(button("timeline-shift-today", "Today", false, t, |s, _| {
+            let state = &mut s.pages.timeline;
+            let today = Local::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
+            let start = Local
+                .from_local_datetime(&today)
+                .single()
+                .map(|dt| dt.with_timezone(&Utc));
+            if let Some(start) = start {
+                let end = start + Duration::days(1);
+                state.range_start = Some(start);
+                state.range_end = Some(end);
+                state.view_range_start = None;
+                state.view_range_end = None;
+                state.range_invalid = false;
+                sync_range_inputs(state, start, end);
+            }
+        }));
+        interval_rows = interval_rows.child(shifts);
+    }
+    root = root.child(
+        row()
+            .w_full()
+            .mt(8.0)
+            .items_start()
+            .child(interval_rows)
+            .child(spacer())
+            .child(refresh_column),
+    );
+    if state.range_invalid {
+        root = root.child(warning_alert("The selected date range is invalid. The second date must be greater or equal to the first date.", t).mt(8.0));
+    }
+
+    let swimlane_label = match state.swimlane {
+        Swimlane::None => "None",
+        Swimlane::Category => "Group by category",
+        Swimlane::BucketType => "Group by bucket type",
+    };
+    let bold_chip = rune::tok::TextStyle::new(14.0, 700.0).lh(21.0);
+    let filter_chip = row()
+        .key("timeline-filters-toggle")
+        .role("button")
+        .label(format!("Filters: {filter_summary}"))
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .center_y()
+        .h(31.0)
+        .px(10.0)
+        .radius(4.0)
+        .fill(Color::WHITE)
+        .hover_fill(t.surface_muted)
+        .border(1.0, rgb(222, 226, 230))
+        .child(
+            row()
+                .center_y()
+                .gap(5.0)
+                .child(icon(&FILTER_ICON, 12.0).color(t.text))
+                .child(
+                    text(format!("Filters: {filter_summary}"))
+                        .font(bold_chip)
+                        .color(t.text),
+                ),
+        )
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.pages.timeline.filters_open = !s.pages.timeline.filters_open;
+        });
+    let view_buttons = row()
+        .center_y()
+        .gap(0.0)
+        .child(button(
+            "timeline-view-timeline",
+            "Timeline",
+            state.view_mode == TimelineViewMode::Timeline,
+            t,
+            |s, _| {
+                s.pages.timeline.view_mode = TimelineViewMode::Timeline;
+            },
+        ))
+        .child(button(
+            "timeline-view-list",
+            "List",
+            state.view_mode == TimelineViewMode::List,
+            t,
+            |s, _| {
+                s.pages.timeline.view_mode = TimelineViewMode::List;
+            },
+        ));
+    let kebab = el()
+        .key("timeline-swimlanes")
+        .role("button")
+        .label(format!("Swimlane display options: {swimlane_label}"))
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(31.0)
+        .px(6.0)
+        .center()
+        .fill(Color::TRANSPARENT)
+        .child(text("⋮").font(type_::BODY).color(t.text_muted))
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.pages.timeline.swimlane_menu_open = !s.pages.timeline.swimlane_menu_open;
+        });
+    let mut toolbar = row()
+        .w_full()
+        .mt(16.0)
+        .center_y()
+        .gap(7.0)
+        .child(filter_chip)
+        .child(view_buttons)
+        .child(kebab)
+        .child(small_chip(format!("{total_events} Events shown:"), t))
+        .child(spacer());
+    if state.view_mode == TimelineViewMode::Timeline {
+        toolbar = toolbar.child(
+            text("Scroll to zoom, swipe/horizontal-scroll to pan, arrow keys to navigate")
+                .font(type_::SMALL)
+                .color(t.text_muted),
+        );
+    }
+    root = root.child(toolbar);
+    if state.swimlane_menu_open {
+        let mut menu = row().mt(6.0).gap(4.0);
+        for (lane, label) in [
+            (Swimlane::None, "None"),
+            (Swimlane::Category, "Group by category"),
+            (Swimlane::BucketType, "Group by bucket type"),
+        ] {
+            menu = menu.child(button(
+                format!("timeline-swimlane-{label}"),
+                label,
+                state.swimlane == lane,
+                t,
+                move |s, _| {
+                    s.pages.timeline.swimlane = lane;
+                    s.pages.timeline.swimlane_menu_open = false;
+                },
+            ));
+        }
+        root = root.child(menu);
+    }
+
+    if state.filters_open {
+        root = root.child(filter_panel(core, s, &hosts, &clients, t));
+    }
+    if total_events == 0 {
+        root = root.child(
+            warning_alert(
+                "No events match selected criteria. Timeline is not updated.",
+                t,
+            )
+            .mt(8.0),
+        );
+    }
+
+    if state.view_mode == TimelineViewMode::List {
+        let rows_key = timeline_rows_key(&rows, query_start, query_end);
+        root = root.child(event_list(
+            &rows,
+            state,
+            &rows_key,
+            query_start,
+            query_end,
+            t,
+        ));
+    } else {
+        if !state.expanded_groups.is_empty() {
+            root = root.child(button(
+                "timeline-collapse-groups",
+                "Collapse groups",
+                false,
+                t,
+                |s, _| s.pages.timeline.expanded_groups.clear(),
+            ));
+        }
+        // vis-timeline is fluid. Measure the card content width and rebuild the
+        // vector canvas at that width once layout reports it.
+        let fallback_width = 1090.0;
+        let visual_width = if state.visual_width > 10.0 {
+            state.visual_width
+        } else {
+            fallback_width
+        };
+        let visual_frame = el()
+            .key("timeline-visual-frame")
+            .w_full()
+            .child(timeline_canvas(
+                &visual_rows,
+                view_start,
+                view_end,
+                state.swimlane,
+                &state.selected_event,
+                visual_width,
+                t,
+            ))
+            .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
+                if (s.pages.timeline.visual_width - w).abs() > 0.5 {
+                    s.pages.timeline.visual_width = w;
+                }
+            });
+        // vis-timeline still renders its axis/grid when the query is empty.
+        root = root.child(visual_frame.mt(8.0));
+        root = root.child(
+            text("Buckets with no events in the queried range will be hidden.")
+                .font(type_::SMALL.italic())
+                .color(t.text_muted)
+                .mt(5.0),
+        );
+    }
+    if let Some(draft) = &state.edit {
+        root = root.child(timeline_editor_modal(draft, t));
+    }
+    root.on_mount(|s: &mut AppState, _tx: &mut Tx| {
+        if !s.pages.timeline.duration_configured {
+            s.pages.timeline.duration_hours = crate::pages::settings::categories::effective_f64(
+                s,
+                "durationDefault",
+                4.0 * 3600.0,
+            ) / 3600.0;
+            s.pages.timeline.duration_configured = true;
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seconds_ts(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).unwrap()
+    }
+
+    #[test]
+    fn custom_range_pan_moves_viewport_inside_query_without_editing_inputs() {
+        let mut state = State::default();
+        state.last_duration_mode = false;
+        state.range_start = Some(seconds_ts(0));
+        state.range_end = Some(seconds_ts(24 * 3600));
+        state.view_range_start = Some(seconds_ts(3600));
+        state.view_range_end = Some(seconds_ts(23 * 3600));
+        state.range_start_date.text = "2024-01-01".into();
+        pan_timeline_window(&mut state, 4.0 * 3600.0);
+        assert_eq!(state.range_start, Some(seconds_ts(0)));
+        assert_eq!(state.range_end, Some(seconds_ts(24 * 3600)));
+        assert_eq!(state.range_start_date.text, "2024-01-01");
+        assert_eq!(state.view_range_start, Some(seconds_ts(2 * 3600)));
+        assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
+    }
+
+    #[test]
+    fn custom_range_zoom_out_restores_full_queried_interval() {
+        let mut state = State::default();
+        state.last_duration_mode = false;
+        state.range_start = Some(seconds_ts(0));
+        state.range_end = Some(seconds_ts(24 * 3600));
+        state.view_range_start = Some(seconds_ts(6 * 3600));
+        state.view_range_end = Some(seconds_ts(18 * 3600));
+        zoom_timeline_window(&mut state, 4.0, 0.5);
+        assert_eq!(state.view_range_start, Some(seconds_ts(0)));
+        assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
+    }
 }

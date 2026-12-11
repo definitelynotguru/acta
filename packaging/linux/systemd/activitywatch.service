@@ -1,0 +1,15 @@
+[Unit]
+Description=ActivityWatch
+Documentation=https://docs.activitywatch.net/
+After=graphical-session.target
+
+[Service]
+Type=simple
+# Adjust the prefix when the tarball is unpacked somewhere other than /opt.
+ExecStart=/opt/activitywatch/aw-app
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGINT
+
+[Install]
+WantedBy=graphical-session.target

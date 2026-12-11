@@ -1,4 +1,4 @@
-use rune::tok::type_;
+use crate::theme::awtype as type_;
 use rune::{Cx, El, text};
 
 use crate::AppState;

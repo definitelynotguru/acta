@@ -1,22 +1,920 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+use crate::theme::awtype as type_;
+use aw_models::Event;
+use chrono::{Local, Utc};
+use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, hairline, row, spacer, text, text_input};
+use serde_json::json;
 
 use crate::AppState;
-use crate::shell::{page_card, page_title};
+use crate::api::client_for;
+use crate::model::event_seconds;
+use crate::pages::buckets::util;
+use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+#[path = "stopwatch/productivity_ui.rs"]
+mod productivity_ui;
+use productivity_ui::{alert, button, input, outline_button};
+
+const BUCKET_ID: &str = "aw-stopwatch";
+
+/// Draft for the same EventEditor.vue surface used by upstream stopwatch
+/// entries. Values keep their original JSON type so editing does not turn
+/// numbers/bools into strings.
+pub struct StopwatchEdit {
+    pub event_id: i64,
+    pub start: TextEdit,
+    pub end: TextEdit,
+    pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
+    pub error: Option<String>,
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-stopwatch", t)
-        .child(page_title("Stopwatch", t))
-        .child(
-            text("This route is registered but its full upstream implementation is still being ported.")
-                .font(type_::BODY)
-                .color(t.text_muted)
-                .mt(14.0),
+pub struct State {
+    pub label: TextEdit,
+    events: RefCell<Vec<Event>>,
+    error: RefCell<String>,
+    loaded: Cell<bool>,
+    loading: Cell<bool>,
+    pub running_limit: Cell<usize>,
+    pub history_limit: Cell<usize>,
+    pub has_more_running: Cell<bool>,
+    pub has_more_history: Cell<bool>,
+    pub edit: Option<StopwatchEdit>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            label: TextEdit::default(),
+            events: RefCell::new(Vec::new()),
+            error: RefCell::new(String::new()),
+            loaded: Cell::new(false),
+            loading: Cell::new(true),
+            running_limit: Cell::new(100),
+            history_limit: Cell::new(100),
+            has_more_running: Cell::new(false),
+            has_more_history: Cell::new(false),
+            edit: None,
+        }
+    }
+}
+
+fn ensure_bucket(server_url: &str) -> Result<(), String> {
+    let client = client_for(server_url)?;
+    // The upstream uses ensureBucket: creation is idempotent from the UI's perspective,
+    // and an already-existing bucket is success rather than an error.
+    let _ = client.create_bucket_simple(BUCKET_ID, "general.stopwatch");
+    Ok(())
+}
+
+fn parse_event_list(value: serde_json::Value) -> Result<Vec<Event>, String> {
+    serde_json::from_value(value).map_err(|err| format!("invalid stopwatch query events: {err}"))
+}
+
+/// Upstream Stopwatch.vue's filtered sentinel query: running timers and
+/// history are limited independently, with one extra row in each list solely
+/// to determine whether its "Show more" button should render.
+fn query_events(
+    server_url: &str,
+    running_limit: usize,
+    history_limit: usize,
+) -> Result<(Vec<Event>, bool, bool), String> {
+    let client = client_for(server_url)?;
+    let query = format!(
+        "events = query_bucket({});\nRETURN = {{\n  \"running\": limit_events(filter_keyvals(events, \"running\", [true]), {}),\n  \"history\": limit_events(exclude_keyvals(events, \"running\", [true]), {})\n}};",
+        serde_json::to_string(BUCKET_ID).unwrap_or_else(|_| "\"aw-stopwatch\"".into()),
+        running_limit + 1,
+        history_limit + 1,
+    );
+    let start = chrono::DateTime::parse_from_rfc3339("1677-09-22T00:00:00Z")
+        .map_err(|err| err.to_string())?
+        .with_timezone(&Utc);
+    let end = chrono::DateTime::parse_from_rfc3339("2262-04-11T00:00:00Z")
+        .map_err(|err| err.to_string())?
+        .with_timezone(&Utc);
+    let mut results = client
+        .query(&query, vec![(start, end)])
+        .map_err(|err| err.to_string())?;
+    let first = results.pop().unwrap_or(serde_json::Value::Null);
+    let running_all = parse_event_list(
+        first
+            .get("running")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([])),
+    )?;
+    let history_all = parse_event_list(
+        first
+            .get("history")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([])),
+    )?;
+    let has_more_running = running_all.len() > running_limit;
+    let has_more_history = history_all.len() > history_limit;
+    let mut events = running_all
+        .into_iter()
+        .take(running_limit)
+        .collect::<Vec<_>>();
+    events.extend(history_all.into_iter().take(history_limit));
+    Ok((events, has_more_running, has_more_history))
+}
+
+fn load_events(server_url: &str, state: &State) {
+    state.loading.set(true);
+    state.error.borrow_mut().clear();
+    let result = ensure_bucket(server_url).and_then(|_| {
+        query_events(
+            server_url,
+            state.running_limit.get(),
+            state.history_limit.get(),
         )
+    });
+    match result {
+        Ok((events, has_more_running, has_more_history)) => {
+            *state.events.borrow_mut() = events;
+            state.has_more_running.set(has_more_running);
+            state.has_more_history.set(has_more_history);
+        }
+        Err(_) => {
+            *state.error.borrow_mut() = "Unable to load stopwatch timers. Please retry.".into();
+        }
+    }
+    state.loading.set(false);
+    state.loaded.set(true);
+}
+
+fn start_from_input(s: &mut AppState) {
+    let server = s.server_url.clone();
+    let label = s.pages.stopwatch.label.text.clone();
+    if let Err(err) = start_timer(&server, label) {
+        *s.pages.stopwatch.error.borrow_mut() = err;
+    } else {
+        s.pages.stopwatch.label.replace_text("");
+    }
+    load_events(&server, &s.pages.stopwatch);
+}
+
+fn start_timer(server_url: &str, label: String) -> Result<(), String> {
+    ensure_bucket(server_url)?;
+    let data = json!({ "running": true, "label": label })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let event = Event::new(Utc::now(), chrono::Duration::zero(), data);
+    client_for(server_url)?
+        .heartbeat(BUCKET_ID, &event, 1.0)
+        .map_err(|err| err.to_string())
+}
+
+fn stop_timer(server_url: &str, event: &Event) -> Result<(), String> {
+    let mut stopped = event.clone();
+    stopped
+        .data
+        .insert("running".into(), serde_json::Value::Bool(false));
+    stopped.duration = Utc::now() - event.timestamp;
+    client_for(server_url)?
+        .insert_event(BUCKET_ID, &stopped)
+        .map_err(|err| err.to_string())
+}
+
+fn is_running(event: &Event) -> bool {
+    event
+        .data
+        .get("running")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn label_of(event: &Event) -> String {
+    event
+        .data
+        .get("label")
+        .and_then(|value| value.as_str())
+        .filter(|label| !label.is_empty())
+        .unwrap_or("No label")
+        .to_string()
+}
+
+fn draft_from_event(event: &Event) -> StopwatchEdit {
+    let data_fields = event
+        .data
+        .iter()
+        .map(|(key, value)| {
+            let text_value = match value {
+                serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            (key.clone(), TextEdit::new(text_value), value.clone())
+        })
+        .collect();
+    StopwatchEdit {
+        event_id: event.id.unwrap_or(0),
+        start: TextEdit::new(event.timestamp.to_rfc3339()),
+        end: TextEdit::new((event.timestamp + event.duration).to_rfc3339()),
+        data_fields,
+        error: None,
+    }
+}
+
+fn parse_dt(text: &str) -> Result<chrono::DateTime<Utc>, String> {
+    chrono::DateTime::parse_from_rfc3339(text.trim())
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|err| format!("Invalid datetime \"{text}\": {err}"))
+}
+
+fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
+    let start = parse_dt(&draft.start.text)?;
+    let end = parse_dt(&draft.end.text)?;
+    let mut data = serde_json::Map::new();
+    for (key, value_edit, original) in &draft.data_fields {
+        let text = value_edit.text.clone();
+        let value = match original {
+            serde_json::Value::Bool(_) => serde_json::Value::Bool(text.trim() == "true"),
+            serde_json::Value::Number(number) => {
+                if number.is_f64() {
+                    text.trim()
+                        .parse::<f64>()
+                        .map(|value| serde_json::json!(value))
+                        .map_err(|_| format!("Invalid number for {key}"))?
+                } else {
+                    text.trim()
+                        .parse::<i64>()
+                        .map(|value| serde_json::json!(value))
+                        .map_err(|_| format!("Invalid number for {key}"))?
+                }
+            }
+            serde_json::Value::String(_) => serde_json::Value::String(text),
+            _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+        };
+        data.insert(key.clone(), value);
+    }
+    Ok(Event {
+        id: Some(draft.event_id),
+        timestamp: start,
+        duration: end - start,
+        data,
+    })
+}
+
+fn timer_row(event: Event, now: chrono::DateTime<Utc>, t: AwTheme) -> El {
+    let running = is_running(&event);
+    let duration = if running {
+        (now - event.timestamp).num_milliseconds() as f64 / 1000.0
+    } else {
+        event_seconds(&event)
+    };
+    let started = event.timestamp.with_timezone(&Local);
+    let time_text = if running {
+        format!(
+            "Running for {} (started {})",
+            util::friendly_duration(duration),
+            started.format("%H:%M")
+        )
+    } else {
+        format!(
+            "Started {} ({})",
+            util::friendly_time(event.timestamp),
+            util::friendly_duration(duration)
+        )
+    };
+    let label = label_of(&event);
+    let event_for_stop = event.clone();
+    let event_for_restart = event.clone();
+    let event_for_edit = event.clone();
+    let event_id = event.id.unwrap_or(0);
+    row()
+        .key(format!("stopwatch-event-{event_id}"))
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .py(8.0)
+        .hover_fill(t.surface_muted)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(
+                    text(label)
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::BODY
+                        })
+                        .color(t.text),
+                )
+                .child(text(time_text).font(type_::LABEL).color(t.text_muted)),
+        )
+        .child(if running {
+            outline_button(
+                format!("stop-{event_id}"),
+                "■ Stop",
+                true,
+                t,
+                move |s: &mut AppState, _tx| {
+                    let server = s.server_url.clone();
+                    if let Err(err) = stop_timer(&server, &event_for_stop) {
+                        *s.pages.stopwatch.error.borrow_mut() = err;
+                    }
+                    load_events(&server, &s.pages.stopwatch);
+                },
+            )
+        } else {
+            outline_button(
+                format!("restart-{event_id}"),
+                "▶ Start new",
+                true,
+                t,
+                move |s: &mut AppState, _tx| {
+                    let server = s.server_url.clone();
+                    let label = label_of(&event_for_restart);
+                    if let Err(err) = start_timer(&server, label) {
+                        *s.pages.stopwatch.error.borrow_mut() = err;
+                    }
+                    load_events(&server, &s.pages.stopwatch);
+                },
+            )
+        })
+        .child(outline_button(
+            format!("edit-{event_id}"),
+            "✎ Edit",
+            true,
+            t,
+            move |s: &mut AppState, _tx| {
+                let draft = match util::get_event(&s.server_url, BUCKET_ID, event_id) {
+                    Ok(Some(fresh)) => draft_from_event(&fresh),
+                    Ok(None) => StopwatchEdit {
+                        event_id,
+                        error: Some("Failed to load event: event no longer exists".into()),
+                        ..draft_from_event(&event_for_edit)
+                    },
+                    Err(err) => StopwatchEdit {
+                        event_id,
+                        error: Some(err),
+                        ..draft_from_event(&event_for_edit)
+                    },
+                };
+                s.pages.stopwatch.edit = Some(draft);
+            },
+        ))
+}
+
+fn sw_meta_row(label: &'static str, value: impl Into<String>, mono: bool, t: AwTheme) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .py(2.0)
+        .child(
+            text(label)
+                .font(rune::tok::TextStyle::new(13.0, 700.0))
+                .color(t.text)
+                .w(110.0),
+        )
+        .child(
+            text(value.into())
+                .font(if mono {
+                    type_::BODY.mono()
+                } else {
+                    type_::BODY
+                })
+                .color(t.text),
+        )
+}
+
+fn sw_data_editor(
+    field_index: usize,
+    key: &str,
+    value_edit: &TextEdit,
+    original: &serde_json::Value,
+    t: AwTheme,
+) -> El {
+    if matches!(original, serde_json::Value::Bool(_)) {
+        let checked = value_edit.text.trim() == "true";
+        return el()
+            .key(format!("stopwatch-edit-data-{key}"))
+            .role("checkbox")
+            .label(format!("{key} value"))
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w(340.0)
+            .h(31.0)
+            .center_y()
+            .px(4.0)
+            .child(
+                el().size(15.0, 15.0)
+                    .radius(2.0)
+                    .fill(if checked { t.primary } else { t.surface })
+                    .border(1.0, if checked { t.primary } else { t.border })
+                    .center()
+                    .child(if checked {
+                        text("✓").font(type_::LABEL).color(Color::WHITE)
+                    } else {
+                        text("").font(type_::LABEL)
+                    }),
+            )
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                if let Some(draft) = s.pages.stopwatch.edit.as_mut()
+                    && let Some((_, value, _)) = draft.data_fields.get_mut(field_index)
+                {
+                    let next = value.text.trim() != "true";
+                    value.replace_text(if next { "true" } else { "false" });
+                }
+            });
+    }
+    el().w(340.0)
+        .border(1.0, t.border)
+        .radius(3.0)
+        .px(4.0)
+        .child(
+            text_input(value_edit, type_::BODY)
+                .key(format!("stopwatch-edit-data-{key}"))
+                .label(format!("{key} value"))
+                .single_line()
+                .on_edit(move |s: &mut AppState| {
+                    &mut s
+                        .pages
+                        .stopwatch
+                        .edit
+                        .as_mut()
+                        .expect("stopwatch edit draft")
+                        .data_fields[field_index]
+                        .1
+                }),
+        )
+}
+
+fn sw_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        _ => "json",
+    }
+}
+
+fn sw_editor_button(
+    key: &'static str,
+    label: &'static str,
+    fill: Option<Color>,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(12.0)
+        .py(6.0)
+        .radius(4.0)
+        .fill(fill.unwrap_or(t.surface))
+        .hover_fill(t.surface_muted)
+        .border(1.0, t.border)
+        .child(text(label).font(type_::BODY).color(if fill.is_some() {
+            Color::WHITE
+        } else {
+            t.text
+        }))
+        .on_press(on_press)
+}
+
+/// Full EventEditor.vue equivalent for stopwatch entries: timestamps, computed
+/// duration, typed data fields, delete/cancel/save, and error persistence.
+fn editor_modal(draft: &StopwatchEdit, t: AwTheme) -> El {
+    let mut rows = col().px(16.0).py(12.0).gap(4.0);
+    rows = rows.child(sw_meta_row("Bucket", BUCKET_ID, true, t));
+    rows = rows.child(sw_meta_row("ID", draft.event_id.to_string(), false, t));
+    if let Some(err) = &draft.error {
+        rows = rows.child(text(err.clone()).font(type_::BODY).color(t.danger).wrap());
+    }
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .py(2.0)
+            .child(
+                text("Start")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text)
+                    .w(110.0),
+            )
+            .child(
+                el().w(340.0)
+                    .border(1.0, t.border)
+                    .radius(3.0)
+                    .px(4.0)
+                    .child(
+                        text_input(&draft.start, type_::BODY)
+                            .key("stopwatch-edit-start")
+                            .on_edit(|s: &mut AppState| {
+                                &mut s
+                                    .pages
+                                    .stopwatch
+                                    .edit
+                                    .as_mut()
+                                    .expect("stopwatch edit draft")
+                                    .start
+                            }),
+                    ),
+            ),
+    );
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .py(2.0)
+            .child(
+                text("End")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text)
+                    .w(110.0),
+            )
+            .child(
+                el().w(340.0)
+                    .border(1.0, t.border)
+                    .radius(3.0)
+                    .px(4.0)
+                    .child(
+                        text_input(&draft.end, type_::BODY)
+                            .key("stopwatch-edit-end")
+                            .on_edit(|s: &mut AppState| {
+                                &mut s
+                                    .pages
+                                    .stopwatch
+                                    .edit
+                                    .as_mut()
+                                    .expect("stopwatch edit draft")
+                                    .end
+                            }),
+                    ),
+            ),
+    );
+    let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
+        (Ok(start), Ok(end)) => {
+            util::friendly_duration((end - start).num_milliseconds() as f64 / 1000.0)
+        }
+        _ => "?".into(),
+    };
+    rows = rows.child(sw_meta_row("Duration", duration_text, false, t));
+    rows = rows.child(hairline(t.border_light).w_full().my(4.0));
+    rows = rows.child(
+        row()
+            .w_full()
+            .child(
+                text("Key")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text)
+                    .w(110.0),
+            )
+            .child(
+                text("Value")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text),
+            ),
+    );
+    for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+        rows = rows.child(
+            row()
+                .w_full()
+                .center_y()
+                .py(2.0)
+                .child(
+                    text(key.clone())
+                        .font(type_::BODY.mono())
+                        .color(t.text_muted)
+                        .w(110.0),
+                )
+                .child(sw_data_editor(field_index, key, value_edit, original, t))
+                .child(
+                    text(format!(" ({})", sw_type_name(original)))
+                        .font(type_::LABEL)
+                        .color(t.text_muted),
+                ),
+        );
+    }
+
+    let buttons = row()
+        .w_full()
+        .justify_between()
+        .px(16.0)
+        .py(12.0)
+        .child(sw_editor_button(
+            "stopwatch-event-delete",
+            "✕ Delete",
+            Some(t.danger),
+            t,
+            |s, _tx| {
+                let Some(draft) = s.pages.stopwatch.edit.take() else {
+                    return;
+                };
+                let server = s.server_url.clone();
+                if let Err(err) = util::delete_event(&server, BUCKET_ID, draft.event_id) {
+                    let mut failed = draft;
+                    failed.error = Some(err);
+                    s.pages.stopwatch.edit = Some(failed);
+                    return;
+                }
+                load_events(&server, &s.pages.stopwatch);
+            },
+        ))
+        .child(
+            row()
+                .gap(8.0)
+                .child(sw_editor_button(
+                    "stopwatch-event-cancel",
+                    "✕ Cancel",
+                    None,
+                    t,
+                    |s, _tx| {
+                        s.pages.stopwatch.edit = None;
+                    },
+                ))
+                .child(sw_editor_button(
+                    "stopwatch-event-save",
+                    "▣ Save",
+                    Some(t.primary),
+                    t,
+                    |s, _tx| {
+                        let Some(draft) = s.pages.stopwatch.edit.take() else {
+                            return;
+                        };
+                        match build_event(&draft) {
+                            Ok(event) => {
+                                let server = s.server_url.clone();
+                                if let Err(err) = util::save_event(&server, BUCKET_ID, &event) {
+                                    let mut failed = draft;
+                                    failed.error = Some(err);
+                                    s.pages.stopwatch.edit = Some(failed);
+                                    return;
+                                }
+                                load_events(&server, &s.pages.stopwatch);
+                            }
+                            Err(err) => {
+                                let mut failed = draft;
+                                failed.error = Some(err);
+                                s.pages.stopwatch.edit = Some(failed);
+                            }
+                        }
+                    },
+                )),
+        );
+
+    el().key("stopwatch-editor-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .modal(true, |s: &mut AppState| s.pages.stopwatch.edit = None)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.45,
+        })
+        .center()
+        .child(
+            col()
+                .key("stopwatch-editor-dialog")
+                .role("dialog")
+                .label("Edit event")
+                .w(560.0)
+                .radius(6.0)
+                .fill(t.surface)
+                .border(1.0, t.border_light)
+                .child(
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .py(12.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                        .child(text("Edit event").font(type_::H5).color(t.text)),
+                )
+                .child(rows)
+                .child(hairline(t.border_light).w_full())
+                .child(buttons),
+        )
+}
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let state = &s.pages.stopwatch;
+    if !state.loaded.get() && !state.loading.get() {
+        load_events(&s.server_url, state);
+    } else if !state.loaded.get() {
+        // First mounted load. Rune view state is immutable here, so the page keeps
+        // its loaded flag in interior page state and refreshes it exactly once.
+        load_events(&s.server_url, state);
+    }
+
+    let events = state.events.borrow();
+    let running = events
+        .iter()
+        .filter(|event| is_running(event))
+        .take(state.running_limit.get())
+        .cloned()
+        .collect::<Vec<_>>();
+    let stopped = events
+        .iter()
+        .filter(|event| !is_running(event))
+        .take(state.history_limit.get())
+        .cloned()
+        .collect::<Vec<_>>();
+    let error = state.error.borrow().clone();
+    let loading = state.loading.get();
+    drop(events);
+
+    let label_input = input(
+        "stopwatch-label-input",
+        &state.label,
+        "What are you working on?",
+        760.0,
+        t,
+        |s: &mut AppState| &mut s.pages.stopwatch.label,
+    )
+    .on_submit(|s: &mut AppState, _tx: &mut Tx| start_from_input(s));
+
+    let mut page = page_card("page-stopwatch", t)
+        .child(
+            row()
+                .center_y()
+                .gap(7.0)
+                .child(page_title("Stopwatch", t))
+                .child(
+                    text("?")
+                        .font(type_::BODY)
+                        .color(t.text_muted)
+                        .role("button")
+                        .label("About the stopwatch")
+                        .help("Track manually-logged sessions alongside automatic tracking. To see your stopwatch totals on a dashboard, open an Activity view, click Edit view, then Add visualization and pick Top Stopwatch Events."),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .mt(12.0)
+                .center_y()
+                .child(label_input)
+                .child(button(
+                    "stopwatch-start",
+                    "▶ Start",
+                    t.success,
+                    true,
+                    t,
+                    |s: &mut AppState, _tx| start_from_input(s),
+                )),
+        )
+        .child(crate::shell::divider(t).mt(12.0).mb(8.0));
+
+    if !error.is_empty() {
+        page = page.child(alert("danger", error, t)).child(outline_button(
+            "stopwatch-retry",
+            "Retry",
+            true,
+            t,
+            |s: &mut AppState, _tx| {
+                let server = s.server_url.clone();
+                load_events(&server, &s.pages.stopwatch);
+            },
+        ));
+    }
+    if loading {
+        page = page.child(text("Loading...").font(type_::BODY).color(t.text_muted));
+    } else {
+        page = page.child(section_title("Running", t).mt(6.0));
+        if running.is_empty() {
+            page = page.child(
+                text("No stopwatch running. Start one above to track focused work.")
+                    .font(type_::BODY)
+                    .color(t.text_muted)
+                    .mt(6.0),
+            );
+        } else {
+            let now = Utc::now();
+            for event in running {
+                page = page.child(timer_row(event, now, t));
+            }
+        }
+        if state.has_more_running.get() {
+            page = page.child(
+                row()
+                    .w_full()
+                    .mt(10.0)
+                    .child(spacer())
+                    .child(outline_button(
+                        "stopwatch-show-more-running",
+                        "Show more running timers",
+                        true,
+                        t,
+                        |s: &mut AppState, _tx| {
+                            let server = s.server_url.clone();
+                            s.pages
+                                .stopwatch
+                                .running_limit
+                                .set(s.pages.stopwatch.running_limit.get() + 100);
+                            load_events(&server, &s.pages.stopwatch);
+                        },
+                    )),
+            );
+        }
+        if !stopped.is_empty() {
+            page = page.child(section_title("History", t).mt(18.0).mb(4.0));
+            let mut grouped: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+            let now = Utc::now();
+            for event in stopped {
+                grouped
+                    .entry(
+                        event
+                            .timestamp
+                            .with_timezone(&Local)
+                            .format("%Y-%m-%d")
+                            .to_string(),
+                    )
+                    .or_default()
+                    .push(event);
+            }
+            for (date, day_events) in grouped.iter().rev() {
+                page = page.child(text(date).font(type_::LABEL).color(t.text).mt(8.0));
+                for event in day_events {
+                    page = page.child(timer_row(event.clone(), now, t));
+                }
+            }
+            if state.has_more_history.get() {
+                page = page.child(
+                    row()
+                        .w_full()
+                        .mt(10.0)
+                        .child(spacer())
+                        .child(outline_button(
+                            "stopwatch-show-more-history",
+                            "Show more history",
+                            true,
+                            t,
+                            |s: &mut AppState, _tx| {
+                                let server = s.server_url.clone();
+                                s.pages
+                                    .stopwatch
+                                    .history_limit
+                                    .set(s.pages.stopwatch.history_limit.get() + 100);
+                                load_events(&server, &s.pages.stopwatch);
+                            },
+                        )),
+                );
+            }
+        }
+    }
+
+    if let Some(draft) = &state.edit {
+        page = page.child(editor_modal(draft, t));
+    }
+
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_event_json_deserializes() {
+        let events = parse_event_list(serde_json::json!([
+            {
+                "id": 12,
+                "timestamp": "2024-01-01T12:00:00Z",
+                "duration": 2.5,
+                "data": {"running": true, "label": "focus"}
+            }
+        ]))
+        .expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, Some(12));
+        assert!(is_running(&events[0]));
+        assert_eq!(label_of(&events[0]), "focus");
+    }
+
+    #[test]
+    fn editor_preserves_running_bool_when_saving_label() {
+        let draft = StopwatchEdit {
+            event_id: 3,
+            start: TextEdit::new("2024-01-01T12:00:00+00:00"),
+            end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            data_fields: vec![
+                (
+                    "running".into(),
+                    TextEdit::new("false"),
+                    serde_json::json!(true),
+                ),
+                (
+                    "label".into(),
+                    TextEdit::new("changed"),
+                    serde_json::json!("old"),
+                ),
+            ],
+            error: None,
+        };
+        let event = build_event(&draft).expect("event");
+        assert_eq!(event.data.get("running"), Some(&serde_json::json!(false)));
+        assert_eq!(event.data.get("label"), Some(&serde_json::json!("changed")));
+        assert_eq!(event.duration, chrono::Duration::seconds(5));
+    }
 }

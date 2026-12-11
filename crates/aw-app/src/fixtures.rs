@@ -28,8 +28,37 @@ fn bucket(id: &str, kind: &str, client: &str) -> Bucket {
     }
 }
 
+fn query_event(
+    day_start: chrono::DateTime<Utc>,
+    start_minutes: i64,
+    duration_seconds: i64,
+    category: &[&str],
+    app: &str,
+    title: &str,
+) -> Event {
+    let mut data = map(&[("app", app), ("title", title)]);
+    data.insert(
+        "$category".into(),
+        Value::Array(
+            category
+                .iter()
+                .map(|part| Value::String((*part).into()))
+                .collect(),
+        ),
+    );
+    Event::new(
+        day_start + chrono::Duration::minutes(start_minutes),
+        chrono::Duration::seconds(duration_seconds),
+        data,
+    )
+}
+
 pub fn core_fixture() -> CoreData {
-    let (day_start, day_end) = crate::api::local_day_range(chrono::Local::now());
+    let fixture_now = chrono::NaiveDate::from_ymd_opt(2026, 12, 10)
+        .and_then(|date| date.and_hms_opt(12, 0, 0))
+        .and_then(|naive| naive.and_local_timezone(chrono::Local).single())
+        .unwrap_or_else(chrono::Local::now);
+    let (day_start, day_end) = crate::api::local_day_range(fixture_now);
     let window_id = "aw-watcher-window_oracle-host";
     let afk_id = "aw-watcher-afk_oracle-host";
     let mut buckets = HashMap::new();
@@ -38,6 +67,9 @@ pub fn core_fixture() -> CoreData {
         bucket(window_id, "currentwindow", "aw-watcher-window"),
     );
     buckets.insert(afk_id.into(), bucket(afk_id, "afkstatus", "aw-watcher-afk"));
+    let mut stopwatch_bucket = bucket("aw-stopwatch", "general.stopwatch", "aw-webui");
+    stopwatch_bucket.hostname = "unknown".into();
+    buckets.insert("aw-stopwatch".into(), stopwatch_bucket);
 
     let mut cursor = day_start + chrono::Duration::minutes(7 * 60 + 30);
     let specs = [
@@ -79,24 +111,152 @@ pub fn core_fixture() -> CoreData {
     events_by_bucket.insert(window_id.into(), window_events);
     events_by_bucket.insert(afk_id.into(), afk_events);
 
+    let activitywatch = ["Work", "Programming", "ActivityWatch"];
+    let uncategorized = ["Uncategorized"];
+    let comms = ["Comms", "IM"];
+    let media = ["Media", "Music"];
+    let app_events = vec![
+        query_event(
+            day_start,
+            7 * 60 + 30,
+            3240,
+            &activitywatch,
+            "Code",
+            "activitywatch-rune - main.rs",
+        ),
+        query_event(
+            day_start,
+            9 * 60 + 10,
+            1920,
+            &activitywatch,
+            "Google Chrome",
+            "ActivityWatch documentation",
+        ),
+        query_event(
+            day_start,
+            10 * 60 + 15,
+            1500,
+            &uncategorized,
+            "Terminal",
+            "cargo test --workspace",
+        ),
+        query_event(
+            day_start,
+            9 * 60 + 45,
+            1140,
+            &uncategorized,
+            "Figma",
+            "Design review",
+        ),
+        query_event(
+            day_start,
+            10 * 60 + 50,
+            900,
+            &comms,
+            "Slack",
+            "#engineering",
+        ),
+        query_event(
+            day_start,
+            11 * 60 + 8,
+            720,
+            &media,
+            "Spotify",
+            "Focus playlist",
+        ),
+    ];
+    let title_events = app_events.clone();
+    let cat_events = vec![
+        query_event(
+            day_start,
+            7 * 60 + 30,
+            5160,
+            &activitywatch,
+            "Code",
+            "activitywatch-rune - main.rs",
+        ),
+        query_event(
+            day_start,
+            9 * 60 + 45,
+            2640,
+            &uncategorized,
+            "Figma",
+            "Design review",
+        ),
+        query_event(
+            day_start,
+            10 * 60 + 50,
+            900,
+            &comms,
+            "Slack",
+            "#engineering",
+        ),
+        query_event(
+            day_start,
+            11 * 60 + 8,
+            720,
+            &media,
+            "Spotify",
+            "Focus playlist",
+        ),
+    ];
+    let mut active_events = Vec::new();
+    for start_minutes in [420, 470, 520, 570, 620, 670, 720] {
+        active_events.push(Event::new(
+            day_start + chrono::Duration::minutes(start_minutes),
+            chrono::Duration::minutes(42),
+            Map::new(),
+        ));
+    }
+    let app_events_json = serde_json::to_value(&app_events).expect("fixture events");
+    let title_events_json = serde_json::to_value(&title_events).expect("fixture events");
+    let cat_events_json = serde_json::to_value(&cat_events).expect("fixture events");
+    let active_events_json = serde_json::to_value(&active_events).expect("fixture events");
+    let classes_json = crate::pages::settings::categories::default_classes()
+        .iter()
+        .map(|class| class.to_json())
+        .collect::<Vec<_>>();
+
     CoreData {
         server_version: "v0.14.0 (rust)".into(),
-        hostname: "oracle-host".into(),
+        hostname: aw_server_upstream::hostname::hostname_string(),
         device_id: "oracle-device".into(),
         testing: true,
         profile: "testing".into(),
         buckets,
         events_by_bucket,
+        event_errors: HashMap::new(),
+        activity_query: json!({
+            "browser": {"domains": [], "duration": 0.0, "titles": [], "urls": []},
+            "stopwatch": {"stopwatch_events": []},
+            "window": {
+                "active_events": active_events_json,
+                "app_cat_events": app_events_json,
+                "app_events": app_events_json,
+                "cat_events": cat_events_json,
+                "duration": 9420.0,
+                "raw_duration": 11100.0,
+                "title_events": title_events_json,
+            }
+        }),
+        editor_query: serde_json::Value::Null,
         settings: json!({
             "theme": "light",
             "startOfDay": "04:00",
-            "classes": [
-                {"id": 1, "name": ["Work"], "rule": {"type": "regex", "regex": "Code|Terminal"}, "data": {"color": "#2dd36f"}},
-                {"id": 2, "name": ["Comms"], "rule": {"type": "regex", "regex": "Slack"}, "data": {"color": "#54d1ea"}},
-                {"id": 3, "name": ["Media"], "rule": {"type": "regex", "regex": "Spotify"}, "data": {"color": "#ffd166"}}
-            ]
+            "classes": classes_json
         }),
         day_start,
         day_end,
+        query_hosts: vec!["oracle-host".into()],
+        availability: crate::model::HostAvailability {
+            window: true,
+            browser: false,
+            editor: false,
+            android: false,
+            active: true,
+            ios: false,
+            category: true,
+            stopwatch: true,
+        },
     }
 }

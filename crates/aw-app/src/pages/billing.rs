@@ -1,22 +1,617 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use crate::theme::awtype as type_;
+use aw_models::Event;
+use chrono::{Datelike, Local, TimeZone, Utc};
+use rune::{Cx, El, TextEdit, col, el, row, text};
+use serde_json::json;
 
 use crate::AppState;
+use crate::api::client_for;
+use crate::model::{event_seconds, format_duration};
 use crate::shell::{page_card, page_title};
-use crate::theme::AwTheme;
+use crate::theme::{AwTheme, rgb};
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+#[path = "stopwatch/productivity_ui.rs"]
+mod productivity_ui;
+use productivity_ui::{
+    alert, button, help_text, input, outline_button, save_text_file, select_menu, small_heading,
+    table_header, table_row,
+};
+
+#[derive(Clone)]
+struct BillingRow {
+    category: String,
+    depth: usize,
+    duration: f64,
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-billing", t)
-        .child(page_title("Billing", t))
+pub struct State {
+    pub selected_hosts: Vec<String>,
+    pub hosts_initialized: bool,
+    pub date_range: usize,
+    pub default_rate: TextEdit,
+    pub rate_overrides: BTreeMap<String, TextEdit>,
+    rows: RefCell<Vec<BillingRow>>,
+    total_duration: RefCell<f64>,
+    error: RefCell<String>,
+    loading: RefCell<bool>,
+    period: RefCell<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let default_rate = TextEdit::new("0");
+        Self {
+            selected_hosts: Vec::new(),
+            hosts_initialized: false,
+            date_range: 0,
+            default_rate,
+            rate_overrides: BTreeMap::new(),
+            rows: RefCell::new(Vec::new()),
+            total_duration: RefCell::new(0.0),
+            error: RefCell::new(String::new()),
+            loading: RefCell::new(false),
+            period: RefCell::new(String::new()),
+        }
+    }
+}
+
+fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, String)> {
+    let mut window = None;
+    let mut afk = None;
+    for bucket in core.buckets.values() {
+        if bucket.hostname == host {
+            if bucket._type == "currentwindow"
+                && !bucket.id.starts_with("aw-watcher-android")
+                && window.is_none()
+            {
+                window = Some(bucket.id.clone());
+            }
+            if bucket._type == "afkstatus" && afk.is_none() {
+                afk = Some(bucket.id.clone());
+            }
+        }
+    }
+    Some((window?, afk?))
+}
+
+fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
+    let classes = settings
+        .get("classes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    serde_json::Value::Array(
+        classes
+            .into_iter()
+            .map(|class| {
+                json!([
+                    class
+                        .get("name")
+                        .cloned()
+                        .unwrap_or_else(|| json!(["Uncategorized"])),
+                    class
+                        .get("rule")
+                        .cloned()
+                        .unwrap_or_else(|| json!({"type":"none"}))
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn local_time(date: chrono::NaiveDate, end: bool) -> Option<chrono::DateTime<Utc>> {
+    let naive = if end {
+        date.and_hms_opt(23, 59, 59)?
+    } else {
+        date.and_hms_opt(0, 0, 0)?
+    };
+    Some(
+        Local
+            .from_local_datetime(&naive)
+            .single()?
+            .with_timezone(&Utc),
+    )
+}
+
+fn period(date_range: usize) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
+    let today = Local::now().date_naive();
+    let start_date = match date_range {
+        1 => today - chrono::Duration::days(29),
+        2 => today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64),
+        3 => today - chrono::Duration::days(6),
+        _ => today.with_day(1).unwrap_or(today),
+    };
+    Some((local_time(start_date, false)?, local_time(today, true)?))
+}
+
+fn calculate(s: &mut AppState) {
+    if !s.pages.billing.hosts_initialized {
+        let supported = s.core_ready().map(|core| {
+            core.hostnames()
+                .into_iter()
+                .filter(|host| host_buckets(core, host).is_some())
+                .collect::<Vec<_>>()
+        });
+        if let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) {
+            s.pages.billing.selected_hosts = supported;
+            s.pages.billing.hosts_initialized = true;
+        }
+    }
+    let state = &s.pages.billing;
+    state.loading.replace(true);
+    state.error.borrow_mut().clear();
+    let result = (|| -> Result<(Vec<BillingRow>, f64, String), String> {
+        let core = s
+            .core_ready()
+            .ok_or_else(|| "The request failed.".to_string())?;
+        if state.selected_hosts.is_empty() {
+            return Err("Please select at least one host.".into());
+        }
+        let mut host_buckets_selected = Vec::new();
+        let mut unsupported = Vec::new();
+        for host in &state.selected_hosts {
+            if let Some(pair) = host_buckets(core, host) {
+                host_buckets_selected.push(pair);
+            } else {
+                unsupported.push(host.clone());
+            }
+        }
+        if host_buckets_selected.is_empty() {
+            return Err(format!(
+                "No supported hosts (require aw-watcher-afk): {}",
+                unsupported.join(", ")
+            ));
+        }
+        let categories = classes_for_query(&core.settings)
+            .to_string()
+            .replace("\\\\", "\\");
+        let mut query = String::new();
+        for (index, (window, afk)) in host_buckets_selected.iter().enumerate() {
+            query.push_str(&format!(
+                "events_{index} = flood(query_bucket({window:?}));\nnot_afk_{index} = flood(query_bucket({afk:?}));\nnot_afk_{index} = filter_keyvals(not_afk_{index}, \"status\", [\"not-afk\"]);\nevents_{index} = filter_period_intersect(events_{index}, not_afk_{index});\nevents_{index} = categorize(events_{index}, {categories});\n"
+            ));
+        }
+        query.push_str("events = [];\n");
+        for index in 0..host_buckets_selected.len() {
+            query.push_str(&format!(
+                "events = union_no_overlap(events, events_{index});\n"
+            ));
+        }
+        query.push_str("duration = sum_durations(events);\nRETURN = {\"events\": events, \"duration\": duration};");
+        let (start, end) =
+            period(state.date_range).ok_or_else(|| "Invalid date range".to_string())?;
+        let results = client_for(&s.server_url)?
+            .query(&query, vec![(start, end)])
+            .map_err(|err| err.to_string())?;
+        let result = results.into_iter().next().unwrap_or_else(|| json!({}));
+        let events = result
+            .get("events")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
+            .unwrap_or_default();
+        let mut totals: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+        for event in &events {
+            let parts = event
+                .data
+                .get("$category")
+                .and_then(|v| v.as_array())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|| vec!["Uncategorized".into()]);
+            let key = parts.join(" > ");
+            let entry = totals
+                .entry(key)
+                .or_insert((parts.len().saturating_sub(1), 0.0));
+            entry.1 += event_seconds(event);
+        }
+        let rows = totals
+            .into_iter()
+            .map(|(category, (depth, duration))| BillingRow {
+                category,
+                depth,
+                duration,
+            })
+            .collect::<Vec<_>>();
+        let total = result
+            .get("duration")
+            .and_then(|v| v.as_f64())
+            .unwrap_or_else(|| rows.iter().map(|r| r.duration).sum());
+        let label = format!(
+            "{} – {}",
+            start.with_timezone(&Local).format("%b %-d"),
+            end.with_timezone(&Local).format("%b %-d, %Y")
+        );
+        Ok((rows, total, label))
+    })();
+    let mut row_categories = Vec::new();
+    match result {
+        Ok((rows, total, label)) => {
+            row_categories = rows
+                .iter()
+                .map(|row| row.category.clone())
+                .collect::<Vec<_>>();
+            *state.rows.borrow_mut() = rows;
+            *state.total_duration.borrow_mut() = total;
+            *state.period.borrow_mut() = label;
+        }
+        Err(err) => *state.error.borrow_mut() = format!("Error loading data: {err}"),
+    }
+    state.loading.replace(false);
+    for category in row_categories {
+        s.pages
+            .billing
+            .rate_overrides
+            .entry(category)
+            .or_insert_with(|| TextEdit::new(""));
+    }
+}
+
+fn parse_rate(text: &str) -> f64 {
+    text.trim().parse::<f64>().unwrap_or(0.0).max(0.0)
+}
+
+fn effective_rate(state: &State, category: &str, default_rate: f64) -> f64 {
+    state
+        .rate_overrides
+        .get(category)
+        .filter(|edit| !edit.text.trim().is_empty())
+        .map(|edit| parse_rate(&edit.text))
+        .unwrap_or(default_rate)
+}
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let state = &s.pages.billing;
+    let hosts = s
+        .core_ready()
+        .map(|core| {
+            core.hostnames()
+                .into_iter()
+                .filter(|host| host_buckets(core, host).is_some())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let host_options: Vec<&'static str> = hosts
+        .iter()
+        .map(|h| Box::leak(h.clone().into_boxed_str()) as &'static str)
+        .collect();
+    let host_options = if host_options.is_empty() {
+        vec!["unknown"]
+    } else {
+        host_options
+    };
+    let rows = state.rows.borrow().clone();
+    let error = state.error.borrow().clone();
+    let loading = *state.loading.borrow();
+    let total_duration = *state.total_duration.borrow();
+    let period_label = state.period.borrow().clone();
+    let rate = parse_rate(&state.default_rate.text);
+    let total_amount = rows
+        .iter()
+        .map(|row| row.duration / 3600.0 * effective_rate(state, &row.category, rate))
+        .sum::<f64>();
+    let mut export_csv = String::from("# Billable Hours Export\n");
+    export_csv.push_str(&format!(
+        "# Period: {}\n",
+        period_label.replace(" – ", " to ")
+    ));
+    export_csv.push_str("\nCategory,Hours,Rate ($/h),Amount ($)\n");
+    for row_data in &rows {
+        let row_rate = effective_rate(state, &row_data.category, rate);
+        let amount = row_data.duration / 3600.0 * row_rate;
+        export_csv.push_str(&format!(
+            "\"{}\",{:.2},{},{}\n",
+            row_data.category.replace('"', "\"\""),
+            row_data.duration / 3600.0,
+            if row_rate > 0.0 {
+                format!("{row_rate:.2}")
+            } else {
+                String::new()
+            },
+            if amount > 0.0 {
+                format!("{amount:.2}")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    export_csv.push_str(&format!(
+        "\n\"TOTAL\",{:.2},,{}",
+        total_duration / 3600.0,
+        if total_amount > 0.0 {
+            format!("{total_amount:.2}")
+        } else {
+            String::new()
+        }
+    ));
+
+    let mut page = page_card("page-billing", t)
+        .child(page_title("Billable Hours Export", t))
         .child(
-            text("This route is registered but its full upstream implementation is still being ported.")
+            row()
+                .w_full()
+                .items_start()
+                .gap(28.0)
+                .mt(8.0)
+                .child(
+                    col()
+                        .w(300.0)
+                        .gap(4.0)
+                        .child(small_heading("Hosts", t))
+                        .child({
+                            let mut list = col().w_full();
+                            for (index, host) in host_options.iter().enumerate() {
+                                let host_name = (*host).to_string();
+                                let selected = state.selected_hosts.iter().any(|h| h == &host_name);
+                                list = list.child(
+                                    el().key(format!("billing-host-{index}"))
+                                        .w_full()
+                                        .h(24.0)
+                                        .px(6.0)
+                                        .center_y()
+                                        .role("button")
+                                        .label(format!("Toggle host {host_name}"))
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .fill(if selected {
+                                            rgb(222, 222, 222)
+                                        } else {
+                                            t.surface
+                                        })
+                                        .cursor(rune::Cursor::Pointer)
+                                        .child(
+                                            text(format!(
+                                                "{} {}",
+                                                if selected { "☑" } else { "☐" },
+                                                *host
+                                            ))
+                                            .font(type_::BODY)
+                                            .color(t.text),
+                                        )
+                                        .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                                            let selected_hosts =
+                                                &mut s.pages.billing.selected_hosts;
+                                            if let Some(position) =
+                                                selected_hosts.iter().position(|h| h == &host_name)
+                                            {
+                                                selected_hosts.remove(position);
+                                            } else {
+                                                selected_hosts.push(host_name.clone());
+                                            }
+                                        }),
+                                );
+                            }
+                            el().w_full()
+                                .h(70.0)
+                                .radius(4.0)
+                                .border(1.0, t.border)
+                                .fill(t.surface)
+                                .child(list)
+                        })
+                        .child(help_text("Select devices to include", t)),
+                )
+                .child(
+                    col()
+                        .w(330.0)
+                        .gap(4.0)
+                        .child(small_heading("Date Range", t))
+                        .child(select_menu(
+                            "billing-range-select",
+                            ["This month", "Last 30 days", "This week", "Last 7 days"]
+                                [state.date_range.min(3)],
+                            330.0,
+                            vec![
+                                ("0".into(), "This month".into()),
+                                ("1".into(), "Last 30 days".into()),
+                                ("2".into(), "This week".into()),
+                                ("3".into(), "Last 7 days".into()),
+                            ],
+                            state.date_range.min(3).to_string(),
+                            t,
+                            |s: &mut AppState, picked, _tx| {
+                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
+                                {
+                                    s.pages.billing.date_range = index;
+                                }
+                            },
+                        )),
+                )
+                .child(
+                    col()
+                        .w(210.0)
+                        .gap(4.0)
+                        .child(small_heading("Hourly Rate (optional)", t))
+                        .child(
+                            row()
+                                .center_y()
+                                .child(
+                                    el().w(28.0)
+                                        .h(38.0)
+                                        .center()
+                                        .border(1.0, t.border)
+                                        .fill(t.surface_muted)
+                                        .child(text("$").font(type_::BODY).color(t.text_muted)),
+                                )
+                                .child(input(
+                                    "billing-rate",
+                                    &state.default_rate,
+                                    "0",
+                                    105.0,
+                                    t,
+                                    |s: &mut AppState| &mut s.pages.billing.default_rate,
+                                )),
+                        )
+                        .child(help_text(
+                            "Default rate applied to all categories. Override per row below.",
+                            t,
+                        )),
+                ),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .mt(12.0)
+                .child(button(
+                    "billing-calculate",
+                    "⟳ Calculate Hours",
+                    t.primary,
+                    !loading,
+                    t,
+                    |s: &mut AppState, _tx| calculate(s),
+                ))
+                .child(outline_button(
+                    "billing-export-csv",
+                    "⇩ Export CSV",
+                    !rows.is_empty(),
+                    t,
+                    move |_s, tx| {
+                        save_text_file(tx, "billable-hours.csv", "csv", export_csv.clone())
+                    },
+                )),
+        );
+
+    if loading {
+        page = page.child(
+            text("Loading...")
                 .font(type_::BODY)
                 .color(t.text_muted)
-                .mt(14.0),
-        )
+                .mt(12.0),
+        );
+    }
+    if !error.is_empty() {
+        page = page.child(alert("danger", error, t));
+    }
+    if !rows.is_empty() && !loading {
+        let mut summary = format!(
+            "Period: {period_label} · Total: {}",
+            format_duration(total_duration)
+        );
+        if rate > 0.0 {
+            summary.push_str(&format!(" · Est. Total: ${total_amount:.2}"));
+        }
+        page = page
+            .child(
+                text(summary)
+                    .font(type_::LABEL)
+                    .color(t.text_muted)
+                    .mt(12.0)
+                    .mb(5.0),
+            )
+            .child(table_header(
+                &[
+                    ("Category", 470.0, false),
+                    ("Hours", 120.0, true),
+                    ("Rate ($/h)", 120.0, true),
+                    ("Amount", 120.0, true),
+                ],
+                t,
+            ));
+        for (index, row_data) in rows.iter().enumerate() {
+            let label = format!(
+                "{}{}",
+                if row_data.depth > 0 { "↳ " } else { "" },
+                row_data.category
+            );
+            let hours = format!("{:.2}", row_data.duration / 3600.0);
+            let row_rate = effective_rate(state, &row_data.category, rate);
+            let rate_text = if row_rate > 0.0 {
+                format!("{row_rate:.2}")
+            } else {
+                "0.00".into()
+            };
+            let amount = row_data.duration / 3600.0 * row_rate;
+            let amount_text = if amount > 0.0 {
+                format!("${amount:.2}")
+            } else {
+                "—".into()
+            };
+            let category_key = row_data.category.clone();
+            let input_key: &'static str =
+                Box::leak(format!("billing-row-rate-{index}").into_boxed_str());
+            let rate_cell: El = if let Some(edit) = state.rate_overrides.get(&row_data.category) {
+                input(
+                    input_key,
+                    edit,
+                    "default",
+                    90.0,
+                    t,
+                    move |s: &mut AppState| {
+                        s.pages
+                            .billing
+                            .rate_overrides
+                            .entry(category_key.clone())
+                            .or_insert_with(|| TextEdit::new(""))
+                    },
+                )
+            } else {
+                el().child(text(rate_text).font(type_::BODY).color(t.text).w(90.0))
+            };
+            page = page.child(
+                row()
+                    .key(format!("billing-row-{index}"))
+                    .w_full()
+                    .h(42.0)
+                    .center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                    .child(text(label).font(type_::BODY).color(t.text).w(470.0))
+                    .child(text(hours).font(type_::BODY).color(t.text).w(120.0))
+                    .child(el().w(120.0).center_y().child(rate_cell))
+                    .child(text(amount_text).font(type_::BODY).color(t.text).w(120.0)),
+            );
+        }
+        let hours = format!("{:.2}", total_duration / 3600.0);
+        let amount = if total_amount > 0.0 {
+            format!("${total_amount:.2}")
+        } else {
+            "—".into()
+        };
+        page = page.child(table_row(
+            "billing-total".into(),
+            &[
+                ("Total", 470.0, false),
+                (&hours, 120.0, true),
+                ("—", 120.0, true),
+                (&amount, 120.0, true),
+            ],
+            t,
+        ));
+    }
+    let supported_hosts = hosts.clone();
+    page.on_mount(move |s: &mut AppState, _tx: &mut rune::Tx| {
+        let state = &mut s.pages.billing;
+        if !state.hosts_initialized && !supported_hosts.is_empty() {
+            state.selected_hosts = supported_hosts.clone();
+            state.hosts_initialized = true;
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{State, effective_rate, parse_rate};
+    use rune::TextEdit;
+
+    #[test]
+    fn rates_are_nonnegative_and_invalid_input_falls_back_to_zero() {
+        assert_eq!(parse_rate("12.5"), 12.5);
+        assert_eq!(parse_rate("bad"), 0.0);
+        assert_eq!(parse_rate("-5"), 0.0);
+    }
+
+    #[test]
+    fn category_rate_override_wins_over_default() {
+        let mut state = State::default();
+        state
+            .rate_overrides
+            .insert("Work".into(), TextEdit::new("75"));
+        assert_eq!(effective_rate(&state, "Work", 50.0), 75.0);
+        assert_eq!(effective_rate(&state, "Other", 50.0), 50.0);
+    }
 }

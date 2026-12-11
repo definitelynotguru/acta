@@ -1,22 +1,1824 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+pub mod controls;
 
-use crate::AppState;
-use crate::shell::{page_card, page_title};
+use std::cell::{Cell, RefCell};
+
+use crate::theme::awtype as type_;
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
+use rune::tok::TextStyle;
+use rune::{col, el, row, text, text_input, Cx, El, Key, ScrollSpec, TextEdit, Tx};
+use rune_kit::{
+    ControlSize, DateField, DateFieldState, DateOrder, DateValue, Kit, Select, SelectAppearance,
+    SelectOption, SelectState,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
+use crate::AppState;
+use controls::{
+    alert, button, editor_box, field_box, form_label, icon_button, icon_chip, rule, small_button,
+    summary_chart, timeline_chart, ButtonKind, AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH,
+};
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
+window_events = query_bucket(find_bucket("aw-watcher-window_"));
+window_events = filter_period_intersect(window_events, filter_keyvals(afk_events, "status", ["not-afk"]));
+merged_events = merge_events_by_keys(window_events, ["app", "title"]);
+merged_events = categorize(merged_events, __CATEGORIES__);
+RETURN = sort_by_duration(merged_events);"#;
+
+pub fn date_value(date: NaiveDate) -> Option<DateValue> {
+    DateValue::new(date.year(), date.month() as u8, date.day() as u8)
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-query", t)
+pub fn naive_date(value: DateValue) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(value.year(), value.month() as u32, value.day() as u32)
+}
+
+pub fn parse_date_field(value: Option<DateValue>) -> Result<chrono::DateTime<Utc>, String> {
+    let Some(value) = value else {
+        return Err("Invalid date. Use the date picker or complete every date segment.".into());
+    };
+    let date = naive_date(value).ok_or_else(|| "Invalid date.".to_string())?;
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| "Invalid date.".to_string())?;
+    Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|dt| dt.with_timezone(&Utc))
+        .ok_or_else(|| "The selected date cannot be resolved in local time.".to_string())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedQuery {
+    pub id: String,
+    pub name: String,
+    pub query_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_day_offset: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_day_offset: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_offset: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_offset: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+}
+
+pub struct State {
+    pub query_code: TextEdit,
+    pub startdate: DateFieldState,
+    pub enddate: DateFieldState,
+    pub event_type: String,
+    pub events: Option<Value>,
+    pub error: String,
+    pub saved_query_error: String,
+    pub selected_saved_query_id: String,
+    pub saved_queries: RefCell<Vec<SavedQuery>>,
+    pub saved_loaded: Cell<bool>,
+    pub saved_select_state: SelectState,
+    pub vis_method: String,
+    pub vis_select_state: SelectState,
+    pub summary_key: TextEdit,
+    pub event_list_expanded: bool,
+    pub event_list_limit: usize,
+    pub show_save_panel: bool,
+    pub save_query_name: TextEdit,
+    pub save_query_draft: Option<SavedQuery>,
+    pub show_rename_panel: bool,
+    pub rename_query_name: TextEdit,
+    pub rename_query_target: Option<SavedQuery>,
+    pub confirm_update: bool,
+    pub confirm_delete: bool,
+    pub delete_query_target: Option<SavedQuery>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let today = Local::now().date_naive();
+        let tomorrow = today + chrono::Duration::days(1);
+        Self {
+            query_code: TextEdit::new(DEFAULT_QUERY),
+            startdate: DateFieldState::new(date_value(today)),
+            enddate: DateFieldState::new(date_value(tomorrow)),
+            event_type: "currentwindow".into(),
+            events: Some(json!([])),
+            error: String::new(),
+            saved_query_error: String::new(),
+            selected_saved_query_id: String::new(),
+            saved_queries: RefCell::new(Vec::new()),
+            saved_loaded: Cell::new(false),
+            saved_select_state: SelectState::default(),
+            vis_method: "eventlist".into(),
+            vis_select_state: SelectState::default(),
+            summary_key: TextEdit::new("title"),
+            event_list_expanded: false,
+            event_list_limit: 100,
+            show_save_panel: false,
+            save_query_name: TextEdit::new(""),
+            save_query_draft: None,
+            show_rename_panel: false,
+            rename_query_name: TextEdit::new(""),
+            rename_query_target: None,
+            confirm_update: false,
+            confirm_delete: false,
+            delete_query_target: None,
+        }
+    }
+}
+
+pub fn querystr_to_array(querystr: &str) -> Vec<String> {
+    crate::canonical_queries::querystr_to_array(querystr)
+}
+
+pub fn parse_day(value: &str) -> Result<chrono::DateTime<Utc>, String> {
+    let date = NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .map_err(|_| format!("Invalid date '{value}'. Use YYYY-MM-DD."))?;
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| format!("Invalid date '{value}'"))?;
+    Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|dt| dt.with_timezone(&Utc))
+        .ok_or_else(|| format!("The date '{value}' cannot be resolved in local time."))
+}
+
+fn sorted_saved_queries(state: &State) -> Vec<SavedQuery> {
+    let mut queries = state.saved_queries.borrow().clone();
+    queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    queries
+}
+
+fn load_saved_queries_if_needed(s: &AppState) {
+    let state = &s.pages.query;
+    if state.saved_loaded.get() {
+        return;
+    }
+    // Use the already-polled settings snapshot rather than issuing a synchronous
+    // settings request while composing the view. Missing means first-run empty.
+    let Some(core) = s.core_ready() else {
+        return;
+    };
+    state.saved_loaded.set(true);
+    if let Some(value) = core.settings.get("saved_queries") {
+        if let Ok(mut queries) = serde_json::from_value::<Vec<SavedQuery>>(value.clone()) {
+            queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+            *state.saved_queries.borrow_mut() = queries;
+        }
+    }
+}
+
+fn persist_saved_queries(s: &mut AppState, queries: Vec<SavedQuery>) -> bool {
+    let mut queries = queries;
+    queries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    let result = crate::api::client_for(&s.server_url).and_then(|client| {
+        client
+            .set_setting("saved_queries", &json!(queries))
+            .map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(()) => {
+            *s.pages.query.saved_queries.borrow_mut() = queries;
+            s.pages.query.saved_query_error.clear();
+            true
+        }
+        Err(err) => {
+            log::warn!("failed to save query presets: {err}");
+            s.pages.query.saved_query_error = "Failed to save query presets.".into();
+            false
+        }
+    }
+}
+
+fn day_offset(_saved: &SavedQuery, day: Option<i64>, legacy: Option<i64>, default: i64) -> i64 {
+    day.or_else(|| legacy.map(|hours| (hours as f64 / 24.0).round() as i64))
+        .unwrap_or(default)
+}
+
+pub fn load_selected_query(s: &mut AppState) {
+    let selected_id = s.pages.query.selected_saved_query_id.clone();
+    let Some(saved) = s
+        .pages
+        .query
+        .saved_queries
+        .borrow()
+        .iter()
+        .find(|q| q.id == selected_id)
+        .cloned()
+    else {
+        return;
+    };
+    let today = Local::now().date_naive();
+    let start_offset = day_offset(&saved, saved.start_day_offset, saved.start_offset, 0);
+    let end_offset = day_offset(&saved, saved.end_day_offset, saved.end_offset, -1);
+    s.pages
+        .query
+        .query_code
+        .replace_text(saved.query_code.clone());
+    s.pages.query.event_type = saved
+        .event_type
+        .clone()
+        .unwrap_or_else(|| "currentwindow".into());
+    s.pages
+        .query
+        .startdate
+        .set_value(date_value(today - chrono::Duration::days(start_offset)));
+    s.pages
+        .query
+        .enddate
+        .set_value(date_value(today - chrono::Duration::days(end_offset)));
+    s.pages.query.saved_query_error.clear();
+}
+
+fn build_saved_query(s: &AppState, id: String, name: String) -> SavedQuery {
+    let today = Local::now().date_naive();
+    let start = s
+        .pages
+        .query
+        .startdate
+        .value()
+        .and_then(naive_date)
+        .unwrap_or(today);
+    let end = s
+        .pages
+        .query
+        .enddate
+        .value()
+        .and_then(naive_date)
+        .unwrap_or(today);
+    SavedQuery {
+        id,
+        name: name.trim().into(),
+        query_code: s.pages.query.query_code.text.clone(),
+        start_day_offset: Some((today - start).num_days()),
+        end_day_offset: Some((today - end).num_days()),
+        start_offset: None,
+        end_offset: None,
+        event_type: Some(s.pages.query.event_type.clone()),
+    }
+}
+
+fn default_saved_query_name(query_code: &str) -> String {
+    query_code
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(60).collect())
+        .unwrap_or_else(|| format!("Query {}", Local::now().format("%Y-%m-%d")))
+}
+
+fn build_saved_query_id(name: &str, existing: &[String]) -> String {
+    let mut base = String::new();
+    let mut dash = false;
+    for ch in name.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            base.push(ch);
+            dash = false;
+        } else if !dash && !base.is_empty() {
+            base.push('-');
+            dash = true;
+        }
+    }
+    while base.ends_with('-') {
+        base.pop();
+    }
+    if base.is_empty() {
+        base = "saved-query".into();
+    }
+    let mut candidate = base.clone();
+    let mut suffix = 2;
+    while existing.iter().any(|id| id == &candidate) {
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+pub fn execute_query(s: &mut AppState) {
+    let mut query = s.pages.query.query_code.text.clone();
+    if query.contains("__CATEGORIES__") {
+        let categories = s
+            .core_ready()
+            .map(|core| crate::api::classes_for_query_from_settings(&core.settings))
+            .or_else(|| {
+                crate::api::client_for(&s.server_url)
+                    .and_then(|client| crate::api::get_settings_json(&client))
+                    .ok()
+                    .map(|settings| crate::api::classes_for_query_from_settings(&settings))
+            })
+            .unwrap_or_default();
+        if categories.is_empty() {
+            s.pages.query.error =
+                "__CATEGORIES__ was used in query but no categories have been defined yet.".into();
+            return;
+        }
+        query = query.replace(
+            "__CATEGORIES__",
+            &serde_json::to_string(&categories).unwrap_or_else(|_| "[]".into()),
+        );
+    }
+    let (start, end) = match (
+        parse_date_field(s.pages.query.startdate.value()),
+        parse_date_field(s.pages.query.enddate.value()),
+    ) {
+        (Ok(start), Ok(end)) => (start, end),
+        (Err(err), _) | (_, Err(err)) => {
+            s.pages.query.error = err;
+            return;
+        }
+    };
+    // The Rust client API accepts one newline-delimited string and splits it
+    // server-bound lines, while upstream posts the statement array directly.
+    // Newlines are insignificant whitespace in the query language, so fold them
+    // inside each parsed statement instead of letting multiline statements be
+    // fragmented by the client's newline split.
+    let statements = querystr_to_array(&query)
+        .iter()
+        .map(|statement| statement.replace('\n', " "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    match crate::api::query(&s.server_url, &statements, vec![(start, end)]) {
+        Ok(mut data) => {
+            s.pages.query.events = Some(if data.is_empty() {
+                Value::Null
+            } else {
+                data.remove(0)
+            });
+            s.pages.query.error.clear();
+            s.pages.query.event_list_limit = 100;
+        }
+        Err(err) => {
+            s.pages.query.error = if err.is_empty() {
+                "The query request failed.".into()
+            } else {
+                err
+            };
+        }
+    }
+}
+
+pub fn is_event_like(value: &Value) -> bool {
+    value.as_object().is_some_and(|event| {
+        let valid_timestamp = event
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .is_some_and(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).is_ok());
+        let valid_duration = event
+            .get("duration")
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite);
+        valid_timestamp && valid_duration && event.get("data").is_some_and(Value::is_object)
+    })
+}
+
+/// Upstream `friendlytime` for an ISO/RFC3339 event timestamp.
+pub fn friendly_event_time(timestamp: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .map(|dt| crate::pages::buckets::util::friendly_time(dt.with_timezone(&Utc)))
+        .unwrap_or_else(|_| timestamp.into())
+}
+
+pub fn event_friendly_duration(event: &Value) -> String {
+    crate::pages::buckets::util::friendly_duration(value_duration(event))
+}
+
+/// Upstream `getTitleAttr` for the synthetic `{type: "search"}` bucket used by
+/// `aw-selectable-eventview`: prefer a string `title`, then a sole string data value.
+pub fn search_timeline_title(event: &Value) -> String {
+    if let Some(title) = data_string(event, "title") {
+        return title.into();
+    }
+    let Some(data) = event.get("data").and_then(Value::as_object) else {
+        return String::new();
+    };
+    if data.len() == 1 {
+        if let Some(value) = data.values().next().and_then(Value::as_str) {
+            return value.chars().take(50).collect();
+        }
+    }
+    String::new()
+}
+
+/// Plain-text form of the upstream search-bucket timeline tooltip: start,
+/// stop, duration and the compact event data JSON.
+pub fn search_timeline_tooltip(event: &Value) -> String {
+    let timestamp = event.get("timestamp").and_then(Value::as_str).unwrap_or("");
+    let duration = value_duration(event);
+    let (start, stop) = chrono::DateTime::parse_from_rfc3339(timestamp)
+        .map(|start| {
+            let start = start.with_timezone(&Local);
+            let stop = start + chrono::Duration::milliseconds((duration * 1000.0) as i64);
+            if start.date_naive() == stop.date_naive() {
+                (
+                    start.format("%H:%M:%S").to_string(),
+                    stop.format("%H:%M:%S").to_string(),
+                )
+            } else {
+                (
+                    start.format("%Y-%m-%d %H:%M:%S").to_string(),
+                    stop.format("%Y-%m-%d %H:%M:%S").to_string(),
+                )
+            }
+        })
+        .unwrap_or_else(|_| (timestamp.into(), String::new()));
+    let data = event
+        .get("data")
+        .map(|data| serde_json::to_string(data).unwrap_or_else(|_| "{}".into()))
+        .unwrap_or_else(|| "{}".into());
+    format!(
+        "Start: {start}\nStop: {stop}\nDuration: {}\nData: {data}",
+        crate::pages::buckets::util::friendly_duration(duration)
+    )
+}
+
+/// Render a data value the way Vue 2's `_s` interpolation displays it in the
+/// event list: strings bare, null empty, arrays/plain objects as two-space JSON,
+/// and other scalars compactly.
+pub fn render_event_data_value(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(_) | Value::Object(_) => serde_json::to_string_pretty(value)
+            .map(|json| collapse_json_whitespace(&json))
+            .unwrap_or_else(|_| String::new()),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// HTML collapses the indentation whitespace in Vue's two-space JSON rendering
+/// to ordinary spaces. Keep whitespace inside quoted JSON strings untouched.
+fn collapse_json_whitespace(json: &str) -> String {
+    let mut out = String::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut pending_space = false;
+    for ch in json.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+        } else if in_string && ch == '\\' {
+            out.push(ch);
+            escaped = true;
+        } else if ch == '"' {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+            in_string = !in_string;
+        } else if !in_string && ch.is_whitespace() {
+            pending_space = true;
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn js_to_string(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().map(js_to_string).collect::<Vec<_>>().join(","),
+        Value::Object(_) => "[object Object]".into(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Convert a summary value the way assigning it to SVG text content does in
+/// upstream (`ToString`, not Vue interpolation).
+pub fn summary_event_data_text(value: &Value) -> String {
+    js_to_string(value)
+}
+
+fn event_array(value: &Value) -> Option<&Vec<Value>> {
+    value
+        .as_array()
+        .filter(|events| events.iter().all(is_event_like))
+}
+
+fn format_query_result(value: &Value) -> String {
+    if let Some(s) = value.as_str() {
+        s.to_string()
+    } else {
+        serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".into())
+    }
+}
+
+fn value_duration(value: &Value) -> f64 {
+    value.get("duration").and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn data_string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get("data")?.get(key)?.as_str()
+}
+
+fn event_list(events: &[Value], state: &State, t: AwTheme) -> El {
+    let total = events.len();
+    let shown = total.min(state.event_list_limit);
+    let mut list = col().role("list").w_full().gap(0.0);
+    for (index, event) in events.iter().take(shown).enumerate() {
+        let timestamp = event.get("timestamp").and_then(Value::as_str).unwrap_or("");
+        let when = friendly_event_time(timestamp);
+        let mut row_el = row()
+            .role("listitem")
+            .w_full()
+            .gap(4.0)
+            .py(4.0)
+            .px(4.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+            .child(icon_chip(&AW_CALENDAR, when, t).help(timestamp))
+            .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
+        if let Some(data) = event.get("data").and_then(Value::as_object) {
+            for (key, value) in data {
+                let rendered = render_event_data_value(value);
+                row_el = row_el.child(icon_chip(&AW_TAGS, format!("{key}: {rendered}"), t));
+            }
+        }
+        list = list.child(row_el.key(format!("event-row-{index}")));
+    }
+    // Upstream's collapsed list is 25em high; expanding it removes the fixed
+    // height and lets the page, not the list viewport, scroll.
+    let mut list_viewport = col().key("query-event-list-scroll").w_full();
+    if state.event_list_expanded {
+        list_viewport = list_viewport.scroll_x();
+    } else {
+        list_viewport = list_viewport.h(400.0).scroll_xy();
+    }
+    let mut body = col().w_full().child(list_viewport.child(list));
+    if total > shown {
+        body = body.child(row().w_full().center().py(7.0).child(small_button(
+            "query-show-more",
+            format!("Show {} more", (total - shown).min(100)),
+            t,
+            |s, _| s.pages.query.event_list_limit += 100,
+        )));
+    }
+    col()
+        .w_full()
+        .radius(4.0)
+        .border(1.0, t.border)
+        .child(
+            row()
+                .w_full()
+                .px(20.0)
+                .py(12.0)
+                .center_y()
+                .gap(16.0)
+                .fill(t.surface_muted)
+                .child(text("Events").font(type_::H4).color(t.text))
+                .child(
+                    text(format!("Showing {shown} events (out of {total})"))
+                        .font(type_::BODY)
+                        .color(t.text_muted),
+                )
+                .child(rune::spacer())
+                .child(small_button(
+                    "query-expand-events",
+                    if state.event_list_expanded {
+                        "Condense list"
+                    } else {
+                        "Expand list"
+                    },
+                    t,
+                    |s, _| s.pages.query.event_list_expanded = !s.pages.query.event_list_expanded,
+                )),
+        )
+        .child(body)
+}
+
+#[derive(Clone, Debug)]
+struct SummaryCategory {
+    path: Vec<String>,
+    regex: Option<String>,
+    ignore_case: bool,
+    color: Option<rune::Color>,
+    rank: i32,
+}
+
+fn summary_categories(settings: Option<&Value>) -> Vec<SummaryCategory> {
+    let parse_categories = |values: &[Value]| {
+        values
+            .iter()
+            .filter_map(|value| {
+                let path = value
+                    .get("name")
+                    .and_then(Value::as_array)
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|path: &Vec<String>| !path.is_empty())?;
+                let rule = value.get("rule");
+                let regex = rule
+                    .filter(|rule| rule.get("type").and_then(Value::as_str) == Some("regex"))
+                    .and_then(|rule| rule.get("regex"))
+                    .and_then(Value::as_str)
+                    .filter(|regex| !regex.is_empty())
+                    .map(str::to_string);
+                let explicit_rank = rule
+                    .and_then(|rule| rule.get("priority").or_else(|| rule.get("weight")))
+                    .and_then(Value::as_i64)
+                    .map(|rank| rank as i32);
+                Some(SummaryCategory {
+                    rank: explicit_rank.unwrap_or(path.len() as i32 * 10),
+                    path,
+                    regex,
+                    ignore_case: rule
+                        .and_then(|rule| rule.get("ignore_case"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    color: value
+                        .get("data")
+                        .and_then(|data| data.get("color"))
+                        .and_then(Value::as_str)
+                        .and_then(query_hex_color),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let default_values = crate::pages::timeline::viz::default_categories()
+        .into_iter()
+        .map(|cat| SummaryCategory {
+            rank: cat.path.len() as i32 * 10,
+            path: cat.path,
+            regex: cat.regex,
+            ignore_case: cat.ignore_case,
+            color: cat.color,
+        })
+        .collect::<Vec<_>>();
+    let values = settings.and_then(|settings| settings.get("classes"));
+    let mut cats = values
+        .and_then(Value::as_array)
+        .map(|values| parse_categories(values))
+        .unwrap_or(default_values.clone());
+
+    // `loadClasses` migrates pre-palette default colors while preserving
+    // user-chosen non-default colors.
+    let legacy_colors = [
+        ("Work", "#0F0"),
+        ("Media", "#F33"),
+        ("Media>Games", "#F80"),
+        ("Media>Video", "#F33"),
+        ("Media>Social Media", "#FCC400"),
+        ("Media>Music", "#A8FC00"),
+        ("Comms", "#9FF"),
+    ];
+    for cat in &mut cats {
+        let key = cat.path.join(">");
+        let is_legacy = legacy_colors.iter().any(|(path, legacy)| {
+            *path == key && cat.color.is_some_and(|color| color_eq_hex(color, legacy))
+        });
+        if is_legacy {
+            if let Some(default) = default_values
+                .iter()
+                .find(|default| default.path == cat.path)
+            {
+                cat.color = default.color;
+            }
+        }
+    }
+    cats
+}
+
+/// Exact custom names and UTF-16 hash behavior of upstream `getColorFromString`.
+/// The shared timeline helper is close but has a few stale custom colors.
+pub fn query_color_from_string(value: &str) -> rune::Color {
+    let key = value.to_lowercase();
+    let rgb = crate::theme::rgb;
+    match key.as_str() {
+        "afk" => return rgb(238, 238, 238),
+        "not-afk" => return rgb(119, 255, 102),
+        "hibernating" => return rgb(221, 221, 102),
+        "google-chrome" => return rgb(106, 167, 254),
+        "chromium" => return rgb(136, 204, 255),
+        "firefox" => return rgb(255, 153, 68),
+        "spotify" => return rgb(85, 255, 170),
+        "alacritty" => return rgb(255, 221, 136),
+        "vue" => return rgb(85, 221, 153),
+        "python" => return rgb(51, 102, 153),
+        "javascript" => return rgb(255, 102, 187),
+        "localhost" => return rgb(204, 204, 204),
+        "github.com" => return rgb(238, 187, 255),
+        "stackoverflow.com" => return rgb(248, 174, 116),
+        "google.com" | "google.se" => return rgb(0, 170, 255),
+        "messenger.com" | "facebook.com" => return rgb(116, 143, 201),
+        "uncategorized" => return rgb(204, 204, 204),
+        _ => {}
+    }
+    let mut hash = 0i32;
+    for unit in key.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
+    }
+    let scale = [
+        rgb(144, 202, 249),
+        rgb(255, 224, 130),
+        rgb(239, 154, 154),
+        rgb(165, 214, 167),
+    ];
+    scale[(hash % 20).unsigned_abs() as usize % scale.len()]
+}
+
+fn query_hex_color(value: &str) -> Option<rune::Color> {
+    // The upstream Color library accepts CSS shorthand hex as well as long
+    // hex. Expand 3/4 digit forms before using the shared six-digit parser.
+    let raw = value.trim().strip_prefix('#')?;
+    let expanded = match raw.len() {
+        3 | 4 => raw.chars().flat_map(|ch| [ch, ch]).collect::<String>(),
+        6 | 8 => raw.to_string(),
+        _ => return None,
+    };
+    let mut color = crate::pages::timeline::viz::hex_color(&format!("#{}", &expanded[..6]))?;
+    if expanded.len() == 8 {
+        color.a = u8::from_str_radix(&expanded[6..8], 16).ok()? as f32 / 255.0;
+    }
+    Some(color)
+}
+
+fn color_eq_hex(color: rune::Color, hex: &str) -> bool {
+    query_hex_color(hex).is_some_and(|expected| {
+        (color.r - expected.r).abs() < 0.0001
+            && (color.g - expected.g).abs() < 0.0001
+            && (color.b - expected.b).abs() < 0.0001
+    })
+}
+
+fn summary_category_color(path: &[String], cats: &[SummaryCategory]) -> rune::Color {
+    // Upstream first requires the exact category to exist. It then walks one
+    // parent at a time and stops at uncategorized if any parent is missing.
+    let mut path = path.to_vec();
+    loop {
+        let Some(cat) = cats.iter().find(|cat| cat.path == path) else {
+            return crate::theme::rgb(204, 204, 204);
+        };
+        if let Some(color) = cat.color {
+            return color;
+        }
+        if path.pop().is_none() || path.is_empty() {
+            return crate::theme::rgb(204, 204, 204);
+        }
+    }
+}
+
+fn regex_matches_category(cat: &SummaryCategory, subject: &str) -> bool {
+    let Some(regex) = &cat.regex else {
+        return false;
+    };
+    let flags = if cat.ignore_case { "(?mi)" } else { "(?m)" };
+    regex::Regex::new(&format!("{flags}{regex}"))
+        .ok()
+        .is_some_and(|regex| regex.is_match(subject))
+}
+
+fn summary_fallback_color(
+    subject: &str,
+    cats: &[SummaryCategory],
+    use_fallback: bool,
+) -> rune::Color {
+    let mut best = None;
+    for cat in cats
+        .iter()
+        .filter(|cat| regex_matches_category(cat, subject))
+    {
+        // lodash `maxBy` keeps the first candidate on equal rank.
+        if best.is_none_or(|current: &SummaryCategory| cat.rank > current.rank) {
+            best = Some(cat);
+        }
+    }
+    if let Some(cat) = best {
+        summary_category_color(&cat.path, cats)
+    } else if use_fallback {
+        query_color_from_string(subject)
+    } else {
+        crate::theme::rgb(204, 204, 204)
+    }
+}
+
+pub fn summary_event_color(event: &Value, key: &str, settings: Option<&Value>) -> rune::Color {
+    let cats = summary_categories(settings);
+    let color_key = event.get("data").and_then(|data| data.get(key));
+    // Upstream treats any array-valued summary key as a category path and in
+    // that branch ignores even an explicit `data.$color`.
+    if let Some(array) = color_key.and_then(Value::as_array) {
+        let path = array
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        return summary_category_color(&path, &cats);
+    }
+    if let Some(color) = event
+        .get("data")
+        .and_then(|data| data.get("$color"))
+        .and_then(Value::as_str)
+        .and_then(query_hex_color)
+    {
+        return color;
+    }
+    let use_fallback = settings
+        .and_then(|settings| settings.get("useColorFallback"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let subject = color_key.map(summary_event_data_text).unwrap_or_default();
+    summary_fallback_color(&subject, &cats, use_fallback)
+}
+
+fn summary_view(events: &[Value], state: &State, settings: Option<&Value>, t: AwTheme) -> El {
+    let key = state.summary_key.text.trim().to_string();
+    let entries = events
+        .iter()
+        .map(|event| {
+            let label = event
+                .get("data")
+                .and_then(|data| data.get(&key))
+                .map(summary_event_data_text)
+                .unwrap_or_default();
+            let color = summary_event_color(event, &key, settings);
+            (label, value_duration(event), color)
+        })
+        .collect::<Vec<_>>();
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(field_box(
+            "query-summary-key-box",
+            300.0,
+            31.0,
+            t,
+            text_input(&state.summary_key, type_::BODY)
+                .key("query-summary-key")
+                .label("data key")
+                .placeholder("data key", t.text_muted)
+                .single_line()
+                .color(t.text)
+                .on_edit(|s: &mut AppState| &mut s.pages.query.summary_key),
+        ))
+        .child(summary_chart("query-summary-chart", entries, t))
+}
+
+fn timeline_view(events: &[Value], t: AwTheme) -> El {
+    let mut parsed = events
+        .iter()
+        .filter_map(|event| {
+            let timestamp = event.get("timestamp").and_then(Value::as_str)?;
+            let start = chrono::DateTime::parse_from_rfc3339(timestamp)
+                .ok()?
+                .timestamp() as f64;
+            let duration = value_duration(event);
+            let title = search_timeline_title(event);
+            let color = query_color_from_string(&title);
+            Some((event, start, duration, title, color))
+        })
+        .collect::<Vec<_>>();
+    parsed.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let min = parsed
+        .iter()
+        .map(|event| event.1)
+        .fold(f64::INFINITY, f64::min);
+    let max = parsed
+        .iter()
+        .map(|event| event.1 + event.2)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let span = (max - min).max(1.0);
+    let entries = parsed
+        .iter()
+        .take(300)
+        .map(|(event, start, duration, title, color)| {
+            (
+                title.clone(),
+                search_timeline_tooltip(event),
+                ((start - min) / span) as f32,
+                (*duration / span) as f32,
+                *color,
+            )
+        })
+        .collect::<Vec<_>>();
+    let start_label = chrono::DateTime::<Utc>::from_timestamp(min as i64, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
+        .unwrap_or_default();
+    let end_label = chrono::DateTime::<Utc>::from_timestamp(max as i64, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
+        .unwrap_or_default();
+    col()
+        .w_full()
+        .h(300.0)
+        .scroll(ScrollSpec::default())
+        .child(timeline_chart(
+            "query-timeline-chart",
+            start_label,
+            end_label,
+            entries,
+            t,
+        ))
+}
+
+fn result_view(
+    state: &State,
+    settings: Option<&Value>,
+    value: Option<&Value>,
+    t: AwTheme,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) -> El {
+    let vis_options = vec![
+        SelectOption::new("eventlist", "Event List"),
+        SelectOption::new("timeline", "Timeline"),
+        SelectOption::new("summary", "Summary"),
+        SelectOption::new("raw", "Raw JSON"),
+    ];
+    let vis_select = Select::options("query-vis-select", vis_options)
+        .current(Some(state.vis_method.as_str()))
+        .label("Visualization")
+        .appearance(SelectAppearance::Field)
+        .control_size(ControlSize::ExtraLarge)
+        .fill()
+        .open_state(&state.vis_select_state, |s: &mut AppState| {
+            &mut s.pages.query.vis_select_state
+        })
+        .on_choose(|s: &mut AppState, id, _tx| {
+            s.pages.query.vis_method = id.to_string();
+        })
+        .build(kit, overlays);
+    let mut out = col().w_full().gap(16.0).child(vis_select);
+    if let Some(value) = value {
+        if let Some(events) = event_array(value) {
+            out = out.child(match state.vis_method.as_str() {
+                "timeline" => timeline_view(events, t),
+                "summary" => summary_view(events, state, settings, t),
+                "raw" => raw_result(value, t),
+                _ => event_list(events, state, t),
+            });
+        } else {
+            out = out.child(raw_result(value, t));
+        }
+    }
+    out
+}
+
+fn raw_result(value: &Value, t: AwTheme) -> El {
+    // Bootstrap's plain `<pre>`: monospace, vertically expanding, no bordered
+    // scroll pane. Long lines overflow just as they do upstream.
+    col().key("query-raw-result").w_full().pb(16.0).child(
+        text(format_query_result(value))
+            .font(type_::MONO_CAPTION)
+            .color(t.text),
+    )
+}
+
+fn close_panels(s: &mut AppState) {
+    s.pages.query.show_save_panel = false;
+    s.pages.query.save_query_draft = None;
+    s.pages.query.show_rename_panel = false;
+    s.pages.query.rename_query_target = None;
+    s.pages.query.confirm_update = false;
+    s.pages.query.confirm_delete = false;
+    s.pages.query.delete_query_target = None;
+}
+
+fn input_line(
+    key: &'static str,
+    edit: &TextEdit,
+    width: f32,
+    placeholder: &'static str,
+    t: AwTheme,
+) -> El {
+    field_box(
+        format!("{key}-box"),
+        width,
+        31.0,
+        t,
+        text_input(edit, type_::BODY)
+            .key(key)
+            .label(placeholder)
+            .placeholder(placeholder, t.text_muted)
+            .single_line()
+            .color(t.text)
+            .on_edit(move |s: &mut AppState| match key {
+                "query-save-name" => &mut s.pages.query.save_query_name,
+                _ => &mut s.pages.query.rename_query_name,
+            }),
+    )
+}
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    // The oracle captures Chromium's day-first `<input type=date>` presentation.
+    let date_order = DateOrder::Dmy;
+    let _ = cx;
+    load_saved_queries_if_needed(s);
+    let state = &s.pages.query;
+    let saved_queries = sorted_saved_queries(state);
+    let selected = saved_queries
+        .iter()
+        .find(|q| q.id == state.selected_saved_query_id)
+        .cloned();
+    let mut options = vec![SelectOption::new("", "Select saved query...")];
+    options.extend(
+        saved_queries
+            .iter()
+            .map(|q| SelectOption::new(q.id.clone(), q.name.clone())),
+    );
+    let selected_exists = selected.is_some();
+    let selected_name = selected
+        .as_ref()
+        .map(|q| q.name.clone())
+        .unwrap_or_default();
+    let selected_id = selected.as_ref().map(|q| q.id.clone()).unwrap_or_default();
+
+    let kit = Kit::neutral(false);
+    let mut overlays = Vec::new();
+    let saved_select = Select::options("query-saved-select", options)
+        .current(Some(state.selected_saved_query_id.as_str()))
+        .placeholder("Select saved query...")
+        .label("Saved Queries")
+        .appearance(SelectAppearance::Field)
+        .control_size(ControlSize::ExtraLarge)
+        .width(540.0)
+        .open_state(&state.saved_select_state, |s: &mut AppState| {
+            &mut s.pages.query.saved_select_state
+        })
+        .on_choose(|s: &mut AppState, id, _tx| {
+            s.pages.query.selected_saved_query_id = id.to_string();
+            if !id.is_empty() {
+                load_selected_query(s);
+            }
+        })
+        .build(&kit, &mut overlays);
+
+    let mut root = page_card("page-query", t)
+        .gap(10.0)
         .child(page_title("Query Explorer", t))
         .child(
-            text("This route is registered but its full upstream implementation is still being ported.")
-                .font(type_::BODY)
-                .color(t.text_muted)
-                .mt(14.0),
+            row().flex_wrap().items_baseline().gap(3.0)
+                .child(text("See ").font(type_::BODY).color(t.text))
+                .child(text("the documentation").font(type_::BODY).color(t.primary).cursor(rune::Cursor::Pointer)
+                    .role("link").label("the documentation").focusable(true).press_on_return()
+                    .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                        let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
+                    }))
+                .child(text(" for help on how to write queries.").font(type_::BODY).color(t.text)),
         )
+        .child(divider(t).mt(6.0).mb(6.0));
+
+    if !state.error.is_empty() {
+        root = root.child(alert(state.error.clone(), t));
+    }
+    if !state.saved_query_error.is_empty() {
+        root = root.child(alert(state.saved_query_error.clone(), t));
+    }
+
+    root = root.child(
+        row()
+            .w_full()
+            .items_end()
+            .gap(10.0)
+            .pb(6.0)
+            .child(
+                col()
+                    .w(540.0)
+                    .gap(4.0)
+                    .child(form_label("Saved Queries", t))
+                    .child(saved_select),
+            )
+            .child(
+                row()
+                    .gap(7.0)
+                    .pb(1.0)
+                    .child(button(
+                        "query-save-current",
+                        "Save Current",
+                        ButtonKind::Success,
+                        false,
+                        t,
+                        move |s, tx| {
+                            close_panels(s);
+                            let selected_id = s.pages.query.selected_saved_query_id.clone();
+                            let (selected_id, selected_name) = s
+                                .pages
+                                .query
+                                .saved_queries
+                                .borrow()
+                                .iter()
+                                .find(|q| q.id == selected_id)
+                                .map(|q| (q.id.clone(), q.name.clone()))
+                                .unwrap_or_default();
+                            // Bind the snapshot before confirmation, matching the upstream
+                            // modal: later editor/date edits must not alter the saved draft.
+                            let draft = build_saved_query(s, selected_id, selected_name);
+                            if draft.id.is_empty() {
+                                let draft_name = default_saved_query_name(&draft.query_code);
+                                s.pages.query.save_query_draft = Some(draft);
+                                s.pages.query.save_query_name.replace_text(draft_name);
+                                s.pages.query.show_save_panel = true;
+                                tx.focus_when_shown("query-save-name", false);
+                            } else {
+                                s.pages.query.save_query_draft = Some(draft);
+                                s.pages.query.confirm_update = true;
+                                tx.focus_when_shown("Update Query-dialog", false);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "query-rename",
+                        "Rename",
+                        ButtonKind::Secondary,
+                        !selected_exists,
+                        t,
+                        move |s, tx| {
+                            close_panels(s);
+                            let id = s.pages.query.selected_saved_query_id.clone();
+                            if let Some(saved) = s
+                                .pages
+                                .query
+                                .saved_queries
+                                .borrow()
+                                .iter()
+                                .find(|q| q.id == id)
+                                .cloned()
+                            {
+                                s.pages
+                                    .query
+                                    .rename_query_name
+                                    .replace_text(saved.name.clone());
+                                s.pages.query.rename_query_target = Some(saved);
+                                s.pages.query.show_rename_panel = true;
+                                tx.focus_when_shown("query-rename-name", false);
+                            }
+                        },
+                    ))
+                    .child(icon_button(
+                        "query-delete",
+                        "Delete",
+                        &AW_TRASH,
+                        ButtonKind::Danger,
+                        !selected_exists,
+                        t,
+                        move |s, tx| {
+                            close_panels(s);
+                            let id = s.pages.query.selected_saved_query_id.clone();
+                            if let Some(saved) = s
+                                .pages
+                                .query
+                                .saved_queries
+                                .borrow()
+                                .iter()
+                                .find(|q| q.id == id)
+                                .cloned()
+                            {
+                                s.pages.query.delete_query_target = Some(saved);
+                                s.pages.query.confirm_delete = true;
+                                tx.focus_when_shown("Delete Query-dialog", false);
+                            }
+                        },
+                    )),
+            ),
+    );
+
+    if state.confirm_update {
+        let update_id = selected_id.clone();
+        let update_name = selected_name.clone();
+        let actions = row()
+            .w_full()
+            .justify_end()
+            .gap(7.0)
+            .child(button(
+                "query-cancel-update",
+                "Cancel",
+                ButtonKind::Secondary,
+                false,
+                t,
+                |s, _| close_panels(s),
+            ))
+            .child(button(
+                "query-confirm-update",
+                "Update",
+                ButtonKind::Primary,
+                false,
+                t,
+                move |s, _| {
+                    let Some(draft) = s.pages.query.save_query_draft.clone() else {
+                        close_panels(s);
+                        return;
+                    };
+                    debug_assert_eq!(draft.id, update_id);
+                    debug_assert_eq!(draft.name, update_name);
+                    let queries = s
+                        .pages
+                        .query
+                        .saved_queries
+                        .borrow()
+                        .iter()
+                        .map(|q| {
+                            if q.id == draft.id {
+                                draft.clone()
+                            } else {
+                                q.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    if persist_saved_queries(s, queries) {
+                        close_panels(s);
+                    }
+                },
+            ));
+        root = root.child(panel(
+            "Update Query",
+            text(format!("Update saved query \"{selected_name}\"?"))
+                .font(type_::BODY)
+                .color(t.text)
+                .wrap()
+                .w_full(),
+            actions,
+            t,
+            true,
+        ));
+    }
+    if state.show_save_panel {
+        let actions = row()
+            .w_full()
+            .justify_end()
+            .gap(7.0)
+            .child(button(
+                "query-cancel-save",
+                "Cancel",
+                ButtonKind::Secondary,
+                false,
+                t,
+                |s, _| close_panels(s),
+            ))
+            .child(button(
+                "query-confirm-save",
+                "Save",
+                ButtonKind::Primary,
+                false,
+                t,
+                |s, _| {
+                    let trimmed = s.pages.query.save_query_name.text.trim().to_string();
+                    if trimmed.is_empty() {
+                        s.pages.query.saved_query_error =
+                            "Saved query name cannot be empty.".into();
+                        return;
+                    }
+                    let Some(draft) = s.pages.query.save_query_draft.clone() else {
+                        close_panels(s);
+                        return;
+                    };
+                    let existing = s
+                        .pages
+                        .query
+                        .saved_queries
+                        .borrow()
+                        .iter()
+                        .map(|q| q.id.clone())
+                        .collect::<Vec<_>>();
+                    let id = build_saved_query_id(&trimmed, &existing);
+                    let draft = SavedQuery {
+                        id: id.clone(),
+                        name: trimmed,
+                        ..draft
+                    };
+                    let mut queries = s.pages.query.saved_queries.borrow().clone();
+                    queries.push(draft);
+                    if persist_saved_queries(s, queries) {
+                        if s.pages.query.selected_saved_query_id.is_empty() {
+                            s.pages.query.selected_saved_query_id = id;
+                        }
+                        close_panels(s);
+                    }
+                },
+            ));
+        let content = col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                text("Name for the saved query:")
+                    .font(type_::BODY)
+                    .color(t.text),
+            )
+            .child(input_line(
+                "query-save-name",
+                &state.save_query_name,
+                330.0,
+                "Query name",
+                t,
+            ));
+        root = root.child(panel("Save Query", content, actions, t, false));
+    }
+    if state.show_rename_panel {
+        let rename_id = state
+            .rename_query_target
+            .as_ref()
+            .map(|target| target.id.clone())
+            .unwrap_or_else(|| selected_id.clone());
+        let actions = row()
+            .w_full()
+            .justify_end()
+            .gap(7.0)
+            .child(button(
+                "query-cancel-rename",
+                "Cancel",
+                ButtonKind::Secondary,
+                false,
+                t,
+                |s, _| close_panels(s),
+            ))
+            .child(button(
+                "query-confirm-rename",
+                "Rename",
+                ButtonKind::Primary,
+                false,
+                t,
+                move |s, _| {
+                    let trimmed = s.pages.query.rename_query_name.text.trim().to_string();
+                    if trimmed.is_empty() {
+                        s.pages.query.saved_query_error =
+                            "Saved query name cannot be empty.".into();
+                        return;
+                    }
+                    let target = rename_id.clone();
+                    let queries = s
+                        .pages
+                        .query
+                        .saved_queries
+                        .borrow()
+                        .iter()
+                        .map(|q| {
+                            if q.id == target {
+                                let mut q = q.clone();
+                                q.name = trimmed.clone();
+                                q
+                            } else {
+                                q.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    if persist_saved_queries(s, queries) {
+                        close_panels(s);
+                    }
+                },
+            ));
+        let content = col()
+            .w_full()
+            .gap(6.0)
+            .child(
+                text("New name for saved query:")
+                    .font(type_::BODY)
+                    .color(t.text),
+            )
+            .child(input_line(
+                "query-rename-name",
+                &state.rename_query_name,
+                330.0,
+                "Query name",
+                t,
+            ));
+        root = root.child(panel("Rename Query", content, actions, t, false));
+    }
+    if state.confirm_delete {
+        let delete_target = state.delete_query_target.clone();
+        let delete_id = delete_target
+            .as_ref()
+            .map(|target| target.id.clone())
+            .unwrap_or_else(|| selected_id.clone());
+        let delete_name = delete_target
+            .as_ref()
+            .map(|target| target.name.clone())
+            .unwrap_or_else(|| selected_name.clone());
+        let actions = row()
+            .w_full()
+            .justify_end()
+            .gap(7.0)
+            .child(button(
+                "query-cancel-delete",
+                "Cancel",
+                ButtonKind::Secondary,
+                false,
+                t,
+                |s, _| close_panels(s),
+            ))
+            .child(button(
+                "query-confirm-delete",
+                "Delete",
+                ButtonKind::Danger,
+                false,
+                t,
+                move |s, _| {
+                    let target = delete_id.clone();
+                    let queries = s
+                        .pages
+                        .query
+                        .saved_queries
+                        .borrow()
+                        .iter()
+                        .filter(|q| q.id != target)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if persist_saved_queries(s, queries) {
+                        if s.pages.query.selected_saved_query_id == target {
+                            s.pages.query.selected_saved_query_id.clear();
+                        }
+                        close_panels(s);
+                    }
+                },
+            ));
+        root = root.child(panel(
+            "Delete Query",
+            text(format!(
+                "Delete saved query \"{delete_name}\"? This cannot be undone."
+            ))
+            .font(type_::BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
+            actions,
+            t,
+            true,
+        ));
+    }
+
+    let today = date_value(Local::now().date_naive()).expect("today is a valid date");
+    let tomorrow = date_value(Local::now().date_naive() + chrono::Duration::days(1))
+        .expect("tomorrow is a valid date");
+    root = root.child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .pb(6.0)
+            .child(
+                col().w(540.0).gap(4.0).child(form_label("Start", t)).child(
+                    DateField::new(&state.startdate)
+                        .key("query-start-date")
+                        .label("Start")
+                        .date_order(date_order)
+                        .width(Some(540.0))
+                        .height(38.0)
+                        .max(today)
+                        .on_edit(|s: &mut AppState| &mut s.pages.query.startdate)
+                        .build(&kit, &mut overlays),
+                ),
+            )
+            .child(
+                col().w(540.0).gap(4.0).child(form_label("End", t)).child(
+                    DateField::new(&state.enddate)
+                        .key("query-end-date")
+                        .label("End")
+                        .date_order(date_order)
+                        .width(Some(540.0))
+                        .height(38.0)
+                        .max(tomorrow)
+                        .on_edit(|s: &mut AppState| &mut s.pages.query.enddate)
+                        .build(&kit, &mut overlays),
+                ),
+            ),
+    );
+
+    root = root.child(
+        editor_box(
+            "query-editor-box",
+            t,
+            text_input(&state.query_code, type_::MONO)
+                .key("query-editor")
+                .label("Query")
+                .color(t.text)
+                .w_full()
+                .min_h(240.0)
+                .on_edit(|s: &mut AppState| &mut s.pages.query.query_code)
+                .on_key(|s: &mut AppState, ev: &rune::KeyEvent, _tx: &mut Tx| {
+                    if ev.key == Key::Enter && ev.mods.ctrl {
+                        execute_query(s);
+                        true
+                    } else {
+                        false
+                    }
+                }),
+        )
+        .mb(6.0),
+    );
+
+    let count = state
+        .events
+        .as_ref()
+        .and_then(event_array)
+        .map(|events| events.len());
+    root = root.child(
+        row()
+            .center_y()
+            .gap(14.0)
+            .child(button(
+                "query-run",
+                "Query",
+                ButtonKind::Success,
+                false,
+                t,
+                |s, _| execute_query(s),
+            ))
+            .child(
+                text(
+                    count
+                        .map(|n| format!("Number of events: {n}"))
+                        .unwrap_or_default(),
+                )
+                .font(type_::BODY)
+                .color(t.text),
+            ),
+    );
+    root = root.child(rule(t));
+    root = root.child(result_view(
+        state,
+        s.core_ready().map(|core| &core.settings),
+        state.events.as_ref(),
+        t,
+        &kit,
+        &mut overlays,
+    ));
+    for overlay in overlays {
+        root = root.child(overlay);
+    }
+    root
+}
+
+fn panel(title: &'static str, content: El, actions: El, t: AwTheme, centered: bool) -> El {
+    el().key(format!("{title}-scrim"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .modal(true, |s: &mut AppState| close_panels(s))
+        .fill(rune::Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5,
+        })
+        .child(
+            if centered {
+                row()
+                    .w_full()
+                    .h_full()
+                    .px(8.0)
+                    .justify_center()
+                    .items_center()
+            } else {
+                // BootstrapVue's non-centered modal dialog sits 1.75rem below
+                // the viewport top.
+                row().w_full().h_full().px(8.0).justify_center().pt(28.0)
+            }
+            .child(
+                col()
+                    .key(format!("{title}-dialog"))
+                    .role("dialog")
+                    .label(title)
+                    .focusable(true)
+                    .tab_index(-1)
+                    .w_full()
+                    .max_w(500.0)
+                    .radius(6.0)
+                    .fill(t.surface)
+                    .border(1.0, t.border_light)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .center_y()
+                            .px(16.0)
+                            .py(12.0)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                            .child(text(title).font(TextStyle::new(17.0, 500.0)).color(t.text))
+                            .child(
+                                text("×")
+                                    .font(TextStyle::new(20.0, 400.0))
+                                    .color(t.text_muted)
+                                    .key(format!("{title}-close"))
+                                    .role("button")
+                                    .label("Close")
+                                    .focusable(true)
+                                    .focus_on_press()
+                                    .press_on_return()
+                                    .cursor(rune::Cursor::Pointer)
+                                    .px(4.0)
+                                    .on_press(|s: &mut AppState, _tx: &mut Tx| close_panels(s)),
+                            ),
+                    )
+                    .child(col().w_full().padding(16.0).child(content))
+                    .child(
+                        row()
+                            .w_full()
+                            .padding(12.0)
+                            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+                            .child(actions),
+                    ),
+            ),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn event() -> Value {
+        json!({
+            "timestamp": "2026-10-31T12:00:00Z",
+            "duration": 10.0,
+            "data": {"title": "Code"}
+        })
+    }
+
+    #[test]
+    fn querystr_splits_semicolons_only_outside_double_quoted_strings() {
+        let statements = querystr_to_array(
+            "events = categorize(events, [{\"regex\": \"foo;bar\"}]);\nRETURN = events;",
+        );
+        assert_eq!(
+            statements,
+            vec![
+                "events = categorize(events, [{\"regex\": \"foo;bar\"}]);",
+                "RETURN = events;"
+            ]
+        );
+    }
+
+    #[test]
+    fn querystr_keeps_escaped_quotes_inside_the_same_statement() {
+        let statements =
+            querystr_to_array("x = query_bucket(\"aw-\\\"quoted\\\";x\"); RETURN = x;");
+        assert_eq!(
+            statements,
+            vec!["x = query_bucket(\"aw-\\\"quoted\\\";x\");", "RETURN = x;"]
+        );
+    }
+
+    #[test]
+    fn event_like_requires_valid_timestamp_finite_duration_and_object_data() {
+        assert!(is_event_like(&event()));
+        assert!(is_event_like(&json!({
+            "timestamp": "2026-10-31T12:00:00+02:00",
+            "duration": 0.0,
+            "data": {}
+        })));
+        for value in [
+            json!({"timestamp": "not a date", "duration": 10.0, "data": {}}),
+            json!({"timestamp": "2026-10-31T12:00:00Z", "duration": "5", "data": {}}),
+            json!({"timestamp": "2026-10-31T12:00:00Z", "duration": 10.0, "data": null}),
+            json!({"timestamp": "2026-10-31T12:00:00Z", "duration": 10.0, "data": []}),
+        ] {
+            assert!(!is_event_like(&value), "{value}");
+        }
+    }
+
+    #[test]
+    fn saved_query_ids_slugify_and_avoid_collisions() {
+        assert_eq!(build_saved_query_id("  My Query!  ", &[]), "my-query");
+        assert_eq!(
+            build_saved_query_id(
+                "My Query",
+                &["my-query".to_string(), "my-query-2".to_string()]
+            ),
+            "my-query-3"
+        );
+        assert_eq!(build_saved_query_id("!!!", &[]), "saved-query");
+    }
+
+    #[test]
+    fn default_saved_query_name_uses_first_nonempty_line_limited_to_60_chars() {
+        assert_eq!(
+            default_saved_query_name("\n  RETURN = events;  "),
+            "RETURN = events;"
+        );
+        assert_eq!(
+            default_saved_query_name(&format!("{}\n", "x".repeat(80))).len(),
+            60
+        );
+    }
+
+    #[test]
+    fn legacy_hour_offsets_resolve_as_rounded_day_offsets() {
+        let saved = SavedQuery {
+            id: "q".into(),
+            name: "q".into(),
+            query_code: String::new(),
+            start_day_offset: None,
+            end_day_offset: None,
+            start_offset: Some(36),
+            end_offset: Some(-24),
+            event_type: None,
+        };
+        assert_eq!(day_offset(&saved, None, saved.start_offset, 0), 2);
+        assert_eq!(day_offset(&saved, None, saved.end_offset, -1), -1);
+        assert_eq!(day_offset(&saved, Some(4), saved.start_offset, 0), 4);
+    }
+
+    #[test]
+    fn event_data_values_render_like_vue_interpolation() {
+        assert_eq!(render_event_data_value(&json!("hello")), "hello");
+        assert_eq!(render_event_data_value(&json!(true)), "true");
+        assert_eq!(
+            render_event_data_value(&json!(["Work", "Programming"])),
+            "[ \"Work\", \"Programming\" ]"
+        );
+        assert_eq!(render_event_data_value(&json!({"a": 1})), "{ \"a\": 1 }");
+        assert_eq!(
+            summary_event_data_text(&json!(["Work", "Programming"])),
+            "Work,Programming"
+        );
+        assert_eq!(render_event_data_value(&Value::Null), "");
+    }
+
+    #[test]
+    fn fallback_colors_include_upstream_custom_names() {
+        assert_eq!(
+            query_color_from_string("chromium"),
+            query_hex_color("#8CF").unwrap()
+        );
+        assert_eq!(
+            query_color_from_string("stackoverflow.com"),
+            query_hex_color("#F8AE74").unwrap()
+        );
+        assert_eq!(
+            query_color_from_string("messenger.com"),
+            query_hex_color("#748FC9").unwrap()
+        );
+    }
+
+    #[test]
+    fn search_timeline_title_matches_generic_upstream_fallbacks() {
+        assert_eq!(
+            search_timeline_title(&json!({"data": {"title": "Window title", "app": "Code"}})),
+            "Window title"
+        );
+        assert_eq!(
+            search_timeline_title(&json!({"data": {"app": "Code", "url": "https://x"}})),
+            ""
+        );
+        let long = "x".repeat(60);
+        assert_eq!(
+            search_timeline_title(&json!({"data": {"only": long}})).len(),
+            50
+        );
+    }
+
+    #[test]
+    fn summary_colors_follow_explicit_category_and_fallback_rules() {
+        let explicit = json!({"data": {"$color": "#112233", "title": "x"}});
+        assert_eq!(
+            summary_event_color(&explicit, "title", None),
+            crate::pages::timeline::viz::hex_color("#112233").unwrap()
+        );
+
+        let categorized = json!({"data": {"cat": ["Work", "Programming"]}});
+        assert_eq!(
+            summary_event_color(&categorized, "cat", None),
+            crate::pages::timeline::viz::hex_color("#4ADE80").unwrap()
+        );
+
+        let explicit_and_array = json!({"data": {
+            "$color": "#112233",
+            "cat": ["Work", "Programming"]
+        }});
+        assert_eq!(
+            summary_event_color(&explicit_and_array, "cat", None),
+            crate::pages::timeline::viz::hex_color("#4ADE80").unwrap()
+        );
+
+        let custom_settings = json!({"classes": [
+            {
+                "name": ["Work"],
+                "rule": {"type": "regex", "regex": "custom"},
+                "data": {"color": "#123456"}
+            },
+            {"name": ["Work", "Programming"], "rule": {"type": "none"}}
+        ]});
+        assert_eq!(
+            summary_event_color(&categorized, "cat", Some(&custom_settings)),
+            crate::pages::timeline::viz::hex_color("#123456").unwrap()
+        );
+
+        let legacy_settings = json!({"classes": [
+            {
+                "name": ["Work"],
+                "rule": {"type": "regex", "regex": "custom"},
+                "data": {"color": "#0F0"}
+            },
+            {"name": ["Work", "Programming"], "rule": {"type": "none"}}
+        ]});
+        assert_eq!(
+            summary_event_color(&categorized, "cat", Some(&legacy_settings)),
+            crate::pages::timeline::viz::hex_color("#4ADE80").unwrap()
+        );
+
+        let unmatched = json!({"data": {"title": "definitely unmatched"}});
+        let settings = json!({"useColorFallback": false});
+        assert_eq!(
+            summary_event_color(&unmatched, "title", Some(&settings)),
+            crate::pages::timeline::viz::hex_color("#CCCCCC").unwrap()
+        );
+    }
 }

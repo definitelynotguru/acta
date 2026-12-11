@@ -6,16 +6,29 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rune.workspace = true
+signal-hook = "0.3"
+rune = { workspace = true, features = ["woff2"] }
 rune-kit.workspace = true
+rune-notify.workspace = true
 aw-client-rust.workspace = true
 aw-models.workspace = true
 aw-datastore.workspace = true
 aw-server-upstream.workspace = true
 tokio.workspace = true
 url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls-native-roots"] }
+base64 = "0.22"
+minisign-verify = "=0.2.5"
 log = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 regex.workspace = true
+toml = "0.8"
+toml_edit = "0.22"
+shell-words = "1"
+fern = "0.7"
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"

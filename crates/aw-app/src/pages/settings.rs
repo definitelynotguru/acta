@@ -1,22 +1,1837 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+pub mod categories;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::theme::awtype as type_;
+use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, row, spacer, text, text_input};
+use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::pages::query::controls::AW_CLOCK;
+use crate::pages::settings::categories::{
+    category_editor, effective, effective_bool, effective_str, nested, toggle_switch, write_nested,
+    write_setting,
+};
+use crate::routes::{Route, SettingsGroup};
 use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+pub struct NotifyRow {
+    pub label: TextEdit,
+    pub category: TextEdit,
+    pub thresholds: TextEdit,
+    pub positive: bool,
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub struct State {
+    /// Optimistic local copies of settings written this session; the server
+    /// round-trip is async and the core reloads every ten seconds.
+    pub overrides: HashMap<String, Value>,
+    /// Which inline select dropdown is open, keyed by its settings key.
+    pub open_select: Option<&'static str>,
+    /// Text inputs that the user has edited; clean inputs may remount and
+    /// follow late-arriving server values.
+    pub dirty_inputs: HashSet<String>,
+    pub in_start_of_day: TextEdit,
+    pub in_granularity: TextEdit,
+    pub in_min_total: TextEdit,
+    pub in_min_share: TextEdit,
+    pub in_text_size: TextEdit,
+    pub in_content_width: TextEdit,
+    pub layout_automatic_width: bool,
+    pub layout_status: String,
+    pub layout_saved: bool,
+    pub in_active_pattern: TextEdit,
+    pub in_request_timeout: TextEdit,
+    pub in_privacy: TextEdit,
+    pub privacy_saved: String,
+    pub privacy_dirty: bool,
+    pub privacy_status: String,
+    pub notify_rows: Option<Vec<NotifyRow>>,
+    pub notify_status: String,
+    pub supporter_status: String,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            overrides: HashMap::new(),
+            open_select: None,
+            dirty_inputs: HashSet::new(),
+            in_start_of_day: TextEdit::new(""),
+            in_granularity: TextEdit::new(""),
+            in_min_total: TextEdit::new(""),
+            in_min_share: TextEdit::new(""),
+            in_text_size: TextEdit::new(""),
+            in_content_width: TextEdit::new(""),
+            layout_automatic_width: true,
+            layout_status: String::new(),
+            layout_saved: false,
+            in_active_pattern: TextEdit::new(""),
+            in_request_timeout: TextEdit::new(""),
+            in_privacy: TextEdit::new(""),
+            privacy_saved: String::new(),
+            privacy_dirty: false,
+            privacy_status: String::new(),
+            notify_rows: None,
+            notify_status: String::new(),
+            supporter_status: String::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Control primitives
+// ---------------------------------------------------------------------------
+
+fn row_layout(title: &str, help: &str, control: El, t: AwTheme) -> El {
+    col()
+        .w_full()
+        .gap(3.0)
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .justify_between()
+                .child(text(title).font(crate::theme::awtype::H5).color(t.text))
+                .child(control),
+        )
+        .child(
+            text(help)
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        )
+}
+
+fn nav_item(
+    key: &'static str,
+    label: &'static str,
+    group: SettingsGroup,
+    active: bool,
+    t: AwTheme,
+) -> El {
+    text(label)
+        .font(type_::BODY)
+        .color(if active { Color::WHITE } else { t.text })
+        .key(key)
+        .role("link")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(12.0)
+        .py(7.0)
+        .w(190.0)
+        .radius(4.0)
+        .fill(if active {
+            crate::theme::rgb(73, 80, 87)
+        } else {
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }
+        })
+        .hover_fill(if active {
+            crate::theme::rgb(73, 80, 87)
+        } else {
+            t.surface_muted
+        })
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            s.route = Route::Settings {
+                group: group.clone(),
+            };
+        })
+}
+
+/// Inline-expanding select. Reads live; writes optimistic override + server.
+fn select_control(
+    sync_key: &'static str,
+    current_label: String,
+    current_value: Value,
+    options: Vec<(Value, String)>,
+    s: &AppState,
+    t: AwTheme,
+) -> El {
+    let open = s.pages.settings.open_select == Some(sync_key);
+    let label = format!("{current_label} ⌄");
+    // Bootstrap selects shrink to their configured upstream widths rather
+    // than filling a uniform wide column.
+    let width = match sync_key {
+        "locale" => 154.0,
+        "startOfWeek" => 115.0,
+        "durationDefault" => 79.0,
+        "landingpage" => 174.0,
+        _ => 180.0,
+    };
+    let mut control = col().w(width).child(
+        el().key(format!("select-{sync_key}"))
+            .role("button")
+            .label(label.clone())
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .h(30.0)
+            .px(10.0)
+            .center_y()
+            .radius(4.0)
+            .fill(t.surface)
+            .border(1.0, t.border)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(text(current_label).font(type_::BODY).color(t.text))
+                    .child(text("⌄").font(type_::BODY).color(t.text_muted)),
+            )
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                let st = &mut s.pages.settings;
+                st.open_select = if st.open_select == Some(sync_key) {
+                    None
+                } else {
+                    Some(sync_key)
+                };
+            }),
+    );
+    if open {
+        let mut list = col()
+            .w_full()
+            .radius(4.0)
+            .fill(t.surface)
+            .border(1.0, t.border)
+            .mt(2.0);
+        for (index, (value, option_label)) in options.into_iter().enumerate() {
+            let selected = value == current_value;
+            list = list.child(
+                el().key(format!("opt-{sync_key}-{index}"))
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .px(10.0)
+                    .py(5.0)
+                    .fill(if selected {
+                        t.primary_soft
+                    } else {
+                        Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }
+                    })
+                    .hover_fill(t.surface_muted)
+                    .child(text(option_label).font(type_::BODY).color(t.text))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        write_setting(s, sync_key, value.clone());
+                        s.pages.settings.open_select = None;
+                    }),
+            );
+        }
+        control = control.child(list);
+    }
+    control
+}
+
+/// Bordered frame shared by real and not-yet-mirrored text inputs.
+fn input_frame(key: String, width: f32, t: AwTheme, inner: El) -> El {
+    el().key(key)
+        .w(width)
+        .px(7.0)
+        .py(4.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(inner)
+}
+
+/// A text input setting. `sync_clean_inputs` reconciles clean fields after
+/// asynchronous settings reloads; once dirty, a field keeps its in-progress
+/// text and caret without server refreshes overwriting it.
+#[allow(clippy::too_many_arguments)]
+fn text_setting(
+    dom_key: &'static str,
+    width: f32,
+    edit: &TextEdit,
+    server_value: String,
+    _s: &AppState,
+    t: AwTheme,
+) -> El {
+    input_frame(
+        format!("in-{dom_key}"),
+        width,
+        t,
+        text_input(edit, type_::BODY)
+            .color(t.text)
+            .key(format!("field-{dom_key}"))
+            .label(dom_key)
+            .single_line()
+            .on_edit(rune::edit_access(move |s: &mut AppState| {
+                commit_text(s, dom_key);
+                let st = &mut s.pages.settings;
+                match dom_key {
+                    "startOfDay" => &mut st.in_start_of_day,
+                    "timelineGroupGranularity" => &mut st.in_granularity,
+                    "minTotal" => &mut st.in_min_total,
+                    "minShare" => &mut st.in_min_share,
+                    "textSize" => &mut st.in_text_size,
+                    "contentWidth" => &mut st.in_content_width,
+                    "always_active_pattern" => &mut st.in_active_pattern,
+                    "requestTimeout" => &mut st.in_request_timeout,
+                    _ => &mut st.in_privacy,
+                }
+            })),
+    )
+    .on_mount({
+        let server_value = server_value.clone();
+        move |s: &mut AppState, _tx: &mut Tx| {
+            mirror_text_input(s, dom_key, &server_value);
+        }
+    })
+}
+
+/// Copy the server value into a clean text input.
+fn mirror_text_input(s: &mut AppState, dom_key: &'static str, server_value: &str) {
+    let st = &mut s.pages.settings;
+    if st.dirty_inputs.contains(dom_key) {
+        return;
+    }
+    let target: &mut TextEdit = match dom_key {
+        "startOfDay" => &mut st.in_start_of_day,
+        "timelineGroupGranularity" => &mut st.in_granularity,
+        "minTotal" => &mut st.in_min_total,
+        "minShare" => &mut st.in_min_share,
+        "textSize" => &mut st.in_text_size,
+        "contentWidth" => &mut st.in_content_width,
+        "always_active_pattern" => &mut st.in_active_pattern,
+        "requestTimeout" => &mut st.in_request_timeout,
+        _ => return,
+    };
+    target.replace_text(server_value);
+}
+
+// ---------------------------------------------------------------------------
+// Group sections
+// ---------------------------------------------------------------------------
+
+fn nested_input_row(label: &'static str, description: &'static str, control: El, t: AwTheme) -> El {
+    // Bootstrap's `label-cols-md=4` form-group layout: the label occupies
+    // the first third and both the control and its description occupy the
+    // remaining two thirds.
+    col()
+        .w_full()
+        .gap(2.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    col()
+                        .w(210.0)
+                        .shrink()
+                        .child(text(label).font(type_::SMALL).color(t.text_muted).wrap()),
+                )
+                .child(control),
+        )
+        .child(
+            row().w_full().child(spacer().w(210.0).h(0.0)).child(
+                text(description)
+                    .font(type_::SMALL)
+                    .color(t.text_muted)
+                    .wrap()
+                    .w(445.0),
+            ),
+        )
+}
+
+fn general_group(s: &AppState, t: AwTheme) -> El {
+    let st = &s.pages.settings;
+    let hostnames = s
+        .core_ready()
+        .map(|core| core.hostnames())
+        .unwrap_or_default();
+
+    // Language: the port currently ships English-only strings; upstream lists
+    // every locale. We list the same options but only English renders.
+    let locale = effective_str(s, "locale", "en");
+    let locale_label = match locale.as_str() {
+        "de" => "Deutsch",
+        "es" => "Español",
+        "fr" => "Français",
+        "zh-CN" => "中文（简体）",
+        "pt-BR" => "Português (Brasil)",
+        _ => "English",
+    };
+    let language = select_control(
+        "locale",
+        locale_label.to_string(),
+        json!(locale),
+        vec![
+            (json!("en"), "English".into()),
+            (json!("de"), "Deutsch".into()),
+            (json!("es"), "Español".into()),
+            (json!("fr"), "Français".into()),
+            (json!("zh-CN"), "中文（简体）".into()),
+            (json!("pt-BR"), "Português (Brasil)".into()),
+        ],
+        s,
+        t,
+    );
+
+    let start_of_day_input = text_setting(
+        "startOfDay",
+        110.0,
+        &st.in_start_of_day,
+        effective_str(s, "startOfDay", "04:00"),
+        s,
+        t,
+    );
+    let start_of_day = el()
+        .w(110.0)
+        .h(31.0)
+        .child(start_of_day_input)
+        .child(
+            text("AM")
+                .font(type_::SMALL)
+                .color(t.text)
+                .absolute(65.0, 7.0),
+        )
+        .child(
+            rune::icon(&AW_CLOCK, 10.0)
+                .color(t.text_muted)
+                .absolute(91.0, 9.0),
+        );
+
+    let week = effective_str(s, "startOfWeek", "Monday");
+    let start_of_week = select_control(
+        "startOfWeek",
+        week.clone(),
+        json!(week),
+        vec![
+            (json!("Saturday"), "Saturday".into()),
+            (json!("Sunday"), "Sunday".into()),
+            (json!("Monday"), "Monday".into()),
+        ],
+        s,
+        t,
+    );
+
+    let duration = effective_f64(s, "durationDefault", 4.0 * 3600.0) as i64;
+    let duration_label = |seconds: i64| {
+        if seconds % 3600 == 0 {
+            format!("{}h", seconds / 3600)
+        } else {
+            format!("{}min", seconds / 60)
+        }
+    };
+    let duration_options: Vec<(Value, String)> =
+        [900i64, 1800, 3600, 7200, 14400, 21600, 43200, 86400]
+            .into_iter()
+            .map(|seconds| (json!(seconds), duration_label(seconds)))
+            .collect();
+    let duration_select = select_control(
+        "durationDefault",
+        duration_label(duration),
+        json!(duration),
+        duration_options,
+        s,
+        t,
+    );
+
+    let granularity = text_setting(
+        "timelineGroupGranularity",
+        126.0,
+        &st.in_granularity,
+        format!(
+            "{}",
+            effective_f64(s, "timelineGroupGranularity", 0.0) as i64
+        ),
+        s,
+        t,
+    );
+
+    let landing = effective_str(s, "landingpage", "/home");
+    let mut landing_options: Vec<(Value, String)> = vec![(json!("/home"), "Home".into())];
+    for host in &hostnames {
+        landing_options.push((
+            json!(format!("/activity/{host}/view/")),
+            format!("Activity ({host})"),
+        ));
+    }
+    if hostnames.len() > 1 {
+        landing_options.push((
+            json!("/activity/@all/view/"),
+            "Activity (all devices)".into(),
+        ));
+    }
+    landing_options.push((json!("/timeline"), "Timeline".into()));
+    let landing_label = if landing == "/home" {
+        "Home".to_string()
+    } else if landing == "/timeline" {
+        "Timeline".to_string()
+    } else if let Some(host) = landing
+        .strip_prefix("/activity/")
+        .and_then(|rest| rest.strip_suffix("/view/"))
+    {
+        format!("Activity ({host})")
+    } else {
+        landing.clone()
+    };
+    let landing_select = select_control(
+        "landingpage",
+        landing_label,
+        json!(landing),
+        landing_options,
+        s,
+        t,
+    );
+
+    let hint_enabled = nested(s, "uncategorizedNotificationData", "isEnabled")
+        .as_bool()
+        .unwrap_or(true);
+    let hint_toggle = toggle_switch(
+        "uncat-hint",
+        hint_enabled,
+        t,
+        |s: &mut AppState, _tx: &mut Tx| {
+            let current = nested(s, "uncategorizedNotificationData", "isEnabled")
+                .as_bool()
+                .unwrap_or(true);
+            write_nested(
+                s,
+                "uncategorizedNotificationData",
+                "isEnabled",
+                json!(!current),
+            );
+        },
+    );
+
+    let mut section = col().w_full().gap(18.0)
+        .child(row_layout("Language", "Interface language for the web UI.", language, t))
+        .child(row_layout(
+            "Start of day",
+            "The time at which days \"start\", since humans do not always go to bed before midnight. Set to 04:00 by default.",
+            start_of_day,
+            t,
+        ))
+        .child(row_layout("Start of week", "The weekday which starts a new week.", start_of_week, t))
+        .child(row_layout(
+            "Duration default value",
+            "The default duration used for 'show last' in the timeline view.",
+            duration_select,
+            t,
+        ))
+        .child(row_layout(
+            "Group short events (seconds)",
+            "Combines consecutive short events into groups of this duration. Set to 0 to turn grouping off. The timeline duration filter remains independent and removes events before grouping.",
+            granularity,
+            t,
+        ))
+        .child(row_layout(
+            "Landing page",
+            "The page to open when opening ActivityWatch, or clicking the logo in the top menu.",
+            landing_select,
+            t,
+        ))
+        .child(row_layout(
+            "Uncategorized-time hint",
+            "Shows a banner on the Activity view when too much of your tracked time falls into the Uncategorized bucket — handy for noticing when you need to refine your categorization rules.",
+            hint_toggle,
+            t,
+        ));
+
+    if hint_enabled {
+        let min_total = text_setting(
+            "minTotal",
+            445.0,
+            &st.in_min_total,
+            format!(
+                "{}",
+                (nested(s, "uncategorizedNotificationData", "minTotalSeconds")
+                    .as_f64()
+                    .unwrap_or(3600.0)
+                    / 60.0)
+                    .round() as i64
+            ),
+            s,
+            t,
+        );
+        let min_share = text_setting(
+            "minShare",
+            390.0,
+            &st.in_min_share,
+            format!(
+                "{}",
+                (nested(s, "uncategorizedNotificationData", "minRatio")
+                    .as_f64()
+                    .unwrap_or(0.3)
+                    * 100.0)
+                    .round() as i64
+            ),
+            s,
+            t,
+        );
+        let min_share_group = row().center_y().child(min_share).child(
+            el().w(55.0)
+                .h(32.0)
+                .center()
+                .fill(t.surface_muted)
+                .border(1.0, t.border)
+                .child(text("%").font(type_::SMALL).color(t.text_muted)),
+        );
+        section = section
+            .child(nested_input_row(
+                "Minimum total tracked time",
+                "The hint stays hidden when total tracked time in the period is below this many minutes.",
+                min_total,
+                t,
+            ))
+            .child(nested_input_row(
+                "Minimum uncategorized share",
+                "The hint appears once the uncategorized fraction crosses this percentage.",
+                min_share_group,
+                t,
+            ));
+    }
+
+    // The pre-server-storage honor-system flag remains visible in the switch
+    // until the user makes an explicit server-backed choice, as upstream does.
+    let legacy_supporter = rune::prefs::Prefs::open("net.activitywatch.rune")
+        .get::<bool>("aw-supporter")
+        .unwrap_or(false);
+    let supporter = effective_bool(s, "supporter", false) || legacy_supporter;
+    section = section.child(row_layout(
+        "I already support ActivityWatch",
+        "Hides the in-app prompts asking you to support ActivityWatch. Honor system: stored in your local server, never verified, nothing is sent.",
+        toggle_switch("supporter", supporter, t, |s: &mut AppState, _tx: &mut Tx| {
+            let current = effective_bool(s, "supporter", false)
+                || rune::prefs::Prefs::open("net.activitywatch.rune")
+                    .get::<bool>("aw-supporter")
+                    .unwrap_or(false);
+            let next = !current;
+            let value = json!(next);
+            match crate::api::client_for(&s.server_url).and_then(|client| {
+                client
+                    .set_setting("supporter", &value)
+                    .map_err(|err| err.to_string())
+            }) {
+                Ok(()) => {
+                    s.pages.settings.overrides.insert("supporter".into(), value);
+                    // Retire the legacy affirmative flag only after the explicit
+                    // server choice is durable; false is equivalent to removal for
+                    // the legacy getter.
+                    {
+                        let _ = rune::prefs::Prefs::open("net.activitywatch.rune")
+                            .set("aw-supporter", &false);
+                    }
+                    s.pages.settings.supporter_status.clear();
+                }
+                Err(err) => {
+                    s.pages.settings.overrides.remove("supporter");
+                    s.pages.settings.supporter_status =
+                        format!("Failed to save settings: {err}");
+                }
+            }
+        }),
+        t,
+    ));
+    if !s.pages.settings.supporter_status.is_empty() {
+        section = section.child(
+            text(s.pages.settings.supporter_status.clone())
+                .font(type_::LABEL)
+                .color(t.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+
+    let release_enabled = nested(s, "newReleaseCheckData", "isEnabled")
+        .as_bool()
+        .unwrap_or(true);
+    section.child(row_layout(
+        "Check for new releases",
+        "When enabled, the web UI checks once per day for a new ActivityWatch release and shows a hint if one is available.",
+        toggle_switch("release-check", release_enabled, t, |s: &mut AppState, _tx: &mut Tx| {
+            let current = nested(s, "newReleaseCheckData", "isEnabled").as_bool().unwrap_or(true);
+            write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
+        }),
+        t,
+    ))
+}
+
+fn valid_text_size(value: i64) -> bool {
+    (80..=150).contains(&value)
+}
+
+fn valid_content_width(value: i64) -> bool {
+    value == 0 || (600..=2400).contains(&value)
+}
+
+fn write_setting_sync(s: &AppState, key: &str, value: &Value) -> Result<(), String> {
+    crate::api::client_for(&s.server_url).and_then(|client| {
+        client
+            .set_setting(key, value)
+            .map_err(|err| err.to_string())
+    })
+}
+
+/// Persist the two appearance layout preferences as an explicit draft save.
+/// On a transport failure the optimistic values are rolled back locally, like
+/// upstream `settingsStore.update()`. A partial server-side write is not hidden:
+/// the error tells the user to retry, matching upstream's retry-key behavior in
+/// spirit while keeping the local draft untouched for correction.
+fn persist_layout(
+    s: &mut AppState,
+    text_size: i64,
+    automatic_width: bool,
+    content_width: i64,
+) -> Result<(), String> {
+    let width_value = if automatic_width { 0 } else { content_width };
+    if !valid_text_size(text_size)
+        || !valid_content_width(width_value)
+        || (!automatic_width && width_value == 0)
+    {
+        return Err("invalid".into());
+    }
+    let writes = [
+        ("textSize", json!(text_size)),
+        ("contentWidth", json!(width_value)),
+    ];
+    let previous = writes
+        .iter()
+        .map(|(key, _)| ((*key).to_string(), effective(s, key)))
+        .collect::<Vec<_>>();
+    for (key, value) in &writes {
+        if let Err(err) = write_setting_sync(s, key, value) {
+            for (old_key, old_value) in previous {
+                if old_value.is_null() {
+                    s.pages.settings.overrides.remove(&old_key);
+                } else {
+                    s.pages.settings.overrides.insert(old_key, old_value);
+                }
+            }
+            return Err(format!("Failed to save settings: {err}"));
+        }
+        s.pages
+            .settings
+            .overrides
+            .insert((*key).to_string(), value.clone());
+    }
+    Ok(())
+}
+
+fn appearance_group(s: &AppState, t: AwTheme) -> El {
+    let st = &s.pages.settings;
+
+    // Theme: a three-way button group like upstream's b-button-group.
+    let theme_value = effective_str(s, "theme", "auto");
+    let mut theme_row = row().gap(0.0);
+    for (value, label) in [
+        ("auto", "Auto (System)"),
+        ("light", "Light"),
+        ("dark", "Dark"),
+    ] {
+        let selected = theme_value == value;
+        theme_row = theme_row.child(
+            el().key(format!("theme-{value}"))
+                .role("button")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(28.0)
+                .px(10.0)
+                .center()
+                .fill(if selected { t.surface_muted } else { t.surface })
+                .hover_fill(t.surface_muted)
+                .border(1.0, t.border)
+                .child(text(label).font(type_::LABEL).color(if selected {
+                    t.primary
+                } else {
+                    t.text
+                }))
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    write_setting(s, "theme", json!(value));
+                }),
+        );
+    }
+
+    // Layout preferences are drafts in upstream, with explicit Save and Reset
+    // actions. They deliberately do not write on every keystroke.
+    let text_size = input_frame(
+        "in-layout-text-size".into(),
+        90.0,
+        t,
+        text_input(&st.in_text_size, type_::BODY)
+            .color(t.text)
+            .key("field-layout-text-size")
+            .label("Text size (percent)")
+            .single_line()
+            .on_edit(rune::edit_access(|s: &mut AppState| {
+                let st = &mut s.pages.settings;
+                st.dirty_inputs.insert("textSize".into());
+                st.layout_saved = false;
+                st.layout_status.clear();
+                &mut st.in_text_size
+            })),
+    );
+    let width_editor = if st.layout_automatic_width {
+        input_frame(
+            "in-layout-width-disabled".into(),
+            90.0,
+            t,
+            el().w_full()
+                .h_full()
+                .px(8.0)
+                .center_y()
+                .fill(t.surface_muted)
+                .child(
+                    text(if st.in_content_width.text.is_empty() {
+                        "1200".to_string()
+                    } else {
+                        st.in_content_width.text.clone()
+                    })
+                    .font(type_::BODY)
+                    .color(t.text_muted),
+                ),
+        )
+    } else {
+        input_frame(
+            "in-layout-content-width".into(),
+            90.0,
+            t,
+            text_input(&st.in_content_width, type_::BODY)
+                .color(t.text)
+                .key("field-layout-content-width")
+                .label("Maximum content width in pixels")
+                .single_line()
+                .on_edit(rune::edit_access(|s: &mut AppState| {
+                    let st = &mut s.pages.settings;
+                    st.dirty_inputs.insert("contentWidth".into());
+                    st.layout_saved = false;
+                    st.layout_status.clear();
+                    &mut st.in_content_width
+                })),
+        )
+    };
+    let automatic = st.layout_automatic_width;
+    let width_control = col()
+        .gap(4.0)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(toggle_switch(
+                    "layout-automatic-width",
+                    automatic,
+                    t,
+                    |s: &mut AppState, _tx: &mut Tx| {
+                        let st = &mut s.pages.settings;
+                        st.layout_automatic_width = !st.layout_automatic_width;
+                        if st.in_content_width.text.trim().is_empty()
+                            || st.in_content_width.text.trim() == "0"
+                        {
+                            st.in_content_width.replace_text("1200");
+                        }
+                        st.layout_saved = false;
+                        st.layout_status.clear();
+                    },
+                ))
+                .child(text("Automatic width").font(type_::LABEL).color(t.text)),
+        )
+        .child(width_editor);
+    let layout_buttons = row()
+        .gap(8.0)
+        .child(
+            el().key("layout-save")
+                .role("button")
+                .label("Save layout settings")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(30.0)
+                .px(10.0)
+                .center()
+                .radius(4.0)
+                .fill(t.primary)
+                .child(text("Save").font(type_::LABEL).color(Color::WHITE))
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    let text_size = s.pages.settings.in_text_size.text.trim().parse::<i64>().unwrap_or(-1);
+                    let content_width = s.pages.settings.in_content_width.text.trim().parse::<i64>().unwrap_or(-1);
+                    let automatic = s.pages.settings.layout_automatic_width;
+                    if !valid_text_size(text_size)
+                        || (!automatic && !valid_content_width(content_width))
+                    {
+                        s.pages.settings.layout_status =
+                            "Enter a whole text size from 80 to 150 and a width from 600 to 2400 pixels.".into();
+                        s.pages.settings.layout_saved = false;
+                        return;
+                    }
+                    match persist_layout(s, text_size, automatic, content_width) {
+                        Ok(()) => {
+                            let st = &mut s.pages.settings;
+                            st.dirty_inputs.remove("textSize");
+                            st.dirty_inputs.remove("contentWidth");
+                            st.layout_status.clear();
+                            st.layout_saved = true;
+                        }
+                        Err(err) => {
+                            s.pages.settings.layout_status = if err == "invalid" {
+                                "Enter a whole text size from 80 to 150 and a width from 600 to 2400 pixels.".into()
+                            } else {
+                                err
+                            };
+                            s.pages.settings.layout_saved = false;
+                        }
+                    }
+                }),
+        )
+        .child(
+            el().key("layout-reset")
+                .role("button")
+                .label("Reset layout settings")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .h(30.0)
+                .px(10.0)
+                .center()
+                .radius(4.0)
+                .border(1.0, t.border)
+                .child(text("Reset").font(type_::LABEL).color(t.text))
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.settings.in_text_size.replace_text("100");
+                    s.pages.settings.in_content_width.replace_text("1200");
+                    s.pages.settings.layout_automatic_width = true;
+                    match persist_layout(s, 100, true, 1200) {
+                        Ok(()) => {
+                            let st = &mut s.pages.settings;
+                            st.dirty_inputs.remove("textSize");
+                            st.dirty_inputs.remove("contentWidth");
+                            st.layout_status.clear();
+                            st.layout_saved = true;
+                        }
+                        Err(err) => {
+                            s.pages.settings.layout_status = err;
+                            s.pages.settings.layout_saved = false;
+                        }
+                    }
+                }),
+        );
+
+    let fallback = effective_bool(s, "useColorFallback", false);
+
+    let mut section = col().w_full().gap(18.0)
+        .child(row_layout(
+            "Theme",
+            "Change the color theme. Category colors are picked separately — you may want to adjust them when switching to dark mode.",
+            theme_row,
+            t,
+        ))
+        .child(row_layout(
+            "Text size (%)",
+            "80–150%, in whole percentages. Default: 100%. Some chart and SVG labels use fixed sizes and may not scale with text.",
+            text_size,
+            t,
+        ))
+        .child(row_layout(
+            "Maximum content width (pixels)",
+            "600–2400 pixels. Always fits within the window. Automatic (0) preserves each page's normal width.",
+            width_control,
+            t,
+        ))
+        .child(row_layout(
+            "Layout changes",
+            "Save applies text size and content width together; reset restores 100% and automatic width.",
+            layout_buttons,
+            t,
+        ))
+        .child(row_layout(
+            "Use fallback colors",
+            "Uses the old coloring style for some visualizations when uncategorized or no category color.",
+            toggle_switch("color-fallback", fallback, t, |s: &mut AppState, _tx: &mut Tx| {
+                let current = effective_bool(s, "useColorFallback", false);
+                write_setting(s, "useColorFallback", json!(!current));
+            }),
+            t,
+        ));
+    if !s.pages.settings.layout_status.is_empty() {
+        section = section.child(
+            text(s.pages.settings.layout_status.clone())
+                .font(type_::LABEL)
+                .color(t.danger)
+                .w_full()
+                .wrap(),
+        );
+    } else if s.pages.settings.layout_saved {
+        section = section.child(text("Saved.").font(type_::LABEL).color(t.success));
+    }
+    section
+}
+
+fn categorization_group(s: &AppState, t: AwTheme) -> El {
+    let st = &s.pages.settings;
+    let active_pattern = text_setting(
+        "always_active_pattern",
+        220.0,
+        &st.in_active_pattern,
+        effective_str(s, "always_active_pattern", ""),
+        s,
+        t,
+    );
+
+    col().w_full().gap(14.0)
+        .child(
+            text("Rules for categorizing events. An event can only have one category. If several categories match, the deepest one will be chosen.")
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        )
+        .child(
+            row().flex_wrap().items_baseline().gap(3.0)
+                .child(text("You can use the ").font(type_::LABEL).color(t.text_muted))
+                .child(
+                    text("Category Builder")
+                        .font(type_::LABEL)
+                        .color(t.primary)
+                        .key("goto-category-builder")
+                        .cursor(Cursor::Pointer)
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            s.route = Route::CategoryBuilder;
+                        }),
+                )
+                .child(text(" to quickly create categories from uncategorized activity.").font(type_::LABEL).color(t.text_muted)),
+        )
+        .child(category_editor(s, t))
+        .child(crate::shell::divider(t))
+        .child(row_layout(
+            "Always count as active pattern",
+            "Apps or titles matching this regular expression will never be counted as AFK. Can be used to count time as active, despite no input (like meetings, or games with controllers). An empty string disables it.",
+            active_pattern,
+            t,
+        ))
+}
+
+fn notifications_group(s: &AppState, t: AwTheme) -> El {
+    // aw-notify config, mirrors AwNotifySettings.vue: rows of label/category/
+    // thresholds/type plus add/remove, saved as the `aw-notify` setting.
+    // Rows mirror the server config when the section first mounts.
+    let empty: Vec<NotifyRow> = Vec::new();
+    let rows = s.pages.settings.notify_rows.as_ref().unwrap_or(&empty);
+
+    let mut list = col().w_full().gap(10.0);
+    if rows.is_empty() {
+        list = list.child(
+            text("No alerts configured.")
+                .font(type_::BODY)
+                .color(t.text_muted),
+        );
+    }
+    for (index, alert) in rows.iter().enumerate() {
+        let mut card = col()
+            .w_full()
+            .gap(6.0)
+            .padding(10.0)
+            .radius(5.0)
+            .fill(t.surface_muted);
+        card = card.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(text("Label").font(type_::LABEL).color(t.text_muted).w(70.0))
+                .child(input_frame(
+                    format!("notify-label-{index}"),
+                    200.0,
+                    t,
+                    text_input(&alert.label, type_::BODY)
+                        .key(format!("notify-label-field-{index}"))
+                        .label("Label")
+                        .single_line()
+                        .on_edit(rune::edit_access(move |s: &mut AppState| {
+                            &mut s.pages.settings.notify_rows.as_mut().unwrap()[index].label
+                        })),
+                )),
+        );
+        card = card.child(
+            row().center_y().gap(8.0)
+                .child(text("Category").font(type_::LABEL).color(t.text_muted).w(70.0))
+                .child(input_frame(format!("notify-cat-{index}"), 200.0, t,
+                    text_input(&alert.category, type_::BODY)
+                        .key(format!("notify-cat-field-{index}"))
+                        .label("Category")
+                        .single_line()
+                        .on_edit(rune::edit_access(move |s: &mut AppState| {
+                            &mut s.pages.settings.notify_rows.as_mut().unwrap()[index].category
+                        }))))
+                .child(text("Match the category name in your AW categorization rules, or use All for total time.").font(type_::MONO_CAPTION).color(t.text_muted)),
+        );
+        card = card.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text("Thresholds")
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(70.0),
+                )
+                .child(input_frame(
+                    format!("notify-thr-{index}"),
+                    200.0,
+                    t,
+                    text_input(&alert.thresholds, type_::BODY)
+                        .key(format!("notify-thr-field-{index}"))
+                        .label("Thresholds")
+                        .single_line()
+                        .on_edit(rune::edit_access(move |s: &mut AppState| {
+                            &mut s.pages.settings.notify_rows.as_mut().unwrap()[index].thresholds
+                        })),
+                ))
+                .child(
+                    text("Comma-separated positive whole minutes.")
+                        .font(type_::MONO_CAPTION)
+                        .color(t.text_muted),
+                ),
+        );
+        card = card.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(text("Type").font(type_::LABEL).color(t.text_muted).w(70.0))
+                .child({
+                    let positive = alert.positive;
+                    toggle_switch(
+                        format!("notify-type-{index}"),
+                        positive,
+                        t,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            if let Some(rows) = &mut s.pages.settings.notify_rows {
+                                rows[index].positive = !rows[index].positive;
+                            }
+                        },
+                    )
+                })
+                .child(
+                    text(if alert.positive {
+                        "Goal (reached target)"
+                    } else {
+                        "Warning (exceeded limit)"
+                    })
+                    .font(type_::LABEL)
+                    .color(t.text_muted),
+                )
+                .child(spacer())
+                .child(
+                    el().key(format!("notify-remove-{index}"))
+                        .cursor(Cursor::Pointer)
+                        .h(24.0)
+                        .px(8.0)
+                        .center()
+                        .radius(4.0)
+                        .border(1.0, t.danger)
+                        .child(text("Remove").font(type_::LABEL).color(t.danger))
+                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                            if let Some(rows) = &mut s.pages.settings.notify_rows {
+                                if index < rows.len() {
+                                    rows.remove(index);
+                                }
+                            }
+                        }),
+                ),
+        );
+        list = list.child(card);
+    }
+
+    let status = s.pages.settings.notify_status.clone();
+    let mut root = col().w_full().gap(10.0)
+        .child(
+            text("Alerts are checked periodically by aw-notify. Each alert fires a notification when the accumulated time crosses a threshold. The same config works in Android and aw-tauri.")
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap()
+                .on_mount(|s: &mut AppState, _tx: &mut Tx| {
+                    if s.pages.settings.notify_rows.is_some() {
+                        return;
+                    }
+                    let config = effective(s, "aw-notify");
+                    let mut rows = Vec::new();
+                    if let Some(alerts) = config.get("alerts").and_then(Value::as_array) {
+                        for alert in alerts {
+                            rows.push(NotifyRow {
+                                label: TextEdit::new(alert.get("label").and_then(Value::as_str).unwrap_or("")),
+                                category: TextEdit::new(alert.get("category").and_then(Value::as_str).unwrap_or("")),
+                                thresholds: TextEdit::new(
+                                    alert.get("thresholds_minutes")
+                                        .and_then(Value::as_array)
+                                        .map(|items| items.iter().filter_map(Value::as_i64).map(|n| n.to_string()).collect::<Vec<_>>().join(", "))
+                                        .unwrap_or_default(),
+                                ),
+                                positive: alert.get("positive").and_then(Value::as_bool).unwrap_or(false),
+                            });
+                        }
+                    }
+                    s.pages.settings.notify_rows = Some(rows);
+                }),
+        )
+        .child(list)
+        .child(
+            row().gap(8.0)
+                .child(
+                    el().key("notify-add")
+                        .cursor(Cursor::Pointer)
+                        .h(28.0).px(10.0).center().radius(4.0)
+                        .border(1.0, t.border)
+                        .child(text("+ Add alert").font(type_::LABEL).color(t.text))
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            if let Some(rows) = &mut s.pages.settings.notify_rows {
+                                rows.push(NotifyRow {
+                                    label: TextEdit::new(""),
+                                    category: TextEdit::new(""),
+                                    thresholds: TextEdit::new(""),
+                                    positive: false,
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    el().key("notify-save")
+                        .cursor(Cursor::Pointer)
+                        .h(28.0).px(10.0).center().radius(4.0)
+                        .fill(t.primary)
+                        .child(text("Save").font(type_::LABEL).color(Color::WHITE))
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            let Some(rows) = &s.pages.settings.notify_rows else { return };
+                            let mut alerts = Vec::new();
+                            for row in rows {
+                                let mut thresholds = Vec::new();
+                                let mut valid = true;
+                                for part in row.thresholds.text.split(',') {
+                                    let part = part.trim();
+                                    if part.is_empty() { continue; }
+                                    match part.parse::<i64>() {
+                                        Ok(minutes) if minutes > 0 => thresholds.push(json!(minutes)),
+                                        _ => {
+                                            valid = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if !valid {
+                                    s.pages.settings.notify_status = "Thresholds must be comma-separated positive whole minutes.".into();
+                                    return;
+                                }
+                                alerts.push(json!({
+                                    "label": row.label.text,
+                                    "category": if row.category.text.trim().is_empty() { "All".into() } else { row.category.text.trim().to_string() },
+                                    "thresholds_minutes": thresholds,
+                                    "positive": row.positive,
+                                }));
+                            }
+                            write_setting(s, "aw-notify", json!({ "alerts": alerts }));
+                            s.pages.settings.notify_status = "Settings saved.".into();
+                        }),
+                ),
+        );
+    if !status.is_empty() {
+        root = root.child(text(status).font(type_::LABEL).color(t.text_muted));
+    }
+    root
+}
+
+fn privacy_group(s: &AppState, t: AwTheme) -> El {
+    let st = &s.pages.settings;
+    let server_text = {
+        let value = effective(s, "privacy_filters");
+        if value.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+            String::new()
+        } else {
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        }
+    };
+
+    // Upstream derives unsaved state structurally from the editor text and its
+    // last confirmed baseline. That means typing a change and then undoing it
+    // removes the warning, unlike a one-way dirty flag.
+    let dirty = st.in_privacy.text != st.privacy_saved;
+    let validation = crate::privacy::validate_privacy_filters_input(&st.in_privacy.text);
+
+    let editor = el()
+        .w_full()
+        .border(1.0, t.border)
+        .radius(4.0)
+        .padding(8.0)
+        .child(
+            text_input(&st.in_privacy, type_::MONO_CAPTION)
+                .color(t.text)
+                .key("privacy-field")
+                .label("Privacy filters JSON")
+                .on_edit(rune::edit_access(|s: &mut AppState| {
+                    let st = &mut s.pages.settings;
+                    st.privacy_dirty = true;
+                    &mut st.in_privacy
+                })),
+        )
+        .on_mount(move |s: &mut AppState, _tx: &mut Tx| {
+            let st = &mut s.pages.settings;
+            if st.privacy_dirty {
+                return;
+            }
+            let value = if server_text.is_empty() {
+                "[]".to_string()
+            } else {
+                server_text.clone()
+            };
+            st.in_privacy.replace_text(&value);
+            st.privacy_saved = value;
+        });
+    let mut section = col().w_full().gap(10.0)
+        .child(
+            text("Regex-based rules that drop or redact sensitive event data before it is stored. Rules are saved to the server setting privacy_filters and used by aw-server-rust. Leave the editor empty or save [] to disable the feature.")
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        );
+    for error in &validation.errors {
+        section = section.child(
+            text(error.clone())
+                .font(type_::LABEL)
+                .color(t.danger)
+                .w_full()
+                .wrap(),
+        );
+    }
+    if dirty && validation.errors.is_empty() {
+        section = section.child(
+            text("You have unsaved changes.")
+                .font(type_::LABEL)
+                .color(t.warning),
+        );
+    }
+    if !st.privacy_status.is_empty() {
+        section = section.child(
+            text(st.privacy_status.clone())
+                .font(type_::LABEL)
+                .color(t.text_muted),
+        );
+    }
+    section = section.child(editor).child(
+        row()
+            .gap(8.0)
+            .child(
+                el().key("privacy-discard")
+                    .cursor(Cursor::Pointer)
+                    .h(28.0)
+                    .px(10.0)
+                    .center()
+                    .radius(4.0)
+                    .border(1.0, t.border)
+                    .child(text("Discard").font(type_::LABEL).color(t.text))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        let value = effective(s, "privacy_filters");
+                        let server_text = if value.as_array().map(|a| a.is_empty()).unwrap_or(true)
+                        {
+                            "[]".to_string()
+                        } else {
+                            serde_json::to_string_pretty(&value).unwrap_or_default()
+                        };
+                        let st = &mut s.pages.settings;
+                        st.in_privacy.replace_text(&server_text);
+                        st.privacy_saved = server_text;
+                        st.privacy_dirty = false;
+                    }),
+            )
+            .child(
+                el().key("privacy-save")
+                    .cursor(Cursor::Pointer)
+                    .h(28.0)
+                    .px(10.0)
+                    .center()
+                    .radius(4.0)
+                    .fill(crate::theme::rgb(40, 167, 69))
+                    .child(text("Save").font(type_::LABEL).color(Color::WHITE))
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        let submitted_text = s.pages.settings.in_privacy.text.clone();
+                        let validation =
+                            crate::privacy::validate_privacy_filters_input(&submitted_text);
+                        if !validation.errors.is_empty() {
+                            s.pages.settings.privacy_status = validation.errors.join("\n");
+                            return;
+                        }
+                        let Some(rules) = validation.rules else {
+                            return;
+                        };
+                        let value = serde_json::to_value(&rules).unwrap_or_else(|_| json!([]));
+                        // Save synchronously so a transport failure is shown and
+                        // the editor never treats an unconfirmed write as saved.
+                        // The server is local-first and this payload is tiny, as in
+                        // upstream's awaited settings-store write.
+                        match crate::api::client_for(&s.server_url).and_then(|client| {
+                            client
+                                .set_setting("privacy_filters", &value)
+                                .map_err(|err| err.to_string())
+                        }) {
+                            Ok(()) => {
+                                let canonical = if submitted_text.trim().is_empty() {
+                                    "[]".to_string()
+                                } else {
+                                    crate::privacy::format_privacy_filters(&rules)
+                                };
+                                s.pages
+                                    .settings
+                                    .overrides
+                                    .insert("privacy_filters".into(), value);
+                                let st = &mut s.pages.settings;
+                                // Upstream canonicalizes the editor after a successful
+                                // save when the user has not continued typing meanwhile.
+                                if st.in_privacy.text == submitted_text {
+                                    st.in_privacy.replace_text(&canonical);
+                                }
+                                st.privacy_saved = canonical;
+                                st.privacy_dirty = false;
+                                st.privacy_status = "Saved.".into();
+                            }
+                            Err(err) => {
+                                s.pages.settings.overrides.remove("privacy_filters");
+                                s.pages.settings.privacy_status =
+                                    format!("Failed to save privacy filters: {err}");
+                            }
+                        }
+                    }),
+            ),
+    );
+    section.child(
+        text("Each rule needs enabled, pattern, action, and field. action is drop or redact; redact also takes replacement. Patterns are regular expressions.")
+            .font(type_::MONO_CAPTION)
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
+    )
+}
+
+fn developer_group(s: &AppState, t: AwTheme) -> El {
+    let st = &s.pages.settings;
+    let devmode = effective_bool(s, "devmode", false);
+    let hide_unsupported = effective_bool(s, "hideUnsupportedVisualizations", false);
+    let timeout = text_setting(
+        "requestTimeout",
+        90.0,
+        &st.in_request_timeout,
+        format!("{}", effective_f64(s, "requestTimeout", 30.0) as i64),
+        s,
+        t,
+    );
+
+    col().w_full().gap(18.0)
+        .child(
+            text("Note: These settings are meant for developers who (hopefully) know what they are doing, and as such, may break things unexpectedly.")
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        )
+        .child(row_layout(
+            "Force devmode",
+            "Devmode enables some features that are still work-in-progress.",
+            toggle_switch("devmode", devmode, t, |s: &mut AppState, _tx: &mut Tx| {
+                let current = effective_bool(s, "devmode", false);
+                write_setting(s, "devmode", json!(!current));
+            }),
+            t,
+        ))
+        .child(row_layout(
+            "Request timeout",
+            "The maximum amount of time a server request can take before timing out. Setting this to a high value can be useful for large queries. Note that you need to reload the web UI for it to apply.",
+            timeout,
+            t,
+        ))
+        .child(row_layout(
+            "Hide unsupported visualizations",
+            "Hide visualizations that lack required data instead of showing a warning. Disabled by default.",
+            toggle_switch("hide-unsupported", hide_unsupported, t, |s: &mut AppState, _tx: &mut Tx| {
+                let current = effective_bool(s, "hideUnsupportedVisualizations", false);
+                write_setting(s, "hideUnsupportedVisualizations", json!(!current));
+            }),
+            t,
+        ))
+}
+
+/// Validate and persist a text-input setting after each edit, the way the
+/// upstream inputs write through the settings store on change. Invalid
+/// intermediate input is kept locally and simply not written yet.
+fn commit_text(s: &mut AppState, dom_key: &str) {
+    s.pages.settings.dirty_inputs.insert(dom_key.to_string());
+    let st = &s.pages.settings;
+    let text_value = match dom_key {
+        "startOfDay" => st.in_start_of_day.text.clone(),
+        "timelineGroupGranularity" => st.in_granularity.text.clone(),
+        "minTotal" => st.in_min_total.text.clone(),
+        "minShare" => st.in_min_share.text.clone(),
+        "textSize" => st.in_text_size.text.clone(),
+        "contentWidth" => st.in_content_width.text.clone(),
+        "always_active_pattern" => st.in_active_pattern.text.clone(),
+        "requestTimeout" => st.in_request_timeout.text.clone(),
+        _ => return,
+    };
+    let trimmed = text_value.trim();
+    match dom_key {
+        "startOfDay" => {
+            let valid = regex::Regex::new("^\\d{1,2}:\\d{2}$")
+                .unwrap()
+                .is_match(trimmed);
+            if valid {
+                write_setting(s, "startOfDay", json!(trimmed));
+            }
+        }
+        "timelineGroupGranularity" => {
+            if let Ok(seconds) = trimmed.parse::<f64>() {
+                if seconds >= 0.0 {
+                    write_setting(s, "timelineGroupGranularity", json!(seconds));
+                }
+            }
+        }
+        "minTotal" => {
+            if let Ok(minutes) = trimmed.parse::<f64>() {
+                if minutes >= 0.0 {
+                    write_nested(
+                        s,
+                        "uncategorizedNotificationData",
+                        "minTotalSeconds",
+                        json!(minutes * 60.0),
+                    );
+                }
+            }
+        }
+        "minShare" => {
+            if let Ok(pct) = trimmed.parse::<f64>() {
+                if (0.0..=100.0).contains(&pct) {
+                    write_nested(
+                        s,
+                        "uncategorizedNotificationData",
+                        "minRatio",
+                        json!(pct / 100.0),
+                    );
+                }
+            }
+        }
+        "textSize" => {
+            if let Ok(size) = trimmed.parse::<i64>() {
+                if (80..=150).contains(&size) {
+                    write_setting(s, "textSize", json!(size));
+                }
+            }
+        }
+        "contentWidth" => {
+            if let Ok(width) = trimmed.parse::<i64>() {
+                if width == 0 || (600..=2400).contains(&width) {
+                    write_setting(s, "contentWidth", json!(width));
+                }
+            }
+        }
+        "always_active_pattern" => {
+            if regex::Regex::new(trimmed).is_ok() {
+                write_setting(s, "always_active_pattern", json!(trimmed));
+            }
+        }
+        "requestTimeout" => {
+            if let Ok(seconds) = trimmed.parse::<f64>() {
+                if seconds > 0.0 {
+                    write_setting(s, "requestTimeout", json!(seconds));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn effective_f64(s: &AppState, key: &str, default: f64) -> f64 {
+    categories::effective_f64(s, key, default)
+}
+
+/// Reconcile clean text inputs after asynchronous core/settings reloads.
+///
+/// `TextEdit` state lives in `AppState`, so no element remount trick is needed:
+/// a clean field can simply receive the newly loaded server value. Dirty fields
+/// are left untouched so refresh never overwrites in-progress user input.
+pub(crate) fn sync_clean_inputs(s: &mut AppState) {
+    let stored_content_width = effective_f64(s, "contentWidth", 0.0) as i64;
+    if !s.pages.settings.dirty_inputs.contains("contentWidth") {
+        s.pages.settings.layout_automatic_width = stored_content_width == 0;
+    }
+    let displayed_content_width = if stored_content_width == 0 {
+        1200
+    } else {
+        stored_content_width
+    };
+    let values = [
+        ("startOfDay", effective_str(s, "startOfDay", "04:00")),
+        (
+            "timelineGroupGranularity",
+            format!(
+                "{}",
+                effective_f64(s, "timelineGroupGranularity", 0.0) as i64
+            ),
+        ),
+        (
+            "minTotal",
+            format!(
+                "{}",
+                (nested(s, "uncategorizedNotificationData", "minTotalSeconds")
+                    .as_f64()
+                    .unwrap_or(3600.0)
+                    / 60.0)
+                    .round() as i64
+            ),
+        ),
+        (
+            "minShare",
+            format!(
+                "{}",
+                (nested(s, "uncategorizedNotificationData", "minRatio")
+                    .as_f64()
+                    .unwrap_or(0.3)
+                    * 100.0)
+                    .round() as i64
+            ),
+        ),
+        (
+            "textSize",
+            format!("{}", effective_f64(s, "textSize", 100.0) as i64),
+        ),
+        ("contentWidth", format!("{displayed_content_width}")),
+        (
+            "always_active_pattern",
+            effective_str(s, "always_active_pattern", ""),
+        ),
+        (
+            "requestTimeout",
+            format!("{}", effective_f64(s, "requestTimeout", 30.0) as i64),
+        ),
+    ];
+    let privacy_value = effective(s, "privacy_filters");
+    let privacy_text = if privacy_value
+        .as_array()
+        .map(|a| a.is_empty())
+        .unwrap_or(true)
+    {
+        "[]".to_string()
+    } else {
+        serde_json::to_string_pretty(&privacy_value).unwrap_or_else(|_| "[]".to_string())
+    };
+
+    let st = &mut s.pages.settings;
+    for (key, value) in values {
+        if st.dirty_inputs.contains(key) {
+            continue;
+        }
+        let target = match key {
+            "startOfDay" => &mut st.in_start_of_day,
+            "timelineGroupGranularity" => &mut st.in_granularity,
+            "minTotal" => &mut st.in_min_total,
+            "minShare" => &mut st.in_min_share,
+            "textSize" => &mut st.in_text_size,
+            "contentWidth" => &mut st.in_content_width,
+            "always_active_pattern" => &mut st.in_active_pattern,
+            "requestTimeout" => &mut st.in_request_timeout,
+            _ => continue,
+        };
+        if target.text != value {
+            target.replace_text(&value);
+        }
+    }
+    if !st.privacy_dirty && st.in_privacy.text != privacy_text {
+        st.in_privacy.replace_text(&privacy_text);
+        st.privacy_saved = privacy_text;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let group = match &s.route {
+        Route::Settings { group } => group.clone(),
+        _ => SettingsGroup::General,
+    };
+
+    let nav = col()
+        .w(200.0)
+        .gap(2.0)
+        .child(nav_item(
+            "sg-general",
+            "General",
+            SettingsGroup::General,
+            group == SettingsGroup::General,
+            t,
+        ))
+        .child(nav_item(
+            "sg-appearance",
+            "Appearance",
+            SettingsGroup::Appearance,
+            group == SettingsGroup::Appearance,
+            t,
+        ))
+        .child(nav_item(
+            "sg-categorization",
+            "Categorization",
+            SettingsGroup::Categorization,
+            group == SettingsGroup::Categorization,
+            t,
+        ))
+        .child(nav_item(
+            "sg-notifications",
+            "Notifications",
+            SettingsGroup::Notifications,
+            group == SettingsGroup::Notifications,
+            t,
+        ))
+        .child(nav_item(
+            "sg-privacy",
+            "Privacy",
+            SettingsGroup::Privacy,
+            group == SettingsGroup::Privacy,
+            t,
+        ))
+        .child(nav_item(
+            "sg-developer",
+            "Developer",
+            SettingsGroup::Developer,
+            group == SettingsGroup::Developer,
+            t,
+        ));
+
+    let (title, help, content) = match group {
+        SettingsGroup::General => (
+            "General",
+            "Defaults that shape how time periods, the timeline, and landing page behave.",
+            general_group(s, t),
+        ),
+        SettingsGroup::Appearance => (
+            "Appearance",
+            "Theme, text size, content width and visualization colors.",
+            appearance_group(s, t),
+        ),
+        SettingsGroup::Categorization => (
+            "Categorization",
+            "Rules that classify events into categories, plus AFK/active-pattern overrides.",
+            categorization_group(s, t),
+        ),
+        SettingsGroup::Notifications => (
+            "Notifications",
+            "Configure shared aw-notify alert thresholds for Android and desktop.",
+            notifications_group(s, t),
+        ),
+        SettingsGroup::Privacy => (
+            "Privacy",
+            "Filters that drop or redact sensitive event data before it is stored.",
+            privacy_group(s, t),
+        ),
+        SettingsGroup::Developer => ("Developer", "", developer_group(s, t)),
+    };
+
+    let mut section = col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(text(title).font(crate::theme::awtype::H4).color(t.text));
+    if !help.is_empty() {
+        section = section.child(
+            text(help)
+                .font(type_::LABEL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        );
+    }
+    section = section.child(content.mt(10.0));
+
     page_card("page-settings", t)
         .child(page_title("Settings", t))
         .child(
-            text("This route is registered but its full upstream implementation is still being ported.")
-                .font(type_::BODY)
-                .color(t.text_muted)
-                .mt(14.0),
+            row()
+                .w_full()
+                .items_start()
+                .gap(32.0)
+                .mt(16.0)
+                .child(nav)
+                .child(section),
         )
+}
+
+// Re-export helpers used in submodules/tests.
+pub use categories::{parse_classes, save_classes};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Load;
+
+    #[test]
+    fn clean_text_inputs_follow_async_server_values_but_dirty_inputs_do_not() {
+        let mut s = AppState::new("http://127.0.0.1:5600".into());
+        s.core = Load::Ready(crate::fixtures::core_fixture());
+        s.pages.settings.in_start_of_day.replace_text("");
+        sync_clean_inputs(&mut s);
+        assert_eq!(s.pages.settings.in_start_of_day.text, "04:00");
+
+        s.pages.settings.in_start_of_day.replace_text("");
+        s.pages.settings.dirty_inputs.insert("startOfDay".into());
+        sync_clean_inputs(&mut s);
+        assert_eq!(s.pages.settings.in_start_of_day.text, "");
+    }
+
+    #[test]
+    fn clean_privacy_editor_follows_server_and_dirty_editor_is_preserved() {
+        let mut s = AppState::new("http://127.0.0.1:5600".into());
+        s.core = Load::Ready(crate::fixtures::core_fixture());
+        s.pages.settings.in_privacy.replace_text("");
+        sync_clean_inputs(&mut s);
+        assert_eq!(s.pages.settings.in_privacy.text, "[]");
+
+        s.pages
+            .settings
+            .in_privacy
+            .replace_text("[{\"enabled\":true}]");
+        s.pages.settings.privacy_dirty = true;
+        sync_clean_inputs(&mut s);
+        assert_eq!(s.pages.settings.in_privacy.text, "[{\"enabled\":true}]");
+    }
+
+    #[test]
+    fn layout_validation_matches_upstream_ranges() {
+        assert!(valid_text_size(80));
+        assert!(valid_text_size(150));
+        assert!(!valid_text_size(79));
+        assert!(!valid_text_size(151));
+        assert!(valid_content_width(0));
+        assert!(valid_content_width(600));
+        assert!(valid_content_width(2400));
+        assert!(!valid_content_width(599));
+        assert!(!valid_content_width(2401));
+    }
+
+    #[test]
+    fn automatic_content_width_syncs_checkbox_and_1200_draft() {
+        let mut s = AppState::new("http://127.0.0.1:5600".into());
+        s.core = Load::Ready(crate::fixtures::core_fixture());
+        s.pages
+            .settings
+            .overrides
+            .insert("contentWidth".into(), json!(0));
+        sync_clean_inputs(&mut s);
+        assert!(s.pages.settings.layout_automatic_width);
+        assert_eq!(s.pages.settings.in_content_width.text, "1200");
+    }
 }

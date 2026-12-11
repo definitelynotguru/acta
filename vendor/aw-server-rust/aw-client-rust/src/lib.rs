@@ -25,7 +25,7 @@ pub use aw_models::{Bucket, BucketMetadata, BucketsExport, Event};
 pub struct AwClient {
     client: reqwest::Client,
     #[allow(dead_code)]
-    single_instance: SingleInstance,
+    single_instance: Option<SingleInstance>,
     pub baseurl: reqwest::Url,
     pub name: String,
     pub hostname: String,
@@ -41,7 +41,10 @@ fn get_hostname() -> String {
     gethostname::gethostname().to_string_lossy().to_string()
 }
 
-fn build_client(api_key: Option<String>) -> Result<reqwest::Client, Box<dyn Error>> {
+fn build_client(
+    api_key: Option<String>,
+    loopback: bool,
+) -> Result<reqwest::Client, Box<dyn Error>> {
     let mut headers = HeaderMap::new();
     if let Some(api_key) = api_key {
         let mut header_value = HeaderValue::from_str(&format!("Bearer {api_key}"))?;
@@ -49,10 +52,18 @@ fn build_client(api_key: Option<String>) -> Result<reqwest::Client, Box<dyn Erro
         headers.insert(AUTHORIZATION, header_value);
     }
 
-    Ok(reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
-        .default_headers(headers)
-        .build()?)
+        .default_headers(headers);
+    // Python aw-client never routes loopback server traffic through system
+    // proxies: NO_PROXY often names localhost but not 127.0.0.1. Remote servers
+    // retain reqwest's normal environment proxy behavior.
+    let builder = if loopback {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    Ok(builder.build()?)
 }
 
 /// Build the name used for the single-instance lock.
@@ -122,6 +133,34 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
     ) -> Result<AwClient, Box<dyn Error>> {
+        Self::new_inner(protocol, host, port, name, api_key, true)
+    }
+
+    /// Construct a client without taking the watcher-style single-instance lock.
+    ///
+    /// The lock is correct for daemon producers, where two copies of the same
+    /// watcher would duplicate events. User-interface and analysis clients often
+    /// need several short-lived connections to the same server in one process;
+    /// serializing those through a process-wide filesystem lock is not part of
+    /// the ActivityWatch HTTP contract.
+    pub fn new_with_protocol_unlocked(
+        protocol: &str,
+        host: &str,
+        port: u16,
+        name: &str,
+        api_key: Option<String>,
+    ) -> Result<AwClient, Box<dyn Error>> {
+        Self::new_inner(protocol, host, port, name, api_key, false)
+    }
+
+    fn new_inner(
+        protocol: &str,
+        host: &str,
+        port: u16,
+        name: &str,
+        api_key: Option<String>,
+        use_single_instance_lock: bool,
+    ) -> Result<AwClient, Box<dyn Error>> {
         if protocol != "http" && protocol != "https" {
             return Err(format!(
                 "Unsupported protocol {protocol:?}, expected \"http\" or \"https\""
@@ -130,9 +169,22 @@ impl AwClient {
         }
         let baseurl = reqwest::Url::parse(&format!("{}://{}:{}", protocol, host, port))?;
         let hostname = get_hostname();
-        let client = build_client(api_key)?;
-        let instance_name = single_instance_name(name, host, port);
-        let single_instance = single_instance::SingleInstance::new(instance_name.as_str())?;
+        // aw-client-python transparently authenticates to a loopback server
+        // using the local aw-server-rust config. Preserve an explicitly supplied
+        // key, but otherwise do the same so managed watchers keep working when
+        // the user enables server authentication.
+        let api_key = api_key
+            .filter(|key| !key.is_empty())
+            .or_else(|| config::load_local_server_api_key(host, port));
+        let client = build_client(api_key, config::loopback_host(host))?;
+        let single_instance = if use_single_instance_lock {
+            let instance_name = single_instance_name(name, host, port);
+            Some(single_instance::SingleInstance::new(
+                instance_name.as_str(),
+            )?)
+        } else {
+            None
+        };
 
         Ok(AwClient {
             client,

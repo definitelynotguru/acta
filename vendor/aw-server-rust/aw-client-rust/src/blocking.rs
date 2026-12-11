@@ -66,8 +66,25 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
     ) -> Result<AwClient, Box<dyn Error>> {
-        let async_client = AsyncAwClient::new_with_protocol(protocol, host, port, name, api_key)?;
+        Self::from_async(AsyncAwClient::new_with_protocol(
+            protocol, host, port, name, api_key,
+        )?)
+    }
 
+    /// Blocking variant of [`AsyncAwClient::new_with_protocol_unlocked`].
+    pub fn new_with_protocol_unlocked(
+        protocol: &str,
+        host: &str,
+        port: u16,
+        name: &str,
+        api_key: Option<String>,
+    ) -> Result<AwClient, Box<dyn Error>> {
+        Self::from_async(AsyncAwClient::new_with_protocol_unlocked(
+            protocol, host, port, name, api_key,
+        )?)
+    }
+
+    fn from_async(async_client: AsyncAwClient) -> Result<AwClient, Box<dyn Error>> {
         Ok(AwClient {
             baseurl: async_client.baseurl.clone(),
             name: async_client.name.clone(),

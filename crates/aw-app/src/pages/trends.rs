@@ -1,24 +1,1040 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+use std::collections::HashMap;
+
+use crate::theme::awtype as type_;
+use chrono::{Datelike, Duration, Local, NaiveDate, Timelike, Utc};
+use rune::{Align, Color, Cx, El, LineCap, Shape, canvas, col, el, row, spacer, text};
 
 use crate::AppState;
+use crate::model::{CoreData, Load};
+use crate::pages::timeline::viz::{
+    button_dark_px3, categories, category_color, clickable_chip, friendly_duration, info_alert,
+};
 use crate::shell::{page_card, page_title};
-use crate::theme::AwTheme;
+use crate::theme::{AwTheme, rgb};
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum TrendGroupBy {
+    #[default]
+    Day,
+    Week,
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-trends", t)
-        .child(page_title("Trends", t))
+#[derive(Clone)]
+pub struct TrendsData {
+    pub key: String,
+    pub days: Vec<(NaiveDate, PeriodBucket)>,
+    pub current: PeriodBucket,
+    pub previous: PeriodBucket,
+}
+
+pub struct State {
+    pub period_days: usize,
+    pub group_by: TrendGroupBy,
+    pub host_index: usize,
+    pub category_index: usize,
+    pub host_menu_open: bool,
+    pub category_menu_open: bool,
+    pub chart_width: f32,
+    /// Server-query snapshot keyed by host/period/category/date. Unlike the day-scoped
+    /// CoreData cache this spans both the current and previous comparison windows.
+    pub data: Option<TrendsData>,
+    pub error: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            period_days: 7,
+            group_by: TrendGroupBy::Day,
+            host_index: 0,
+            category_index: 0,
+            host_menu_open: false,
+            category_menu_open: false,
+            chart_width: 0.0,
+            data: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct PeriodBucket {
+    total: f64,
+    by_category: HashMap<String, (Vec<String>, Color, f64)>,
+}
+
+fn configured_start_of_day(core: &CoreData) -> (u32, u32) {
+    let value = core
+        .settings
+        .get("startOfDay")
+        .or_else(|| core.settings.get("start_of_day"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("04:00");
+    let mut parts = value.split(':');
+    let hour = parts.next().and_then(|part| part.parse().ok()).unwrap_or(4);
+    let minute = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    (hour.min(23), minute.min(59))
+}
+
+fn date_key(ts: chrono::DateTime<Utc>, start_of_day: (u32, u32)) -> NaiveDate {
+    let local = ts.with_timezone(&Local);
+    let date = local.date_naive();
+    let boundary_minutes = start_of_day.0 * 60 + start_of_day.1;
+    let event_minutes = local.hour() * 60 + local.minute();
+    if event_minutes < boundary_minutes {
+        date - Duration::days(1)
+    } else {
+        date
+    }
+}
+
+fn format_short_date(date: NaiveDate) -> String {
+    date.format("%b %-d").to_string()
+}
+
+fn format_weekday_date(date: NaiveDate) -> String {
+    date.format("%a, %b %-d").to_string()
+}
+
+fn day_boundary(date: NaiveDate, start_of_day: (u32, u32)) -> chrono::DateTime<Utc> {
+    date.and_hms_opt(start_of_day.0, start_of_day.1, 0)
+        .and_then(|naive| naive.and_local_timezone(Local).single())
+        .map(|local| local.with_timezone(&Utc))
+        .unwrap_or_else(|| {
+            date.and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_local_timezone(Local)
+                .single()
+                .unwrap()
+                .with_timezone(&Utc)
+        })
+}
+
+fn selected_filter_paths(
+    cats: &[crate::pages::timeline::viz::CategoryDef],
+    selected: Option<&[String]>,
+) -> Vec<Vec<String>> {
+    let Some(selected) = selected else {
+        return Vec::new();
+    };
+    let mut filters = vec![selected.to_vec()];
+    for cat in cats {
+        if cat.path.len() > selected.len()
+            && cat.path[..selected.len()] == selected[..]
+            && !filters.contains(&cat.path)
+        {
+            filters.push(cat.path.clone());
+        }
+    }
+    filters
+}
+
+fn absorb_query_events(
+    target: &mut PeriodBucket,
+    result: &serde_json::Value,
+    cats: &[crate::pages::timeline::viz::CategoryDef],
+) {
+    let Some(events) = result
+        .get("cat_events")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return;
+    };
+    for event in events {
+        let seconds = event
+            .get("duration")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let path = event
+            .get("data")
+            .and_then(|data| data.get("$category"))
+            .and_then(serde_json::Value::as_array)
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|part| part.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|parts| !parts.is_empty())
+            .unwrap_or_else(|| vec!["Uncategorized".into()]);
+        let key = serde_json::to_string(&path).unwrap_or_else(|_| path.join(" > "));
+        let entry = target
+            .by_category
+            .entry(key)
+            .or_insert_with(|| (path.clone(), category_color(&path, cats), 0.0));
+        entry.2 += seconds;
+        target.total += seconds;
+    }
+}
+
+/// Run the same canonical category query as upstream Trends.vue. This deliberately bypasses
+/// CoreData's day-scoped event cache: Trends needs `2 * periodDays` adjacent windows and the
+/// upstream view queries each day plus the contiguous previous comparison period server-side.
+pub fn refresh_trends(s: &mut AppState) {
+    let prepared = {
+        let core = match &s.core {
+            Load::Ready(core) => core,
+            _ => {
+                s.pages.trends.error = Some("Activity data is still loading.".into());
+                return;
+            }
+        };
+        let mut hosts = core.hostnames();
+        // bucketsStore.knownHosts uses deviceHostnames over the ranked hosts getter,
+        // so unknown disappears whenever any real host exists.
+        if hosts.iter().any(|host| host != "unknown") {
+            hosts.retain(|host| host != "unknown");
+        }
+        let route_host = match &s.route {
+            crate::routes::Route::Trends { host } => host.as_ref(),
+            _ => None,
+        };
+        let Some(host) = route_host
+            .filter(|host| hosts.iter().any(|known| known == *host))
+            .cloned()
+            .or_else(|| hosts.first().cloned())
+        else {
+            s.pages.trends.data = None;
+            s.pages.trends.error = None;
+            return;
+        };
+        let cats = categories(&core.settings);
+        let selected = if s.pages.trends.category_index == 0 {
+            None
+        } else {
+            cats.get(s.pages.trends.category_index - 1)
+                .map(|cat| cat.path.clone())
+        };
+        let filter_categories = selected_filter_paths(&cats, selected.as_deref());
+        let start_of_day = configured_start_of_day(core);
+        let today = date_key(Utc::now(), start_of_day);
+        let period_days = s.pages.trends.period_days.max(1);
+        let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
+        let mut dates = Vec::new();
+        let mut current_periods = Vec::new();
+        for offset in 0..period_days {
+            let date = current_start + Duration::days(offset as i64);
+            dates.push(date);
+            current_periods.push((
+                day_boundary(date, start_of_day),
+                day_boundary(date + Duration::days(1), start_of_day),
+            ));
+        }
+        let previous_start = current_start - Duration::days(period_days as i64);
+        let previous_period = vec![(
+            day_boundary(previous_start, start_of_day),
+            day_boundary(current_start, start_of_day),
+        )];
+        let bid_window = crate::model::buckets_window(&core.buckets, &host)
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("aw-watcher-window_{host}"));
+        let bid_afk = crate::model::buckets_afk(&core.buckets, &host)
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("aw-watcher-afk_{host}"));
+        let always_active_pattern = core
+            .settings
+            .get("always_active_pattern")
+            .or_else(|| core.settings.get("alwaysActivePattern"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|pattern| !pattern.is_empty())
+            .map(str::to_string);
+        let params = crate::canonical_queries::DesktopQueryParams {
+            bid_window,
+            bid_afk,
+            filter_afk: true,
+            always_active_pattern,
+            base: crate::canonical_queries::BaseQueryParams {
+                categories: Some(crate::api::classes_for_query_from_settings(&core.settings)),
+                filter_categories,
+                bid_browsers_omitted: true,
+                ..Default::default()
+            },
+        };
+        let code = format!(
+            "{}\ncat_events = sort_by_duration(merge_events_by_keys(events, [\"$category\"]));\nRETURN = {{\"cat_events\": cat_events}};",
+            crate::canonical_queries::canonical_events(
+                crate::canonical_queries::CanonicalQueryParams::Desktop(&params)
+            )
+        );
+        let query = crate::canonical_queries::querystr_to_array(&code)
+            .iter()
+            .map(|statement| statement.replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let key = format!(
+            "{}|{}|{}|{}",
+            host,
+            period_days,
+            serde_json::to_string(&selected).unwrap_or_default(),
+            today
+        );
+        (key, query, current_periods, previous_period, dates, cats)
+    };
+    let (key, query, current_periods, previous_period, dates, cats) = prepared;
+    let current_results = crate::api::query(&s.server_url, &query, current_periods);
+    let previous_results = crate::api::query(&s.server_url, &query, previous_period);
+    match (current_results, previous_results) {
+        (Ok(current_results), Ok(previous_results)) => {
+            let mut days = Vec::new();
+            let mut current = PeriodBucket::default();
+            for (index, date) in dates.into_iter().enumerate() {
+                let mut bucket = PeriodBucket::default();
+                if let Some(result) = current_results.get(index) {
+                    absorb_query_events(&mut bucket, result, &cats);
+                }
+                for (_, (path, color, seconds)) in &bucket.by_category {
+                    let key = serde_json::to_string(path).unwrap_or_else(|_| path.join(" > "));
+                    let entry = current
+                        .by_category
+                        .entry(key)
+                        .or_insert_with(|| (path.clone(), *color, 0.0));
+                    entry.2 += seconds;
+                }
+                current.total += bucket.total;
+                days.push((date, bucket));
+            }
+            let mut previous = PeriodBucket::default();
+            if let Some(result) = previous_results.first() {
+                absorb_query_events(&mut previous, result, &cats);
+            }
+            s.pages.trends.data = Some(TrendsData {
+                key,
+                days,
+                current,
+                previous,
+            });
+            s.pages.trends.error = None;
+        }
+        (Err(err), _) | (_, Err(err)) => {
+            // Trends.vue logs query failures but renders the zero/empty state rather than
+            // an error alert: byPeriod becomes empty and both totals objects are cleared.
+            s.pages.trends.data = Some(TrendsData {
+                key,
+                days: Vec::new(),
+                current: PeriodBucket::default(),
+                previous: PeriodBucket::default(),
+            });
+            s.pages.trends.error = Some(if err.is_empty() {
+                "Trends refresh failed.".into()
+            } else {
+                err
+            });
+        }
+    }
+}
+
+fn delta_class_color(delta: f64, t: AwTheme) -> Color {
+    if delta > 0.0 {
+        t.success
+    } else if delta < 0.0 {
+        t.danger
+    } else {
+        t.text_muted
+    }
+}
+
+fn format_delta(current: f64, previous: f64) -> String {
+    let delta = current - previous;
+    if previous == 0.0 {
+        return if delta > 0.0 {
+            "new".into()
+        } else {
+            "0".into()
+        };
+    }
+    let pct = delta / previous * 100.0;
+    format!("{}{:.0}%", if delta >= 0.0 { "+" } else { "" }, pct)
+}
+
+fn select_like(
+    key: &'static str,
+    label: String,
+    width: f32,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .w(width)
+        .h(31.0)
+        .px(12.0)
+        .center_y()
+        .radius(4.0)
+        .fill(Color::WHITE)
+        .border(1.0, rgb(206, 212, 218))
+        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(spacer())
+        .child(text("⌄").font(type_::LABEL).color(t.text_muted))
+        .on_press(on_press)
+}
+
+fn stat_card(
+    title: &'static str,
+    value: String,
+    detail: String,
+    detail_color: Color,
+    t: AwTheme,
+) -> El {
+    // Bootstrap row/col cards: fluid equal width, about 120px high, 20px padding, and
+    // a slightly stronger border than the application's generic hairline.
+    col()
+        .grow(1.0)
+        .min_h(120.0)
+        .px(20.0)
+        .py(20.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, rgb(223, 223, 223))
+        .child(text(title).font(type_::SMALL).color(t.text_muted))
         .child(
-        text(
-            "This route is registered but its full upstream implementation is still being ported.",
+            text(value)
+                .font(rune::tok::TextStyle::new(24.0, 600.0).lh(28.8))
+                .color(t.text)
+                .mt(4.0),
         )
-        .font(type_::BODY)
-        .color(t.text_muted)
-        .mt(14.0),
-    )
+        .child(text(detail).font(type_::SMALL).color(detail_color).mt(3.0))
+}
+
+fn configured_start_of_week(core: &CoreData) -> u32 {
+    match core
+        .settings
+        .get("startOfWeek")
+        .or_else(|| core.settings.get("start_of_week"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("Monday")
+    {
+        "Saturday" => 6,
+        "Sunday" => 7,
+        _ => 1,
+    }
+}
+
+fn week_start(date: NaiveDate, start_of_week_iso: u32) -> NaiveDate {
+    let iso = date.weekday().number_from_monday();
+    let back = (iso + 7 - start_of_week_iso) % 7;
+    date - Duration::days(back as i64)
+}
+
+fn grouped_buckets(
+    days: &[(NaiveDate, PeriodBucket)],
+    group_by: TrendGroupBy,
+    start_of_week_iso: u32,
+) -> Vec<(String, PeriodBucket)> {
+    if group_by == TrendGroupBy::Day {
+        return days
+            .iter()
+            .map(|(date, bucket)| (format_short_date(*date), bucket.clone()))
+            .collect();
+    }
+    let mut order = Vec::new();
+    let mut weeks = HashMap::<NaiveDate, PeriodBucket>::new();
+    for (date, bucket) in days {
+        let start = week_start(*date, start_of_week_iso);
+        if !weeks.contains_key(&start) {
+            order.push(start);
+        }
+        let target = weeks.entry(start).or_default();
+        target.total += bucket.total;
+        for (key, (path, color, seconds)) in &bucket.by_category {
+            let entry = target
+                .by_category
+                .entry(key.clone())
+                .or_insert_with(|| (path.clone(), *color, 0.0));
+            entry.2 += seconds;
+        }
+    }
+    order.sort();
+    order
+        .into_iter()
+        .map(|start| {
+            let bucket = weeks.remove(&start).unwrap_or_default();
+            (format_short_date(start), bucket)
+        })
+        .collect()
+}
+
+fn nice_time_axis(max_value_hours: f64) -> (f64, f64) {
+    // Chart.js chooses a rounded axis maximum and an integer/minute-based step,
+    // rather than scaling directly to the exact largest stacked bar.
+    if max_value_hours <= 1.0 {
+        let step = 0.25;
+        ((max_value_hours / step).ceil().max(1.0) * step, step)
+    } else {
+        let step = (max_value_hours / 4.0).ceil().max(1.0);
+        ((max_value_hours / step).ceil() * step, step)
+    }
+}
+
+fn stacked_barchart(buckets: &[(String, PeriodBucket)], width: f32, _t: AwTheme) -> El {
+    const H: f32 = 100.0;
+    const TOP: f32 = 0.0;
+    const PLOT_H: f32 = 61.0;
+    const LEFT: f32 = 21.0;
+    let width = width.max(360.0);
+    let plot_w = width - LEFT;
+    if buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
+        return text("(no data)")
+            .font(type_::BODY)
+            .color(rgb(170, 170, 170))
+            .mt(8.0);
+    }
+    let max_hours = buckets
+        .iter()
+        .map(|(_, bucket)| bucket.total / 3600.0)
+        .fold(0.0, f64::max)
+        .max(0.25);
+    let (axis_max, axis_step) = nice_time_axis(max_hours);
+    let horizontal_lines = (axis_max / axis_step).round().max(1.0) as usize;
+    let grid = rgb(229, 229, 229);
+    let axis = rgb(206, 206, 206);
+    let tick_color = rgb(102, 102, 102);
+    let mut shape = Shape::new();
+
+    let slot = plot_w / buckets.len().max(1) as f32;
+    // Chart.js draws light x-grid lines at every category boundary and horizontal
+    // gridlines across the full plot; the bottom axis is one shade darker.
+    for index in 0..=buckets.len() {
+        let x = LEFT + index as f32 * slot;
+        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 1.0, LineCap::Butt, grid);
+    }
+    for i in 0..=horizontal_lines {
+        let y = (TOP + PLOT_H - PLOT_H * i as f32 / horizontal_lines as f32).round();
+        shape = shape.line(
+            [LEFT, y],
+            [LEFT + plot_w, y],
+            1.0,
+            LineCap::Butt,
+            if i == 0 { axis } else { grid },
+        );
+    }
+
+    for (index, (_label, bucket)) in buckets.iter().enumerate() {
+        // Chart.js's default categoryPercentage/barPercentage product is 0.72.
+        let x = LEFT + index as f32 * slot + slot * 0.14;
+        let bar_width = slot * 0.72;
+        let mut y = TOP + PLOT_H;
+        let mut parts = bucket.by_category.values().collect::<Vec<_>>();
+        parts.sort_by_key(|(path, _, _)| path.join(" > "));
+        for (_path, color, seconds) in parts {
+            if *seconds <= 0.0 {
+                continue;
+            }
+            let h = ((*seconds / 3600.0) / axis_max * PLOT_H as f64) as f32;
+            y -= h;
+            shape = shape.rect([x, y, bar_width, h.max(1.0)], *color);
+        }
+    }
+    let mut root = el().key("trends-barchart").w(width).h(H).mt(8.0);
+    root = root.child(
+        canvas(shape.view_box(width, H))
+            .size(width, H)
+            .absolute(0.0, 0.0),
+    );
+    for i in 0..=horizontal_lines {
+        let hours = axis_step * i as f64;
+        let label = if hours == 0.0 {
+            "0".into()
+        } else if hours >= 1.0 {
+            format!("{}h", hours.round() as i64)
+        } else {
+            format!("{}m", (hours * 60.0).round() as i64)
+        };
+        let y = (TOP + PLOT_H - PLOT_H * i as f32 / horizontal_lines as f32).round();
+        root = root.child(
+            text(label)
+                .font(type_::SMALL)
+                .color(tick_color)
+                .absolute(0.0, y - 6.0)
+                .w(17.0)
+                .align(Align::End),
+        );
+    }
+    for (index, (label, _)) in buckets.iter().enumerate() {
+        let x = LEFT + index as f32 * slot;
+        root = root.child(
+            text(label.clone())
+                .font(type_::SMALL)
+                .color(tick_color)
+                .absolute(x, TOP + PLOT_H + 8.0)
+                .w(slot)
+                .truncate()
+                .center(),
+        );
+    }
+    root
+}
+
+fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, t: AwTheme) -> El {
+    let mut keys = current
+        .by_category
+        .keys()
+        .chain(previous.by_category.keys())
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    keys.dedup();
+    let mut rows = Vec::new();
+    for key in keys {
+        let cur = current.by_category.get(&key);
+        let prev = previous.by_category.get(&key);
+        let current_seconds = cur.map(|v| v.2).unwrap_or(0.0);
+        let previous_seconds = prev.map(|v| v.2).unwrap_or(0.0);
+        if current_seconds < 300.0 && previous_seconds < 300.0 {
+            continue;
+        }
+        let (path, color) = cur
+            .or(prev)
+            .map(|v| (v.0.clone(), v.1))
+            .unwrap_or((vec!["Uncategorized".into()], t.uncategorized));
+        rows.push((
+            path,
+            color,
+            current_seconds,
+            previous_seconds,
+            current_seconds - previous_seconds,
+        ));
+    }
+    rows.sort_by(|a, b| b.4.abs().total_cmp(&a.4.abs()));
+    if rows.is_empty() {
+        return text("No categorized data to compare.")
+            .font(type_::LABEL)
+            .color(t.text_muted)
+            .mt(8.0);
+    }
+    let mut table = col().key("trends-category-table").w_full().mt(8.0);
+    table = table.child(
+        row()
+            .w_full()
+            .py(6.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(
+                text("Category")
+                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .color(t.text)
+                    .grow(1.0),
+            )
+            .child(
+                text("Current")
+                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .color(t.text)
+                    .w(120.0)
+                    .align(Align::End),
+            )
+            .child(
+                text("Previous")
+                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .color(t.text)
+                    .w(120.0)
+                    .align(Align::End),
+            )
+            .child(
+                text("Change")
+                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .color(t.text)
+                    .w(100.0)
+                    .align(Align::End),
+            ),
+    );
+    for (path, _color, cur, prev, delta) in rows {
+        table = table.child(
+            row()
+                .w_full()
+                .py(6.0)
+                .center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(
+                    text(path.join(" > "))
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(
+                    text(friendly_duration(cur))
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .w(120.0)
+                        .align(Align::End),
+                )
+                .child(
+                    text(friendly_duration(prev))
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .w(120.0)
+                        .align(Align::End),
+                )
+                .child(
+                    text(format_delta(cur, prev))
+                        .font(type_::LABEL)
+                        .color(delta_class_color(delta, t))
+                        .w(100.0)
+                        .align(Align::End),
+                ),
+        );
+    }
+    table
+}
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let state = &s.pages.trends;
+    let Some(core) = (match &s.core {
+        Load::Ready(core) => Some(core),
+        _ => None,
+    }) else {
+        return page_card("page-trends", t)
+            .child(page_title("Trends", t))
+            .child(
+                text("Loading...")
+                    .font(type_::SECTION)
+                    .color(t.text_muted)
+                    .mt(20.0),
+            );
+    };
+
+    // Trends uses bucketsStore.knownHosts: the ranked hosts getter with the
+    // synthetic `unknown` pseudo-host omitted whenever a real host exists.
+    let mut hosts = core.hostnames();
+    if hosts.iter().any(|host| host != "unknown") {
+        hosts.retain(|host| host != "unknown");
+    }
+    let route_host = match &s.route {
+        crate::routes::Route::Trends { host } => host.as_ref(),
+        _ => None,
+    };
+    // A stale /trends/:host parameter is ignored when that device is no longer offered.
+    let host = route_host
+        .filter(|host| hosts.iter().any(|known| known == *host))
+        .cloned()
+        .or_else(|| hosts.first().cloned());
+    let has_required = host.as_ref().is_some_and(|host| {
+        core.buckets
+            .values()
+            .any(|bucket| bucket.hostname == *host && bucket._type == "currentwindow")
+            && core
+                .buckets
+                .values()
+                .any(|bucket| bucket.hostname == *host && bucket._type == "afkstatus")
+    });
+    let cats = categories(&core.settings);
+    let selected_category = if state.category_index == 0 {
+        None
+    } else {
+        cats.get(state.category_index - 1)
+            .map(|cat| cat.path.clone())
+    };
+    let period_days = state.period_days.max(1);
+    let start_of_day = configured_start_of_day(core);
+    let today = date_key(Utc::now(), start_of_day);
+    let expected_key = format!(
+        "{}|{}|{}|{}",
+        host.clone().unwrap_or_default(),
+        period_days,
+        serde_json::to_string(&selected_category).unwrap_or_default(),
+        today
+    );
+    let data = state
+        .data
+        .as_ref()
+        .filter(|data| data.key == expected_key)
+        .cloned();
+    let (days, current, previous) = if let Some(data) = data.clone() {
+        (data.days, data.current, data.previous)
+    } else {
+        let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
+        (
+            (0..period_days)
+                .map(|offset| {
+                    (
+                        current_start + Duration::days(offset as i64),
+                        PeriodBucket::default(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            PeriodBucket::default(),
+            PeriodBucket::default(),
+        )
+    };
+    let grouped = grouped_buckets(&days, state.group_by, configured_start_of_week(core));
+    let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
+    let previous_start = current_start - Duration::days(period_days as i64);
+    let previous_end = current_start - Duration::days(1);
+    let current_label = format!(
+        "{} – {}",
+        format_short_date(current_start),
+        format_short_date(today)
+    );
+    let previous_label = format!(
+        "{} – {}",
+        format_short_date(previous_start),
+        format_short_date(previous_end)
+    );
+    let avg = current.total / period_days as f64;
+    let avg_prev = previous.total / period_days as f64;
+    let busiest = days
+        .iter()
+        .filter(|(_, bucket)| bucket.total > 0.0)
+        .max_by(|a, b| a.1.total.total_cmp(&b.1.total))
+        .map(|(date, bucket)| (*date, bucket.total));
+
+    let mut period_buttons = row().center_y().gap(0.0);
+    for (days_value, label) in [(7, "7 days"), (30, "30 days"), (90, "90 days")] {
+        period_buttons = period_buttons.child(button_dark_px3(
+            format!("trends-period-{days_value}"),
+            label,
+            state.period_days == days_value,
+            t,
+            move |s, _| {
+                s.pages.trends.period_days = days_value;
+                refresh_trends(s);
+            },
+        ));
+    }
+    let category_label = if state.category_index == 0 {
+        "All".into()
+    } else {
+        cats.get(state.category_index - 1)
+            .map(|cat| cat.path.join(" > "))
+            .unwrap_or_else(|| "All".into())
+    };
+    let category_control = col()
+        .gap(2.0)
+        .child(text("Show category").font(type_::LABEL).color(t.text))
+        .child(select_like(
+            "trends-category",
+            category_label,
+            280.0,
+            t,
+            move |s, _| {
+                s.pages.trends.category_menu_open = !s.pages.trends.category_menu_open;
+                s.pages.trends.host_menu_open = false;
+            },
+        ));
+    let mut header = row()
+        .w_full()
+        .items_end()
+        .gap(8.0)
+        .child(page_title("Trends", t))
+        .child(period_buttons);
+    if hosts.len() > 1 {
+        header = header.child(clickable_chip(
+            "trends-host",
+            host.clone().unwrap_or_else(|| "All".into()),
+            t,
+            move |s, _| {
+                s.pages.trends.host_menu_open = !s.pages.trends.host_menu_open;
+                s.pages.trends.category_menu_open = false;
+            },
+        ));
+    }
+    header = header.child(category_control).child(spacer()).child(
+        text(format!("Comparing {current_label} vs {previous_label}"))
+            .font(type_::SMALL)
+            .color(t.text_muted)
+            .mb(4.0),
+    );
+
+    let mut root = page_card("page-trends", t).child(header);
+    if state.host_menu_open && hosts.len() > 1 {
+        let mut menu = col()
+            .key("trends-host-menu")
+            .w(220.0)
+            .mt(4.0)
+            .padding(4.0)
+            .radius(4.0)
+            .fill(Color::WHITE)
+            .border(1.0, rgb(206, 212, 218))
+            .gap(2.0);
+        for option in &hosts {
+            let selected_host = option.clone();
+            let active = host.as_ref() == Some(option);
+            menu = menu.child(button_dark_px3(
+                format!("trends-host-option-{option}"),
+                option.clone(),
+                active,
+                t,
+                move |s, _| {
+                    s.route = crate::routes::Route::Trends {
+                        host: Some(selected_host.clone()),
+                    };
+                    s.pages.trends.host_menu_open = false;
+                    refresh_trends(s);
+                },
+            ));
+        }
+        root = root.child(menu);
+    }
+    if state.category_menu_open {
+        let mut options = cats
+            .iter()
+            .enumerate()
+            .map(|(index, cat)| (index + 1, cat.path.join(" > ")))
+            .collect::<Vec<_>>();
+        options.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        let mut menu = col()
+            .key("trends-category-menu")
+            .w(280.0)
+            .mt(4.0)
+            .padding(4.0)
+            .radius(4.0)
+            .fill(Color::WHITE)
+            .border(1.0, rgb(206, 212, 218))
+            .gap(2.0)
+            .child(button_dark_px3(
+                "trends-category-option-all",
+                "All",
+                state.category_index == 0,
+                t,
+                |s, _| {
+                    s.pages.trends.category_index = 0;
+                    s.pages.trends.category_menu_open = false;
+                    refresh_trends(s);
+                },
+            ));
+        for (index, label) in options {
+            menu = menu.child(button_dark_px3(
+                format!("trends-category-option-{index}"),
+                label,
+                state.category_index == index,
+                t,
+                move |s, _| {
+                    s.pages.trends.category_index = index;
+                    s.pages.trends.category_menu_open = false;
+                    refresh_trends(s);
+                },
+            ));
+        }
+        root = root.child(menu);
+    }
+    if !has_required {
+        return root.child(
+            info_alert("No device with both window and AFK buckets is available. Install aw-watcher-window and aw-watcher-afk to use this view.", t).mt(16.0),
+        );
+    }
+    if data.is_none() {
+        root = root.child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .mt(16.0)
+                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                .child(
+                    text(format!(
+                        "Computing trends over {period_days} + {period_days} days…"
+                    ))
+                    .font(type_::LABEL)
+                    .color(t.text_muted),
+                ),
+        );
+        return root.on_mount(|s: &mut AppState, _tx: &mut rune::Tx| {
+            refresh_trends(s);
+        });
+    }
+
+    root = root.child(
+        row()
+            .w_full()
+            .items_start()
+            .gap(30.0)
+            .mt(16.0)
+            .child(stat_card(
+                "Active time",
+                friendly_duration(current.total),
+                format!(
+                    "vs previous {period_days} days: {}",
+                    format_delta(current.total, previous.total)
+                ),
+                delta_class_color(current.total - previous.total, t),
+                t,
+            ))
+            .child(stat_card(
+                "Daily average",
+                friendly_duration(avg),
+                format!("{} per day", format_delta(avg, avg_prev)),
+                delta_class_color(avg - avg_prev, t),
+                t,
+            ))
+            .child(stat_card(
+                "Most-active day",
+                busiest
+                    .map(|(date, _)| format_weekday_date(date))
+                    .unwrap_or_else(|| "—".into()),
+                busiest
+                    .map(|(_, seconds)| format!("{} on this day", friendly_duration(seconds)))
+                    .unwrap_or_default(),
+                t.text_muted,
+                t,
+            )),
+    );
+
+    root = root.child(
+        row()
+            .w_full()
+            .center_y()
+            .mt(24.0)
+            .gap(16.0)
+            .child(
+                text(if state.group_by == TrendGroupBy::Week {
+                    "Time per week"
+                } else {
+                    "Time per day"
+                })
+                .font(type_::H5)
+                .color(t.text),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(0.0)
+                    .child(button_dark_px3(
+                        "trends-group-day",
+                        "Day",
+                        state.group_by == TrendGroupBy::Day,
+                        t,
+                        |s, _| {
+                            s.pages.trends.group_by = TrendGroupBy::Day;
+                        },
+                    ))
+                    .child(button_dark_px3(
+                        "trends-group-week",
+                        "Week",
+                        state.group_by == TrendGroupBy::Week,
+                        t,
+                        |s, _| {
+                            s.pages.trends.group_by = TrendGroupBy::Week;
+                        },
+                    )),
+            ),
+    );
+    let fallback_width = 1090.0;
+    let chart_width = if state.chart_width > 10.0 {
+        state.chart_width
+    } else {
+        fallback_width
+    };
+    let chart_frame = el()
+        .key("trends-chart-frame")
+        .w_full()
+        .child(stacked_barchart(&grouped, chart_width, t))
+        .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
+            if (s.pages.trends.chart_width - w).abs() > 0.5 {
+                s.pages.trends.chart_width = w;
+            }
+        });
+    root = root.child(chart_frame);
+    root = root.child(
+        text("Top changes by category")
+            .font(type_::H5)
+            .color(t.text)
+            .mt(24.0),
+    );
+    root = root.child(trends_table(&current, &previous, t));
+    root
 }

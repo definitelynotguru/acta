@@ -1,22 +1,1735 @@
-use rune::tok::type_;
-use rune::{Cx, El, text};
+use std::cell::RefCell;
+
+use crate::theme::awtype as type_;
+use aw_models::Event;
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use rune::{
+    Color, Cursor, Cx, El, Icon, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
+    hairline, icon, row, spacer, text, text_input,
+};
 
 use crate::AppState;
+use crate::model::Load;
+use crate::routes::Route;
 use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
 
-#[derive(Default)]
-pub struct State {
-    pub placeholder: (),
+use crate::pages::buckets::util;
+
+const PAGE_SIZE: usize = 100;
+const LIST_H: f32 = 400.0;
+
+static SYNC: Icon = Icon::svg(
+    "sync",
+    r#"<svg viewBox="0 0 512 512"><path d="M440.6 12.6c0-0.2 0-0.4 0-0.6 0-6.6 5.4-12 12-12h47.4c6.6 0 12 5.4 12 12v200.3c0 6.6-5.4 12-12 12h-200.2c-6.6 0-12-5.4-12-12v-47.4 0c0-6.6 5.4-12 12-12 0.2 0 0.4 0 0.6 0l101.5 4.9c-28.9-42.9-94.3-77.8-146-77.8-76.5 0-153.1 60.3-171 134.7-1.2 5.1-6.4 9.3-11.7 9.3h-49c-6.6 0-12-5.4-12-12 0-0.6 0.1-1.6 0.2-2.2 21.6-114.9 122.4-201.8 243.5-201.8h0.3c63.2 0 147.7 39.1 188.5 87.3zM255.8 432c76.5 0 153.1-60.4 171-134.7 1.2-5.1 6.4-9.3 11.7-9.3h49c6.6 0 12 5.4 12 12 0 0.6-0.1 1.6-0.2 2.2-21.6 114.9-122.4 201.8-243.6 201.8h-0.2c-63.1 0-147.5-39.1-188.4-87.2l4.1 82.6c0 0.2 0 0.4 0 0.6 0 6.6-5.4 12-12 12h0-47.3c-6.6 0-12-5.4-12-12v-200.3c0-6.6 5.4-12 12-12h200.2c6.6 0 12 5.4 12 12v47.4 0c0 6.6-5.4 12-12 12-0.2 0-0.4 0-0.6 0l-101.8-4.9c28.8 42.9 94.1 77.8 145.8 77.8h0.2z" fill="currentColor"/></svg>"#,
+);
+static CALENDAR: Icon = Icon::svg(
+    "calendar",
+    r#"<svg viewBox="0 0 448 512"><path d="M12 192h424c6.6 0 12 5.4 12 12v260c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-260c0-6.6 5.4-12 12-12zM448 148c0 6.6-5.4 12-12 12h-424c-6.6 0-12-5.4-12-12v-36c0-26.5 21.5-48 48-48h48v-52c0-6.6 5.4-12 12-12h40c6.6 0 12 5.4 12 12v52h128v-52c0-6.6 5.4-12 12-12h40c6.6 0 12 5.4 12 12v52h48c26.5 0 48 21.5 48 48v36z" fill="currentColor"/></svg>"#,
+);
+static CLOCK: Icon = Icon::svg(
+    "clock",
+    r#"<svg viewBox="0 0 512 512"><path d="M256 8c137 0 248 111 248 248s-111 248-248 248-248-111-248-248 111-248 248-248zM313.1 358.1c5.4 3.9 12.9 2.7 16.8-2.6l28.2-38.8c3.9-5.4 2.8-12.9-2.6-16.8l-63.5-46.2v-137.7c0-6.6-5.4-12-12-12h-48c-6.6 0-12 5.4-12 12v168.3c0 3.8 1.8 7.4 4.9 9.7z" fill="currentColor"/></svg>"#,
+);
+static EDIT: Icon = Icon::svg(
+    "edit",
+    r#"<svg viewBox="0 0 576 512"><path d="M402.6 83.2l90.2 90.2c3.8 3.8 3.8 10 0 13.8l-218.4 218.4-92.8 10.3c-12.4 1.4-22.9-9.1-21.5-21.5l10.3-92.8 218.4-218.4c3.8-3.8 10-3.8 13.8 0zM564.6 60.3c15.2 15.2 15.2 39.9 0 55.2l-35.4 35.4c-3.8 3.8-10 3.8-13.8 0l-90.2-90.2c-3.8-3.8-3.8-10 0-13.8l35.4-35.4c15.3-15.2 40-15.2 55.2 0zM384 346.2c0-3.2 1.3-6.2 3.5-8.5l40-40c7.6-7.5 20.5-2.2 20.5 8.5v157.8c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h285.8c10.7 0 16.1 12.9 8.5 20.5l-40 40c-2.3 2.2-5.3 3.5-8.5 3.5h-229.8v320h320v-101.8z" fill="currentColor"/></svg>"#,
+);
+static TAGS: Icon = Icon::svg(
+    "tags",
+    r#"<svg viewBox="0 0 640 512"><path d="M497.9 225.9c18.7 18.7 18.7 49.1 0 67.9l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-211.9-211.9c-7.8-7.8-14.1-23-14.1-33.9v-204.1c0-26.5 21.5-48 48-48h204.1c11 0 26.2 6.3 33.9 14.1zM112 160c26.5 0 48-21.5 48-48s-21.5-48-48-48-48 21.5-48 48 21.5 48 48 48zM625.9 293.8l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-0.4-0.4 174.1-174.1c17-17 26.4-39.6 26.4-63.6s-9.4-46.6-26.4-63.6l-196.2-196.2h48.7c11 0 26.2 6.3 33.9 14.1l211.9 211.9c18.7 18.7 18.7 49.1 0 67.9z" fill="currentColor"/></svg>"#,
+);
+
+/// Quick durations of the upstream input-timeinterval, in hours.
+const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
+
+fn duration_label(hours: f64) -> String {
+    if hours < 1.0 {
+        if hours == 0.25 {
+            "¼h".into()
+        } else {
+            "½h".into()
+        }
+    } else if hours.fract() == 0.0 {
+        format!("{}h", hours as i64)
+    } else {
+        format!("{hours}h")
+    }
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-bucket_detail", t)
-        .child(page_title("Bucket", t))
-        .child(
-            text("This route is registered but its full upstream implementation is still being ported.")
-                .font(type_::BODY)
-                .color(t.text_muted)
-                .mt(14.0),
+pub struct EditDraft {
+    pub event_id: i64,
+    pub start: TextEdit,
+    pub end: TextEdit,
+    pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
+    pub error: Option<String>,
+}
+
+pub struct State {
+    pub expanded: bool,
+    pub limit: usize,
+    /// Event count from the server (`get_event_count`), fetched on navigation.
+    pub eventcount: Option<i64>,
+    /// Bucket id the cached count/events belong to.
+    pub loaded_for: Option<String>,
+    /// Most recent events fallback (upstream #136): used when the selected
+    /// range has no events but the bucket has data.
+    pub recent_events: Vec<Event>,
+    /// Server-fetched events for the exact selected interval. Kept behind
+    /// interior mutability because Rune page `view` receives immutable state;
+    /// a missing cache entry is filled once and then keyed by bucket/range.
+    pub range_events: RefCell<Vec<Event>>,
+    pub range_events_key: RefCell<Option<(String, i64, i64)>>,
+    pub range_events_failed: RefCell<bool>,
+    pub edit: Option<EditDraft>,
+    // input-timeinterval state: `last_duration` mode with quick durations is
+    // the upstream default; `range` mode edits explicit start/end dates.
+    pub duration_hours: f64,
+    pub last_duration_mode: bool,
+    pub range_start_date: TextEdit,
+    pub range_end_date: TextEdit,
+    pub range_start: Option<DateTime<Utc>>,
+    pub range_end: Option<DateTime<Utc>>,
+    /// Last time the interval control emitted a range, matching
+    /// InputTimeInterval's `lastUpdate` display.
+    pub last_update: Option<DateTime<Utc>>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        // InputTimeInterval emits its default one-hour range when mounted;
+        // after that the parent's v-model range remains fixed until a control
+        // emits again. Keep the same snapshot rather than advancing every frame.
+        let end = Utc::now();
+        let start = end - Duration::hours(1);
+        Self {
+            expanded: false,
+            limit: PAGE_SIZE,
+            eventcount: None,
+            loaded_for: None,
+            recent_events: Vec::new(),
+            range_events: RefCell::new(Vec::new()),
+            range_events_key: RefCell::new(None),
+            range_events_failed: RefCell::new(false),
+            edit: None,
+            duration_hours: 1.0,
+            last_duration_mode: true,
+            range_start_date: TextEdit::new(""),
+            range_end_date: TextEdit::new(""),
+            range_start: Some(start),
+            range_end: Some(end),
+            last_update: Some(end),
+        }
+    }
+}
+
+impl Default for EditDraft {
+    fn default() -> Self {
+        Self {
+            event_id: 0,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: None,
+        }
+    }
+}
+
+impl State {
+    /// Blocking refresh of server-side data for the opened bucket. Called from
+    /// the navigation handler (and after mutations), never in `view`.
+    pub fn load_for(&mut self, server_url: &str, bucket_id: &str) {
+        self.eventcount = util::count_events(server_url, bucket_id).ok();
+        self.recent_events = util::recent_events(server_url, bucket_id).unwrap_or_default();
+        self.loaded_for = Some(bucket_id.to_string());
+        self.limit = PAGE_SIZE;
+        self.edit = None;
+        self.range_events.borrow_mut().clear();
+        *self.range_events_key.borrow_mut() = None;
+        *self.range_events_failed.borrow_mut() = false;
+    }
+}
+
+fn range_key(bucket_id: &str, selection: (DateTime<Utc>, DateTime<Utc>)) -> (String, i64, i64) {
+    (
+        bucket_id.to_string(),
+        selection.0.timestamp_millis(),
+        selection.1.timestamp_millis(),
+    )
+}
+
+/// Fill the exact-range event cache. Errors intentionally leave the cache
+/// untouched so fixture scenes and the core-day fallback remain usable; the
+/// failed key is still recorded to avoid a blocking retry in every frame.
+fn ensure_range_events(
+    state: &State,
+    server_url: &str,
+    bucket_id: &str,
+    selection: (DateTime<Utc>, DateTime<Utc>),
+) {
+    let key = range_key(bucket_id, selection);
+    if state.range_events_key.borrow().as_ref() == Some(&key) {
+        return;
+    }
+    match util::events_in_range(server_url, bucket_id, selection.0, selection.1) {
+        Ok(mut events) => {
+            events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
+            *state.range_events.borrow_mut() = events;
+            *state.range_events_failed.borrow_mut() = false;
+        }
+        Err(err) => {
+            log::warn!("bucket range events for {bucket_id}: {err}");
+            *state.range_events_failed.borrow_mut() = true;
+        }
+    }
+    *state.range_events_key.borrow_mut() = Some(key);
+}
+
+/// Triggered from the buckets page when navigating into a bucket, and from
+/// this page's own mutation handlers.
+pub fn prefetch(s: &mut AppState, bucket_id: &str) {
+    let server_url = s.server_url.clone();
+    s.pages.bucket_detail.load_for(&server_url, bucket_id);
+}
+
+fn field_chip(glyph: &'static Icon, label: String, t: AwTheme) -> El {
+    row()
+        .center_y()
+        .gap(4.0)
+        .px(5.0)
+        .py(3.0)
+        .radius(2.0)
+        .fill(rgb(221, 221, 221))
+        .border(1.0, rgb(204, 204, 204))
+        .child(icon(glyph, 11.0).color(t.text))
+        .child(text(label).font(type_::LABEL).color(t.text))
+}
+
+fn small_button(
+    key: String,
+    label: String,
+    enabled: bool,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut button = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .px(8.0)
+        .py(2.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(
+            1.0,
+            if enabled {
+                rgb(52, 58, 64)
+            } else {
+                rgb(173, 181, 189)
+            },
         )
+        .child(text(label).font(type_::LABEL).color(if enabled {
+            rgb(52, 58, 64)
+        } else {
+            rgb(108, 117, 125)
+        }));
+    if enabled {
+        button = button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(t.surface_muted)
+            .on_press(on_press);
+    }
+    button
+}
+
+/// The header expand/condense and refresh actions: solid Bootstrap `secondary`
+/// (`b-button` without a variant) and `outline-dark` respectively.
+fn secondary_button(
+    key: String,
+    label: String,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let _ = t;
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(8.0)
+        .py(3.0)
+        .radius(4.0)
+        .fill(rgb(108, 117, 125))
+        .hover_fill(rgb(90, 98, 104))
+        .child(text(label).font(type_::LABEL).color(Color::WHITE))
+        .on_press(on_press)
+}
+
+/// Segmented radio-style button of the upstream input-timeinterval: the active
+// segment renders dark (`#495057` checked state), inactive ones `btn-light`.
+fn seg_button(
+    key: String,
+    label: String,
+    selected: bool,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(8.0)
+        .py(2.0)
+        .fill(if selected {
+            rgb(73, 80, 87)
+        } else {
+            rgb(248, 249, 250)
+        })
+        .hover_fill(if selected {
+            rgb(73, 80, 87)
+        } else {
+            rgb(226, 230, 234)
+        })
+        .border(
+            1.0,
+            if selected {
+                rgb(73, 80, 87)
+            } else {
+                rgb(206, 212, 218)
+            },
+        )
+        .child(
+            text(label)
+                .font(type_::LABEL)
+                .color(if selected { Color::WHITE } else { t.text }),
+        )
+        .on_press(on_press)
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> Color {
+    crate::theme::rgb(r, g, b)
+}
+
+fn meta_row(label: &'static str, value: String, mono: bool, t: AwTheme) -> El {
+    row()
+        .w_full()
+        .items_baseline()
+        .child(
+            text(label)
+                .font(rune::tok::TextStyle {
+                    weight: 700.0,
+                    ..type_::LABEL
+                })
+                .color(t.text)
+                .w(110.0),
+        )
+        .child(
+            text(value)
+                .font(if mono { type_::CODE } else { type_::LABEL })
+                .color(t.text),
+        )
+}
+
+fn axis_step(span_seconds: f64) -> f64 {
+    // Nice vis-timeline-like steps targeting one tick every ~90px at 1000px wide.
+    for step in [
+        300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0,
+    ] {
+        if span_seconds / step <= 12.0 {
+            return step;
+        }
+    }
+    86400.0
+}
+
+/// Port of the upstream vis-timeline strip: event bars fitted to their extent,
+/// an hour axis with tick labels, per-day date labels and a red now-line.
+fn timeline(
+    events: &[Event],
+    range: (DateTime<Utc>, DateTime<Utc>),
+    bucket_type: &str,
+    settings: &serde_json::Value,
+    t: AwTheme,
+) -> El {
+    const W: f32 = 1000.0;
+    const BAR_TOP: f32 = 2.0;
+    const BAR_H: f32 = 22.0;
+    const LANE_STEP: f32 = 26.0;
+
+    // vis-timeline fits the axis to the items with a small margin; fall back
+    // to the selected range when there is nothing to draw.
+    let (fit_start, fit_end) = if events.is_empty() {
+        range
+    } else {
+        let min_start = events.iter().map(|e| e.timestamp).min().unwrap();
+        let max_end = events
+            .iter()
+            .map(|e| e.timestamp + e.duration)
+            .max()
+            .unwrap();
+        let span = (max_end - min_start).num_milliseconds().max(1) as f64 / 1000.0;
+        let pad = (span * 0.04).max(120.0);
+        (
+            min_start - Duration::milliseconds((pad * 1000.0) as i64),
+            max_end + Duration::milliseconds((pad * 1000.0) as i64),
+        )
+    };
+    let span = (fit_end - fit_start).num_milliseconds().max(1) as f64 / 1000.0;
+    let x_for = |ts: DateTime<Utc>| {
+        (((ts - fit_start).num_milliseconds() as f64 / 1000.0) / span) as f32 * W
+    };
+
+    // vis-timeline stacks overlapping events into lanes; assign first so the
+    // gridlines and height know the lane count.
+    let mut sorted: Vec<&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| e.timestamp);
+    struct Bar {
+        x0: f32,
+        w: f32,
+        y: f32,
+        label: String,
+    }
+    let mut lane_ends: Vec<DateTime<Utc>> = Vec::new();
+    let mut max_lane = 0usize;
+    let mut placed: Vec<(&Event, usize)> = Vec::new();
+    for event in sorted {
+        let ev_end = event.timestamp + event.duration;
+        if ev_end <= fit_start || event.timestamp >= fit_end {
+            continue;
+        }
+        let lane = lane_ends
+            .iter()
+            .position(|end| *end <= event.timestamp)
+            .unwrap_or_else(|| {
+                lane_ends.push(event.timestamp);
+                lane_ends.len() - 1
+            });
+        lane_ends[lane] = ev_end;
+        max_lane = max_lane.max(lane);
+        placed.push((event, lane));
+    }
+    let lanes = if placed.is_empty() { 1 } else { max_lane + 1 };
+    let plot_h = BAR_TOP + lanes as f32 * LANE_STEP;
+    let labels_y = plot_h + 4.0;
+    let dates_y = labels_y + 17.0;
+    let height = dates_y + 16.0;
+
+    let mut shape = Shape::new();
+    let step = axis_step(span);
+    let first_tick = fit_start.timestamp().div_euclid(step as i64) * step as i64;
+    let mut tick = first_tick;
+    while tick <= fit_end.timestamp() + step as i64 {
+        if tick >= fit_start.timestamp() {
+            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(fit_start);
+            let x = x_for(ts);
+            shape = shape.line([x, 0.0], [x, plot_h], 0.55, LineCap::Butt, t.border_light);
+        }
+        tick += step as i64;
+    }
+
+    // Event bars, colored by category like the upstream vis-timeline.
+    let mut bars: Vec<Bar> = Vec::new();
+    for (event, lane) in placed {
+        let (_, color) =
+            crate::pages::timeline::viz::categorize_event(bucket_type, event, settings);
+        let border = Color {
+            r: color.r * 0.65,
+            g: color.g * 0.65,
+            b: color.b * 0.65,
+            a: 1.0,
+        };
+        let ev_start = event.timestamp.max(fit_start);
+        let ev_end = (event.timestamp + event.duration).min(fit_end);
+        if ev_end <= ev_start {
+            continue;
+        }
+        let bar_y = BAR_TOP + lane as f32 * LANE_STEP;
+        let x0 = x_for(ev_start).max(0.0);
+        let x1 = x_for(ev_end).min(W);
+        let w = (x1 - x0).max(2.0);
+        shape = shape.rounded_rect([x0, bar_y, w, BAR_H], 2.0, color);
+        shape = shape.stroke_with(
+            vec![
+                [x0, bar_y],
+                [x0 + w, bar_y],
+                [x0 + w, bar_y + BAR_H],
+                [x0, bar_y + BAR_H],
+                [x0, bar_y],
+            ],
+            true,
+            0.8,
+            LineCap::Butt,
+            border,
+        );
+        let label = event
+            .data
+            .get("app")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| {
+                event
+                    .data
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        bars.push(Bar {
+            x0,
+            w,
+            y: bar_y,
+            label,
+        });
+    }
+
+    // Red now-line, as vis-timeline's current-time marker.
+    let now = Utc::now();
+    let now_x = (now >= fit_start && now <= fit_end).then(|| x_for(now));
+    if let Some(x) = now_x {
+        shape = shape.line([x, 0.0], [x, height], 1.0, LineCap::Butt, rgb(234, 84, 70));
+    }
+
+    let mut overlay = el().key("bucket-timeline").w_full().h(height);
+    overlay = overlay.child(
+        canvas(shape.view_box(W, height))
+            .size(W, height)
+            .absolute(0.0, 0.0),
+    );
+
+    for bar in bars {
+        if bar.w > 42.0 && !bar.label.is_empty() {
+            overlay = overlay.child(
+                text(bar.label)
+                    .font(type_::SMALL)
+                    .color(t.text)
+                    .absolute(bar.x0 + 4.0, bar.y + 4.0)
+                    .w(bar.w - 7.0)
+                    .truncate(),
+            );
+        }
+    }
+
+    // Hour tick labels.
+    let mut tick = first_tick;
+    while tick <= fit_end.timestamp() {
+        if tick >= fit_start.timestamp() {
+            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(fit_start);
+            let x = x_for(ts);
+            overlay = overlay.child(
+                text(ts.with_timezone(&Local).format("%H:%M").to_string())
+                    .font(type_::SMALL)
+                    .color(rgb(77, 77, 77))
+                    .absolute(x - 18.0, labels_y)
+                    .w(36.0),
+            );
+        }
+        tick += step as i64;
+    }
+
+    // Per-day date labels centered under each visible day.
+    let mut day = fit_start
+        .with_timezone(&Local)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    let end_local = fit_end.with_timezone(&Local);
+    while day <= end_local.naive_local() {
+        if let Some(day_start_local) = Local.from_local_datetime(&day).single() {
+            let day_start = day_start_local.with_timezone(&Utc);
+            let day_end = day_start + Duration::days(1);
+            let vis_start = day_start.max(fit_start);
+            let vis_end = day_end.min(fit_end);
+            if vis_end > vis_start {
+                let cx = (x_for(vis_start) + x_for(vis_end)) / 2.0;
+                overlay = overlay.child(
+                    text(day_start_local.format("%a %-d %B").to_string())
+                        .font(type_::SMALL)
+                        .color(rgb(77, 77, 77))
+                        .absolute((cx - 55.0).max(0.0), dates_y)
+                        .w(110.0),
+                );
+            }
+        }
+        day += chrono::Duration::days(1);
+    }
+
+    overlay
+}
+
+fn event_row(event: &Event, index: usize, editable: bool, t: AwTheme) -> El {
+    let mut chips = row().w_full().flex_wrap().gap(4.0).px(2.0).py(2.0);
+    chips = chips.child(field_chip(
+        &CALENDAR,
+        util::friendly_time(event.timestamp),
+        t,
+    ));
+    chips = chips.child(field_chip(&CLOCK, util::event_friendly_duration(event), t));
+    for (key, value) in &event.data {
+        let rendered = match value {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        chips = chips.child(field_chip(&TAGS, format!("{key}: {rendered}"), t));
+    }
+    if editable {
+        let event = event.clone();
+        chips = chips.child(
+            el().key(format!("edit-event-{}", event.id.unwrap_or(index as i64)))
+                .role("button")
+                .label("Edit event")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .px(4.0)
+                .py(2.0)
+                .radius(4.0)
+                .fill(t.surface)
+                .hover_fill(t.surface_muted)
+                .border(1.0, rgb(52, 58, 64))
+                .child(
+                    row()
+                        .center_y()
+                        .gap(4.0)
+                        .child(icon(&EDIT, 11.0).color(rgb(52, 58, 64)))
+                        .child(text("Edit").font(type_::LABEL).color(rgb(52, 58, 64))),
+                )
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    let Some(event_id) = event.id else {
+                        return;
+                    };
+                    // EventEditor.vue reads the authoritative event before editing; the row can be
+                    // a stale or range-clipped snapshot. The port's API seam is blocking, so the
+                    // read happens here rather than after opening a loading modal.
+                    let draft = match &s.route {
+                        crate::routes::Route::Bucket { id } => {
+                            match util::get_event(&s.server_url, id, event_id) {
+                                Ok(Some(fresh)) => draft_from_event(&fresh),
+                                Ok(None) => EditDraft {
+                                    event_id,
+                                    error: Some(
+                                        "Failed to load event: event no longer exists".into(),
+                                    ),
+                                    ..EditDraft::default()
+                                },
+                                Err(err) => EditDraft {
+                                    event_id,
+                                    error: Some(err),
+                                    ..EditDraft::default()
+                                },
+                            }
+                        }
+                        _ => draft_from_event(&event),
+                    };
+                    s.pages.bucket_detail.edit = Some(draft);
+                }),
+        );
+    }
+    el().key(format!("event-row-{index}"))
+        .w_full()
+        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(221, 221, 221))
+        .child(chips)
+}
+
+fn draft_from_event(event: &Event) -> EditDraft {
+    let start = event.timestamp.to_rfc3339();
+    let end = (event.timestamp + event.duration).to_rfc3339();
+    let data_fields = event
+        .data
+        .iter()
+        .map(|(k, v)| {
+            let text_value = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            (k.clone(), TextEdit::new(text_value), v.clone())
+        })
+        .collect();
+    EditDraft {
+        event_id: event.id.unwrap_or(0),
+        start: TextEdit::new(start),
+        end: TextEdit::new(end),
+        data_fields,
+        error: None,
+    }
+}
+
+fn parse_dt(text: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    chrono::DateTime::parse_from_rfc3339(text.trim())
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .map_err(|err| format!("Invalid datetime \"{text}\": {err}"))
+}
+
+fn data_value_editor(
+    field_index: usize,
+    key: &str,
+    value_edit: &TextEdit,
+    original: &serde_json::Value,
+    t: AwTheme,
+) -> El {
+    if matches!(original, serde_json::Value::Bool(_)) {
+        let checked = value_edit.text.trim() == "true";
+        return el()
+            .key(format!("edit-data-{key}"))
+            .role("checkbox")
+            .label(format!("{key} value"))
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w(340.0)
+            .h(31.0)
+            .center_y()
+            .px(4.0)
+            .child(
+                el().size(15.0, 15.0)
+                    .radius(2.0)
+                    .fill(if checked { t.primary } else { t.surface })
+                    .border(1.0, if checked { t.primary } else { t.border })
+                    .center()
+                    .child(if checked {
+                        text("✓").font(type_::LABEL).color(Color::WHITE)
+                    } else {
+                        text("").font(type_::LABEL)
+                    }),
+            )
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                if let Some(draft) = s.pages.bucket_detail.edit.as_mut()
+                    && let Some((_, value, _)) = draft.data_fields.get_mut(field_index)
+                {
+                    let next = value.text.trim() != "true";
+                    value.replace_text(if next { "true" } else { "false" });
+                }
+            });
+    }
+    el().w(340.0)
+        .border(1.0, t.border)
+        .radius(3.0)
+        .px(4.0)
+        .child(
+            text_input(value_edit, type_::BODY)
+                .key(format!("edit-data-{key}"))
+                .label(format!("{key} value"))
+                .single_line()
+                .on_edit(move |s: &mut AppState| {
+                    &mut s
+                        .pages
+                        .bucket_detail
+                        .edit
+                        .as_mut()
+                        .expect("edit draft")
+                        .data_fields[field_index]
+                        .1
+                }),
+        )
+}
+
+fn editor_modal(bucket_id: &str, draft: &EditDraft, t: AwTheme) -> El {
+    let mut rows = col().px(16.0).py(12.0).gap(6.0);
+    rows = rows.child(meta_row("Bucket", bucket_id.to_string(), true, t));
+    rows = rows.child(meta_row("ID", draft.event_id.to_string(), false, t));
+    if let Some(err) = &draft.error {
+        rows = rows.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(err.clone())
+                        .font(type_::BODY)
+                        .color(t.danger)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(small_button(
+                    "event-editor-reload".into(),
+                    "Refresh".into(),
+                    true,
+                    t,
+                    |s, _tx| {
+                        let Some(event_id) = s
+                            .pages
+                            .bucket_detail
+                            .edit
+                            .as_ref()
+                            .map(|draft| draft.event_id)
+                        else {
+                            return;
+                        };
+                        if let Route::Bucket { id } = s.route.clone() {
+                            let retry = match util::get_event(&s.server_url, &id, event_id) {
+                                Ok(Some(fresh)) => draft_from_event(&fresh),
+                                Ok(None) => EditDraft {
+                                    event_id,
+                                    error: Some(
+                                        "Failed to load event: event no longer exists".into(),
+                                    ),
+                                    ..EditDraft::default()
+                                },
+                                Err(err) => EditDraft {
+                                    event_id,
+                                    error: Some(err),
+                                    ..EditDraft::default()
+                                },
+                            };
+                            s.pages.bucket_detail.edit = Some(retry);
+                        }
+                    },
+                )),
+        );
+    }
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .py(2.0)
+            .child(
+                text("Start")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text)
+                    .w(130.0),
+            )
+            .child(
+                el().w(340.0)
+                    .border(1.0, t.border)
+                    .radius(3.0)
+                    .px(4.0)
+                    .child(
+                        text_input(&draft.start, type_::BODY)
+                            .key("edit-start")
+                            .on_edit(|s: &mut AppState| {
+                                &mut s
+                                    .pages
+                                    .bucket_detail
+                                    .edit
+                                    .as_mut()
+                                    .expect("edit draft")
+                                    .start
+                            }),
+                    ),
+            ),
+    );
+    rows = rows.child(
+        row()
+            .w_full()
+            .center_y()
+            .py(2.0)
+            .child(
+                text("End")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text)
+                    .w(130.0),
+            )
+            .child(
+                el().w(340.0)
+                    .border(1.0, t.border)
+                    .radius(3.0)
+                    .px(4.0)
+                    .child(text_input(&draft.end, type_::BODY).key("edit-end").on_edit(
+                        |s: &mut AppState| {
+                            &mut s.pages.bucket_detail.edit.as_mut().expect("edit draft").end
+                        },
+                    )),
+            ),
+    );
+    let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
+        (Ok(start), Ok(end)) => {
+            let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
+            util::friendly_duration(seconds)
+        }
+        _ => "?".to_string(),
+    };
+    rows = rows.child(meta_row("Duration", duration_text, false, t));
+    rows = rows.child(hairline(t.border_light).w_full().my(4.0));
+    rows = rows.child(
+        row()
+            .w_full()
+            .child(
+                text("Key")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text)
+                    .w(130.0),
+            )
+            .child(
+                text("Value")
+                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .color(t.text),
+            ),
+    );
+    for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+        rows = rows.child(
+            row()
+                .w_full()
+                .center_y()
+                .py(2.0)
+                .child(
+                    text(key.clone())
+                        .font(type_::BODY.mono())
+                        .color(t.text_muted)
+                        .w(130.0),
+                )
+                .child(data_value_editor(field_index, key, value_edit, original, t))
+                .child(
+                    text(format!(" ({})", type_name(original)))
+                        .font(type_::LABEL)
+                        .color(t.text_muted),
+                ),
+        );
+    }
+
+    let buttons = row()
+        .w_full()
+        .justify_between()
+        .px(16.0)
+        .py(12.0)
+        .child(editor_button(
+            "event-delete",
+            "✕ Delete".into(),
+            Some(t.danger),
+            t,
+            |s, _tx| {
+                let Some(draft) = s.pages.bucket_detail.edit.take() else {
+                    return;
+                };
+                if let Route::Bucket { id } = s.route.clone() {
+                    let server = s.server_url.clone();
+                    if let Err(err) = util::delete_event(&server, &id, draft.event_id) {
+                        // Upstream keeps the confirmed-failure draft open and retryable.
+                        let mut failed = draft;
+                        failed.error = Some(err);
+                        s.pages.bucket_detail.edit = Some(failed);
+                        return;
+                    }
+                    prefetch(s, &id);
+                    s.force_refresh = true;
+                }
+            },
+        ))
+        .child(
+            row()
+                .gap(8.0)
+                .child(editor_button(
+                    "event-cancel",
+                    "✕ Cancel".into(),
+                    None,
+                    t,
+                    |s, _tx| {
+                        s.pages.bucket_detail.edit = None;
+                    },
+                ))
+                .child(editor_button(
+                    "event-save",
+                    "▣ Save".into(),
+                    Some(t.primary),
+                    t,
+                    |s, _tx| {
+                        let state = &mut s.pages.bucket_detail;
+                        let Some(draft) = state.edit.take() else {
+                            return;
+                        };
+                        match build_event(&draft) {
+                            Ok(event) => {
+                                if let Route::Bucket { id } = s.route.clone() {
+                                    let server = s.server_url.clone();
+                                    if let Err(err) = util::save_event(&server, &id, &event) {
+                                        let mut failed = draft;
+                                        failed.error = Some(err);
+                                        s.pages.bucket_detail.edit = Some(failed);
+                                        return;
+                                    }
+                                    prefetch(s, &id);
+                                    s.force_refresh = true;
+                                }
+                            }
+                            Err(message) => {
+                                let mut failed = draft;
+                                failed.error = Some(message);
+                                s.pages.bucket_detail.edit = Some(failed);
+                            }
+                        }
+                    },
+                )),
+        );
+
+    el().key("editor-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .modal(true, |s: &mut AppState| {
+            s.pages.bucket_detail.edit = None;
+        })
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.45,
+        })
+        .center()
+        .child(
+            col()
+                .key("editor-dialog")
+                .role("dialog")
+                .label("Edit event")
+                .w(560.0)
+                .radius(6.0)
+                .fill(t.surface)
+                .border(1.0, t.border_light)
+                .child(
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .py(12.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                        .child(text("Edit event").font(type_::H5).color(t.text)),
+                )
+                .child(rows)
+                .child(hairline(t.border_light).w_full())
+                .child(buttons),
+        )
+}
+
+fn type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        _ => "json",
+    }
+}
+
+fn build_event(draft: &EditDraft) -> Result<Event, String> {
+    let start = parse_dt(&draft.start.text)?;
+    let end = parse_dt(&draft.end.text)?;
+    let duration = end - start;
+    let mut data = serde_json::Map::new();
+    for (key, value_edit, original) in &draft.data_fields {
+        let text = value_edit.text.clone();
+        let value = match original {
+            serde_json::Value::Bool(_) => serde_json::Value::Bool(text.trim() == "true"),
+            serde_json::Value::Number(n) => {
+                if n.is_f64() {
+                    text.trim()
+                        .parse::<f64>()
+                        .map(|v| serde_json::json!(v))
+                        .map_err(|_| format!("Invalid number for {key}"))?
+                } else {
+                    text.trim()
+                        .parse::<i64>()
+                        .map(|v| serde_json::json!(v))
+                        .map_err(|_| format!("Invalid number for {key}"))?
+                }
+            }
+            serde_json::Value::String(_) => serde_json::Value::String(text),
+            _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+        };
+        data.insert(key.clone(), value);
+    }
+    Ok(Event {
+        id: Some(draft.event_id),
+        timestamp: start,
+        duration,
+        data,
+    })
+}
+
+fn editor_button(
+    key: &'static str,
+    label: String,
+    fill: Option<Color>,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(12.0)
+        .py(6.0)
+        .radius(4.0)
+        .fill(fill.unwrap_or(t.surface))
+        .hover_fill(t.surface_muted)
+        .border(1.0, t.border)
+        .child(text(label).font(type_::BODY).color(if fill.is_some() {
+            Color::WHITE
+        } else {
+            t.text
+        }))
+        .on_press(on_press)
+}
+
+fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Utc>> {
+    let time = time.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+    let naive = date.and_time(time);
+    Some(
+        Local
+            .from_local_datetime(&naive)
+            .single()?
+            .with_timezone(&Utc),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeStatus {
+    Empty,
+    Invalid,
+    TooLong,
+    Valid,
+}
+
+/// Parse the date-only range exactly as Bucket.vue's InputTimeInterval does:
+/// the start date is local midnight and an omitted end date means the start
+/// date; the end date is inclusive by ending at the following local midnight.
+fn parse_range_dates(state: &State) -> (RangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
+    let start_text = state.range_start_date.text.trim();
+    if start_text.is_empty() {
+        return (RangeStatus::Empty, None);
+    }
+    let Ok(start_date) = NaiveDate::parse_from_str(start_text, "%Y-%m-%d") else {
+        return (RangeStatus::Invalid, None);
+    };
+    let end_text = state.range_end_date.text.trim();
+    let end_date = if end_text.is_empty() {
+        start_date
+    } else {
+        match NaiveDate::parse_from_str(end_text, "%Y-%m-%d") {
+            Ok(date) => date,
+            Err(_) => return (RangeStatus::Invalid, None),
+        }
+    };
+    if end_date < start_date {
+        return (RangeStatus::Invalid, None);
+    }
+    let Some(start) = wall_datetime(start_date, None) else {
+        return (RangeStatus::Invalid, None);
+    };
+    let Some(end) = wall_datetime(end_date + Duration::days(1), None) else {
+        return (RangeStatus::Invalid, None);
+    };
+    if end - start > Duration::days(31) {
+        return (RangeStatus::TooLong, None);
+    }
+    (RangeStatus::Valid, Some((start, end)))
+}
+
+fn emit_last_duration(state: &mut State) {
+    let end = Utc::now();
+    state.range_end = Some(end);
+    state.range_start =
+        Some(end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64));
+    state.last_update = Some(end);
+}
+
+fn apply_range(state: &mut State) -> bool {
+    let (status, range) = parse_range_dates(state);
+    if let Some((start, end)) = range {
+        state.range_start = Some(start);
+        state.range_end = Some(end);
+        state.last_update = Some(Utc::now());
+        true
+    } else {
+        debug_assert_ne!(status, RangeStatus::Valid);
+        false
+    }
+}
+
+fn shift_range_inputs(state: &mut State, days: i64) {
+    let Ok(start_date) = NaiveDate::parse_from_str(state.range_start_date.text.trim(), "%Y-%m-%d")
+    else {
+        return;
+    };
+    let end_date = if state.range_end_date.text.trim().is_empty() {
+        start_date
+    } else {
+        match NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d") {
+            Ok(date) => date,
+            Err(_) => return,
+        }
+    };
+    let shifted_start = start_date + Duration::days(days);
+    let shifted_end = end_date + Duration::days(days);
+    state.range_start_date = TextEdit::new(shifted_start.format("%Y-%m-%d").to_string());
+    state.range_end_date = TextEdit::new(shifted_end.format("%Y-%m-%d").to_string());
+    apply_range(state);
+}
+
+fn set_range_today(state: &mut State) {
+    let today = Local::now().date_naive();
+    state.range_start_date = TextEdit::new(today.format("%Y-%m-%d").to_string());
+    state.range_end_date = TextEdit::new(today.format("%Y-%m-%d").to_string());
+    apply_range(state);
+}
+
+fn input_shell(child: El, width: f32, t: AwTheme) -> El {
+    el().w(width)
+        .h(31.0)
+        .px(6.0)
+        .center_y()
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, rgb(206, 212, 218))
+        .child(child)
+}
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let id = match &s.route {
+        Route::Bucket { id } => id.clone(),
+        _ => "unknown".to_string(),
+    };
+    let state = &s.pages.bucket_detail;
+    let Some(core) = s.core_ready() else {
+        return page_card("page-bucket_detail", t)
+            .child(page_title(id.clone(), t))
+            .child(
+                text("Loading bucket…")
+                    .font(type_::BODY)
+                    .color(t.text_muted)
+                    .mt(14.0),
+            );
+    };
+
+    let bucket = core.buckets.get(&id);
+    if bucket.is_none() {
+        let mut page = page_card("page-bucket_detail", t).child(page_title(id.clone(), t));
+        page = page.child(
+            row()
+                .w_full()
+                .mt(10.0)
+                .px(12.0)
+                .py(8.0)
+                .radius(4.0)
+                .fill(rgb(255, 243, 205))
+                .child(
+                    row()
+                        .gap(4.0)
+                        .child(
+                            text(format!("No bucket named \"{id}\" was found."))
+                                .font(type_::BODY)
+                                .color(rgb(102, 77, 3)),
+                        )
+                        .child(
+                            text("See all buckets")
+                                .font(type_::BODY)
+                                .color(t.primary)
+                                .cursor(Cursor::Pointer)
+                                .role("link")
+                                .label("See all buckets")
+                                .focusable(true)
+                                .focus_on_press()
+                                .press_on_return()
+                                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                    s.route = Route::Buckets;
+                                }),
+                        ),
+                ),
+        );
+        return page;
+    }
+    let bucket = bucket.unwrap();
+
+    let mut page = page_card("page-bucket_detail", t)
+        .gap(0.0)
+        .child(page_title(id.clone(), t).mb(10.0));
+
+    // Metadata table. Upstream's iso8601 filter renders second precision in
+    // the local offset; first/last event echoes the server's UTC Z form.
+    let created = bucket
+        .created
+        .map(|c| {
+            c.with_timezone(&Local)
+                .format("%Y-%m-%dT%H:%M:%S%:z")
+                .to_string()
+        })
+        .unwrap_or_else(|| "unknown".into());
+    let count_loaded = state.loaded_for.as_deref() == Some(id.as_str());
+    let eventcount = if count_loaded {
+        state
+            .eventcount
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "?".into())
+    } else {
+        "?".into()
+    };
+    let data_str = if bucket.data.is_empty() {
+        "{}".to_string()
+    } else {
+        serde_json::to_string(&bucket.data).unwrap_or_else(|_| "{}".into())
+    };
+    let mut meta = col().w_full().gap(1.0);
+    meta = meta.child(meta_row("Type:", bucket._type.clone(), false, t));
+    meta = meta.child(meta_row("Client:", bucket.client.clone(), false, t));
+    meta = meta.child(meta_row("Hostname:", bucket.hostname.clone(), false, t));
+    meta = meta.child(meta_row("Created:", created, false, t));
+    if bucket.metadata.start.is_some() || bucket.metadata.end.is_some() {
+        let first = bucket
+            .metadata
+            .start
+            .map(|t2| {
+                t2.with_timezone(&Utc)
+                    .format("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "?".into());
+        let last = bucket
+            .metadata
+            .end
+            .map(|t2| {
+                t2.with_timezone(&Utc)
+                    .format("%Y-%m-%dT%H:%M:%SZ")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "?".into());
+        meta = meta.child(meta_row(
+            "First/last event:",
+            format!("{first} / {last}"),
+            false,
+            t,
+        ));
+    }
+    meta = meta.child(meta_row("Event count:", eventcount, false, t));
+    meta = meta.child(meta_row("Data:", data_str, true, t));
+    page = page.child(meta);
+
+    // input-timeinterval port: the Mode radio group, quick durations or
+    // explicit range inputs, and the refresh control with its last-update note.
+    let selection: (DateTime<Utc>, DateTime<Utc>) =
+        if let (Some(start), Some(end)) = (state.range_start, state.range_end) {
+            (start, end)
+        } else {
+            let now = Utc::now();
+            (
+                now - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
+                now,
+            )
+        };
+    ensure_range_events(state, &s.server_url, &id, selection);
+    let (range_status, _) = parse_range_dates(state);
+    let apply_enabled = !state.last_duration_mode && range_status == RangeStatus::Valid;
+
+    let mode_row = row()
+        .w_full()
+        .center_y()
+        .mt(12.0)
+        .child(text("Mode").font(type_::LABEL).color(t.text).w(64.0))
+        .child(
+            row()
+                .child(seg_button(
+                    "mode-last".into(),
+                    "Last duration".into(),
+                    state.last_duration_mode,
+                    t,
+                    |s, _tx| {
+                        let state = &mut s.pages.bucket_detail;
+                        state.last_duration_mode = true;
+                        emit_last_duration(state);
+                    },
+                ))
+                .child(el().ml(-1.0).child(seg_button(
+                    "mode-range".into(),
+                    "Date range".into(),
+                    !state.last_duration_mode,
+                    t,
+                    |s, _tx| {
+                        // Upstream starts range mode with empty date inputs; it does not
+                        // invent a 24h range. The prior emitted range remains active
+                        // until Apply or a shift control produces a valid one.
+                        s.pages.bucket_detail.last_duration_mode = false;
+                    },
+                ))),
+        )
+        .child(spacer())
+        .child(
+            col()
+                .child(
+                    row().w_full().justify_end().child(
+                        el().key("bucket-refresh")
+                            .role("button")
+                            .label("Refresh")
+                            .focusable(true)
+                            .focus_on_press()
+                            .press_on_return()
+                            .cursor(Cursor::Pointer)
+                            .px(8.0)
+                            .py(2.0)
+                            .radius(4.0)
+                            .fill(t.surface)
+                            .hover_fill(t.surface_muted)
+                            .border(1.0, rgb(52, 58, 64))
+                            .child(
+                                row()
+                                    .center_y()
+                                    .gap(4.0)
+                                    .child(icon(&SYNC, 11.0).color(rgb(52, 58, 64)))
+                                    .child(
+                                        text("Refresh").font(type_::LABEL).color(rgb(52, 58, 64)),
+                                    ),
+                            )
+                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                s.force_refresh = true;
+                                if s.pages.bucket_detail.last_duration_mode {
+                                    emit_last_duration(&mut s.pages.bucket_detail);
+                                } else {
+                                    s.pages.bucket_detail.last_update = Some(Utc::now());
+                                }
+                                *s.pages.bucket_detail.range_events_key.borrow_mut() = None;
+                                if let Route::Bucket { id } = s.route.clone() {
+                                    prefetch(s, &id);
+                                }
+                            }),
+                    ),
+                )
+                .child(
+                    row().w_full().justify_end().pt(4.0).child(
+                        text(
+                            state
+                                .last_update
+                                .map(|updated| {
+                                    format!("Last update: {}", util::friendly_time(updated))
+                                })
+                                .unwrap_or_default(),
+                        )
+                        .font(type_::SMALL)
+                        .color(t.text_muted),
+                    ),
+                ),
+        );
+    if !state.last_duration_mode {
+        let warning = match range_status {
+            RangeStatus::Invalid => Some(
+                "The selected date range is invalid. The second date must be greater or equal to the first date."
+                    .to_string(),
+            ),
+            RangeStatus::TooLong => {
+                Some("The selected date range is too long. The maximum is 31 days.".to_string())
+            }
+            RangeStatus::Empty | RangeStatus::Valid => None,
+        };
+        if let Some(warning) = warning {
+            page = page.child(
+                row()
+                    .w_full()
+                    .mt(8.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(4.0)
+                    .fill(rgb(255, 243, 205))
+                    .border(1.0, rgb(255, 238, 186))
+                    .child(text(warning).font(type_::BODY).color(rgb(102, 77, 3))),
+            );
+        }
+    }
+    page = page.child(mode_row);
+
+    let mut range_row = row()
+        .w_full()
+        .center_y()
+        .mt(8.0)
+        .child(text("Range").font(type_::LABEL).color(t.text).w(64.0));
+    if state.last_duration_mode {
+        let mut first = true;
+        for hours in DURATIONS {
+            let pill = seg_button(
+                format!("duration-{hours}"),
+                duration_label(hours),
+                (state.duration_hours - hours).abs() < 0.001,
+                t,
+                move |s, _tx| {
+                    let state = &mut s.pages.bucket_detail;
+                    state.duration_hours = hours;
+                    state.last_duration_mode = true;
+                    emit_last_duration(state);
+                },
+            );
+            range_row = range_row.child(if first {
+                first = false;
+                pill
+            } else {
+                el().ml(-1.0).child(pill)
+            });
+        }
+    } else {
+        range_row = range_row
+            .child(input_shell(
+                text_input(&state.range_start_date, type_::LABEL)
+                    .key("range-start-date")
+                    .label("Start date")
+                    .single_line()
+                    .color(t.text)
+                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_start_date),
+                100.0,
+                t,
+            ))
+            .child(el().w(4.0))
+            .child(input_shell(
+                text_input(&state.range_end_date, type_::LABEL)
+                    .key("range-end-date")
+                    .label("End date (optional)")
+                    .single_line()
+                    .color(t.text)
+                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_end_date),
+                100.0,
+                t,
+            ))
+            .child(el().w(6.0))
+            .child(small_button(
+                "apply-range".into(),
+                "Apply".into(),
+                apply_enabled,
+                t,
+                |s, _tx| {
+                    apply_range(&mut s.pages.bucket_detail);
+                },
+            ));
+    }
+    page = page.child(range_row);
+
+    if !state.last_duration_mode {
+        let mut shift_row = row()
+            .w_full()
+            .center_y()
+            .mt(8.0)
+            .child(text("Shift").font(type_::LABEL).color(t.text).w(64.0));
+        for (label, days) in [("-1w", -7), ("-1d", -1)] {
+            shift_row = shift_row.child(small_button(
+                format!("shift-{label}"),
+                label.to_string(),
+                true,
+                t,
+                move |s, _tx| shift_range_inputs(&mut s.pages.bucket_detail, days),
+            ));
+        }
+        shift_row = shift_row.child(small_button(
+            "shift-today".into(),
+            "Today".into(),
+            true,
+            t,
+            |s, _tx| set_range_today(&mut s.pages.bucket_detail),
+        ));
+        for (label, days) in [("+1d", 1), ("+1w", 7)] {
+            shift_row = shift_row.child(small_button(
+                format!("shift-{label}"),
+                label.to_string(),
+                true,
+                t,
+                move |s, _tx| shift_range_inputs(&mut s.pages.bucket_detail, days),
+            ));
+        }
+        page = page.child(shift_row);
+    }
+
+    // Events intersecting the selected range; fall back to the most recent
+    // events when the range is empty but the bucket has data (upstream #136).
+    // aw-server returns events newest first, so the list does too.
+    let mut day_events: Vec<Event> = core.bucket_events(&id).to_vec();
+    day_events.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+    let exact_key = range_key(&id, selection);
+    let exact_events_available = state.range_events_key.borrow().as_ref() == Some(&exact_key)
+        && !*state.range_events_failed.borrow();
+    let source_events = if exact_events_available {
+        state.range_events.borrow().clone()
+    } else {
+        // Fixture scenes cannot reach a server; retain the previous core-day
+        // approximation there instead of blanking the oracle scenes.
+        day_events.clone()
+    };
+    let in_range: Vec<Event> = source_events
+        .iter()
+        .filter(|e| {
+            let end = e.timestamp + e.duration;
+            end > selection.0 && e.timestamp < selection.1
+        })
+        .cloned()
+        .collect();
+    let has_data =
+        bucket.metadata.end.is_some() || !source_events.is_empty() || !day_events.is_empty();
+    let showing_fallback = in_range.is_empty() && has_data;
+    let events: Vec<Event> = if showing_fallback {
+        if !state.recent_events.is_empty() {
+            state.recent_events.clone()
+        } else {
+            // Without a navigation prefetch (fixture scenes, deep links) the
+            // day-range events are the best local approximation of the bucket's
+            // most recent events.
+            day_events.iter().take(100).cloned().collect()
+        }
+    } else {
+        in_range
+    };
+    if showing_fallback {
+        if let Some(first) = events.first() {
+            page = page.child(
+                row()
+                    .w_full()
+                    .mt(10.0)
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(4.0)
+                    .fill(t.info)
+                    .child(
+                        text(format!(
+                            "There are no events in the selected range. The last event was recorded {}. Showing the {} most recent events instead.",
+                            util::friendly_time(first.timestamp),
+                            events.len()
+                        ))
+                        .font(type_::BODY)
+                        .color(rgb(12, 84, 96)),
+                    ),
+            );
+        }
+    }
+
+    // Timeline visualization.
+    page = page.child(col().w_full().mt(12.0).child(timeline(
+        &events,
+        selection,
+        &bucket._type,
+        &core.settings,
+        t,
+    )));
+
+    // Event list card.
+    let total = events.len();
+    let shown = total.min(state.limit);
+    let expanded = state.expanded;
+    let mut card = col()
+        .key("event-list-card")
+        .w_full()
+        .mt(14.0)
+        .radius(6.0)
+        .border(1.0, t.border_light)
+        .fill(t.surface)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .px(16.0)
+                .py(8.0)
+                .fill(rgb(247, 247, 247))
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(text("Events").font(type_::H4).color(t.text))
+                .child(
+                    text(format!("  Showing {shown} events (out of {total})"))
+                        .font(type_::BODY)
+                        .color(rgb(102, 102, 102)),
+                )
+                .child(spacer())
+                .child(secondary_button(
+                    "expand-toggle".into(),
+                    if expanded {
+                        "Condense list".to_string()
+                    } else {
+                        "Expand list".to_string()
+                    },
+                    t,
+                    |s, _tx| {
+                        s.pages.bucket_detail.expanded = !s.pages.bucket_detail.expanded;
+                    },
+                )),
+        );
+
+    let base_list = col().key("event-list").w_full().px(4.0);
+    let mut list = if expanded {
+        base_list
+    } else {
+        base_list.h(LIST_H).scroll(ScrollSpec::default())
+    };
+    for (index, event) in events.iter().take(shown).enumerate() {
+        list = list.child(event_row(event, index, true, t));
+    }
+    card = card.child(list);
+
+    if total > shown {
+        let remaining = (total - shown).min(PAGE_SIZE);
+        card = card.child(
+            row()
+                .w_full()
+                .justify_end()
+                .px(12.0)
+                .py(8.0)
+                .child(small_button(
+                    "show-more".into(),
+                    format!("Show {remaining} more"),
+                    true,
+                    t,
+                    |s, _tx| {
+                        s.pages.bucket_detail.limit += PAGE_SIZE;
+                    },
+                )),
+        );
+    }
+    page = page.child(card);
+
+    if let Some(draft) = &state.edit {
+        page = page.child(editor_modal(&id, draft, t));
+    }
+
+    page
+}
+
+// Keep Load referenced: view uses core_ready but error/loading states share it.
+#[allow(dead_code)]
+fn _unused(load: &Load<()>) -> bool {
+    matches!(load, Load::Loading)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_range_end_is_inclusive_and_capped() {
+        let mut state = State::default();
+        state.range_start_date.replace_text("2024-01-10");
+        state.range_end_date.replace_text("");
+        let (status, range) = parse_range_dates(&state);
+        assert_eq!(status, RangeStatus::Valid);
+        let (start, end) = range.expect("valid range");
+        assert_eq!(end - start, Duration::hours(24));
+
+        state.range_end_date.replace_text("2024-03-01");
+        let (status, _) = parse_range_dates(&state);
+        assert_eq!(status, RangeStatus::TooLong);
+    }
+
+    #[test]
+    fn editor_preserves_scalar_json_types() {
+        let draft = EditDraft {
+            event_id: 7,
+            start: TextEdit::new("2024-01-01T00:00:00+00:00"),
+            end: TextEdit::new("2024-01-01T00:00:02+00:00"),
+            data_fields: vec![
+                (
+                    "running".into(),
+                    TextEdit::new("true"),
+                    serde_json::json!(true),
+                ),
+                ("count".into(), TextEdit::new("3"), serde_json::json!(1)),
+                (
+                    "label".into(),
+                    TextEdit::new("work"),
+                    serde_json::json!("old"),
+                ),
+            ],
+            error: None,
+        };
+        let event = build_event(&draft).expect("event");
+        assert_eq!(event.id, Some(7));
+        assert_eq!(event.duration, Duration::seconds(2));
+        assert_eq!(event.data.get("running"), Some(&serde_json::json!(true)));
+        assert_eq!(event.data.get("count"), Some(&serde_json::json!(3)));
+        assert_eq!(event.data.get("label"), Some(&serde_json::json!("work")));
+    }
 }

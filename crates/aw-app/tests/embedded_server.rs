@@ -1,0 +1,700 @@
+#![forbid(unsafe_code)]
+
+use aw_app::api::client_for;
+use aw_app::server::{EmbeddedServerOptions, spawn_embedded_with_options};
+use aw_models::{Bucket, BucketMetadata, Event};
+use chrono::{Duration, Utc};
+
+#[test]
+fn daemon_shutdown_trigger_stops_embedded_server() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-trigger.db"));
+    let server =
+        aw_app::server::spawn_embedded_controlled(options).expect("spawn controlled server");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    server.shutdown_trigger().notify_one();
+    server.wait().expect("server thread joins after trigger");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn embedded_server_serves_full_activitywatch_api() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-test.db"));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+    let client = client_for(&base_url).expect("client");
+
+    let info = client.get_info().expect("info");
+    assert_eq!(info.version, "v0.14.0 (rust)");
+
+    client
+        .create_bucket_simple("embedded-test", "test")
+        .expect("create bucket");
+    let event = Event::new(
+        Utc::now(),
+        chrono::Duration::seconds(5),
+        serde_json::Map::new(),
+    );
+    client
+        .heartbeat("embedded-test", &event, 10.0)
+        .expect("heartbeat");
+    let events = client
+        .get_events("embedded-test", None, None, None)
+        .expect("events");
+    assert_eq!(events.len(), 1);
+
+    let start = Utc::now() - chrono::Duration::minutes(1);
+    let end = Utc::now() + chrono::Duration::minutes(1);
+    let result = client
+        .query(
+            "events = query_bucket(find_bucket(\"embedded-test\"));\nRETURN = events;",
+            vec![(start, end)],
+        )
+        .expect("query");
+    assert_eq!(result.len(), 1);
+
+    let window_bucket = format!("aw-watcher-window_{}", info.hostname);
+    let afk_bucket = format!("aw-watcher-afk_{}", info.hostname);
+    client
+        .create_bucket_simple(&window_bucket, "currentwindow")
+        .expect("create window bucket");
+    client
+        .create_bucket_simple(&afk_bucket, "afkstatus")
+        .expect("create afk bucket");
+    let mut window_data = serde_json::Map::new();
+    window_data.insert("app".into(), "Code".into());
+    window_data.insert("title".into(), "activitywatch".into());
+    client
+        .heartbeat(
+            &window_bucket,
+            &Event::new(Utc::now(), chrono::Duration::zero(), window_data),
+            10.0,
+        )
+        .expect("window heartbeat");
+    let mut afk_data = serde_json::Map::new();
+    afk_data.insert("status".into(), "not-afk".into());
+    client
+        .heartbeat(
+            &afk_bucket,
+            &Event::new(Utc::now(), chrono::Duration::zero(), afk_data),
+            10.0,
+        )
+        .expect("afk heartbeat");
+    let activity = aw_app::api::desktop_activity_query(
+        &client,
+        &client.get_buckets().expect("buckets"),
+        &serde_json::Value::Null,
+        &info.hostname,
+        start,
+        end,
+        true,
+        false,
+        vec![],
+    )
+    .expect("desktop activity query");
+    assert!(
+        activity.get("window").is_some(),
+        "activity query returned {activity}"
+    );
+
+    let editor_bucket = format!("aw-watcher-editor_{}", info.hostname);
+    client
+        .create_bucket_simple(&editor_bucket, "app.editor.activity")
+        .expect("create editor bucket");
+    let mut editor_data = serde_json::Map::new();
+    editor_data.insert("file".into(), "/repo/src/main.rs".into());
+    editor_data.insert("project".into(), "/repo".into());
+    editor_data.insert("language".into(), "rust".into());
+    client
+        .insert_events(
+            &editor_bucket,
+            vec![Event::new(
+                Utc::now(),
+                chrono::Duration::seconds(30),
+                editor_data,
+            )],
+        )
+        .expect("insert editor event");
+    let editor = aw_app::api::editor_activity_query(
+        &client,
+        &client.get_buckets().expect("buckets"),
+        &info.hostname,
+        start,
+        end,
+    )
+    .expect("editor query");
+    assert_eq!(editor["duration"].as_f64(), Some(30.0));
+    assert_eq!(editor["languages"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn controlled_embedded_server_shutdown_stops_listening() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-controlled.db"));
+    let server =
+        aw_app::server::spawn_embedded_controlled(options).expect("spawn controlled server");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    server.shutdown().expect("shutdown controlled server");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn embedded_server_preserves_core_activitywatch_contracts() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-contract.db"));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+    let client = client_for(&base_url).expect("client");
+
+    client
+        .create_bucket_simple("contract", "test")
+        .expect("create bucket");
+    assert!(client.get_bucket("contract").is_ok());
+    assert!(
+        client
+            .get_buckets()
+            .expect("buckets")
+            .contains_key("contract")
+    );
+
+    let start = Utc::now() - chrono::Duration::minutes(10);
+    let mut data = serde_json::Map::new();
+    data.insert("app".into(), "Code".into());
+    let first = Event::new(start, chrono::Duration::zero(), data.clone());
+    let second = Event::new(
+        start + chrono::Duration::seconds(5),
+        chrono::Duration::zero(),
+        data,
+    );
+    client
+        .heartbeat("contract", &first, 10.0)
+        .expect("first heartbeat");
+    client
+        .heartbeat("contract", &second, 10.0)
+        .expect("second heartbeat");
+    let merged = client
+        .get_events("contract", None, None, None)
+        .expect("merged events");
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].duration.num_seconds(), 5);
+
+    let mut other_data = serde_json::Map::new();
+    other_data.insert("app".into(), "Terminal".into());
+    client
+        .insert_event(
+            "contract",
+            &Event::new(
+                start + chrono::Duration::minutes(1),
+                chrono::Duration::seconds(30),
+                other_data,
+            ),
+        )
+        .expect("insert event");
+    assert_eq!(
+        client
+            .get_event_count("contract", None, None)
+            .expect("count"),
+        2
+    );
+    assert_eq!(
+        client
+            .get_events("contract", None, None, Some(1))
+            .expect("limited events")
+            .len(),
+        1
+    );
+    let export = client.export_bucket("contract").expect("bucket export");
+    assert!(export.buckets.contains_key("contract"));
+    assert_eq!(
+        export.buckets["contract"]
+            .events
+            .clone()
+            .expect("exported events")
+            .take_inner()
+            .len(),
+        2
+    );
+    let export_all = client.export_all().expect("global export");
+    assert!(export_all.buckets.contains_key("contract"));
+
+    let mut import_bucket = export.buckets["contract"].clone();
+    import_bucket.id = "contract-import".to_string();
+    client.import_bucket(&import_bucket).expect("import bucket");
+    assert_eq!(
+        client
+            .get_event_count("contract-import", None, None)
+            .expect("imported count"),
+        2
+    );
+    // Re-importing the same export recognizes the same raw event identity instead
+    // of appending duplicates.
+    client
+        .import_bucket(&import_bucket)
+        .expect("idempotent reimport");
+    assert_eq!(
+        client
+            .get_event_count("contract-import", None, None)
+            .expect("reimported count"),
+        2
+    );
+
+    client
+        .set_setting("contract-test", &serde_json::json!({"enabled": true}))
+        .expect("set setting");
+    assert_eq!(
+        client.get_setting("contract-test").expect("get setting"),
+        serde_json::json!({"enabled": true})
+    );
+
+    let event_id = merged[0].id.expect("event id");
+    assert!(
+        client
+            .get_event("contract", event_id)
+            .expect("get event")
+            .is_some()
+    );
+    client
+        .delete_event("contract", event_id)
+        .expect("delete event");
+    assert!(
+        client
+            .get_event("contract", event_id)
+            .expect("deleted event")
+            .is_none()
+    );
+    client.delete_bucket("contract").expect("delete bucket");
+    assert!(client.get_bucket("contract").is_err());
+}
+
+#[test]
+fn fetch_core_selects_requested_activity_period() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-period.db"));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+    let bucket = format!("aw-watcher-window_{}", info.hostname);
+    client
+        .create_bucket_simple(&bucket, "currentwindow")
+        .expect("create window bucket");
+    let base = Utc::now() - chrono::Duration::days(3);
+    let mut data = serde_json::Map::new();
+    data.insert("app".into(), "Code".into());
+    data.insert("title".into(), "period fixture".into());
+    client
+        .insert_events(
+            &bucket,
+            vec![
+                Event::new(
+                    base + chrono::Duration::hours(2),
+                    chrono::Duration::minutes(5),
+                    data.clone(),
+                ),
+                Event::new(
+                    base + chrono::Duration::days(1) + chrono::Duration::minutes(1),
+                    chrono::Duration::minutes(7),
+                    data,
+                ),
+            ],
+        )
+        .expect("insert period events");
+
+    let request = aw_app::model::CoreRequest {
+        host: Some(info.hostname.clone()),
+        start: base,
+        end: base + chrono::Duration::days(1),
+        period_length: None,
+        period_date: None,
+        filter_afk: false,
+        include_audible: false,
+        include_stopwatch: true,
+        filter_category: None,
+        filter_categories: vec![],
+    };
+    let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch core");
+    let events = core.window_events_for(&info.hostname);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].duration, chrono::Duration::minutes(5));
+}
+
+fn spawn_test_server(name: &str) -> (tempfile::TempDir, String) {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join(format!("{name}.db")));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+    (tempdir, base_url)
+}
+
+fn create_bucket_for_host(
+    client: &aw_client_rust::blocking::AwClient,
+    id: &str,
+    kind: &str,
+    host: &str,
+) {
+    client
+        .create_bucket(&Bucket {
+            bid: None,
+            id: id.into(),
+            _type: kind.into(),
+            client: "test".into(),
+            hostname: host.into(),
+            created: None,
+            data: serde_json::Map::new(),
+            metadata: BucketMetadata::default(),
+            events: None,
+            last_updated: None,
+        })
+        .unwrap_or_else(|err| panic!("create bucket {id}: {err}"));
+}
+
+fn data(pairs: &[(&str, serde_json::Value)]) -> serde_json::Map<String, serde_json::Value> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).into(), value.clone()))
+        .collect()
+}
+
+fn core_request(
+    host: Option<String>,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
+) -> aw_app::model::CoreRequest {
+    aw_app::model::CoreRequest {
+        host,
+        start,
+        end,
+        period_length: None,
+        period_date: None,
+        filter_afk: true,
+        include_audible: false,
+        include_stopwatch: true,
+        filter_category: None,
+        filter_categories: vec![],
+    }
+}
+
+#[test]
+fn embedded_desktop_query_uses_actual_synced_ids_and_unknown_fallbacks() {
+    let (_tempdir, base_url) = spawn_test_server("synced-desktop");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+    let host = info.hostname;
+    let start = Utc::now() - Duration::hours(2);
+    let end = start + Duration::minutes(40);
+    let window = format!("aw-watcher-window_{host}-synced-from-{host}");
+    let afk = format!("aw-watcher-afk_{host}-synced-from-{host}");
+    create_bucket_for_host(&client, &window, "currentwindow", &host);
+    create_bucket_for_host(&client, &afk, "afkstatus", &host);
+    create_bucket_for_host(
+        &client,
+        "aw-watcher-web-chrome",
+        "web.tab.current",
+        "unknown",
+    );
+    create_bucket_for_host(&client, "aw-watcher-vim", "app.editor.activity", "unknown");
+    create_bucket_for_host(&client, "aw-stopwatch", "general.stopwatch", "unknown");
+
+    client
+        .insert_events(
+            &window,
+            vec![Event::new(
+                start + Duration::minutes(10),
+                Duration::minutes(10),
+                data(&[
+                    ("app", "Google Chrome".into()),
+                    ("title", "GitHub - browser".into()),
+                ]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            &afk,
+            vec![Event::new(
+                start,
+                Duration::minutes(35),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+    client
+        .insert_events(
+            "aw-watcher-web-chrome",
+            vec![Event::new(
+                start + Duration::minutes(10),
+                Duration::minutes(10),
+                data(&[
+                    ("url", "https://github.com/activitywatch".into()),
+                    ("title", "GitHub - browser".into()),
+                    ("audible", false.into()),
+                ]),
+            )],
+        )
+        .expect("insert browser");
+    client
+        .insert_events(
+            "aw-watcher-vim",
+            vec![Event::new(
+                start + Duration::minutes(5),
+                Duration::minutes(2),
+                data(&[
+                    ("file", "main.rs".into()),
+                    ("project", "activitywatch".into()),
+                    ("language", "rust".into()),
+                ]),
+            )],
+        )
+        .expect("insert editor");
+    client
+        .insert_events(
+            "aw-stopwatch",
+            vec![Event::new(
+                start + Duration::minutes(12),
+                Duration::seconds(90),
+                data(&[("label", "manual work".into())]),
+            )],
+        )
+        .expect("insert stopwatch");
+
+    let core = aw_app::api::fetch_core(&base_url, &core_request(Some(host.clone()), start, end))
+        .expect("fetch core");
+    let activity = &core.activity_query;
+    assert!(activity.is_object(), "activity query failed: {activity}");
+    assert_eq!(activity["window"]["duration"].as_f64(), Some(600.0));
+    assert_eq!(activity["browser"]["duration"].as_f64(), Some(600.0));
+    assert_eq!(core.editor_query["duration"].as_f64(), Some(120.0));
+    assert_eq!(
+        activity["stopwatch"]["stopwatch_events"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn embedded_android_and_ios_queries_follow_source_type_differences() {
+    let (_tempdir, base_url) = spawn_test_server("mobile-source-types");
+    let client = client_for(&base_url).expect("client");
+    let start = Utc::now() - Duration::hours(2);
+    let end = start + Duration::minutes(30);
+
+    create_bucket_for_host(
+        &client,
+        "aw-watcher-android_phone",
+        "currentwindow",
+        "phone",
+    );
+    client
+        .insert_events(
+            "aw-watcher-android_phone",
+            vec![Event::new(
+                start + Duration::minutes(2),
+                Duration::minutes(4),
+                data(&[
+                    ("app", "Firefox".into()),
+                    ("classname", "org.mozilla.firefox".into()),
+                    ("package", "org.mozilla.firefox".into()),
+                ]),
+            )],
+        )
+        .expect("insert android");
+
+    create_bucket_for_host(&client, "aw-import-screentime_ios", "app", "iosphone");
+    client
+        .insert_events(
+            "aw-import-screentime_ios",
+            vec![Event::new(
+                start + Duration::minutes(3),
+                Duration::minutes(5),
+                data(&[("app", "Safari".into()), ("title", "Safari".into())]),
+            )],
+        )
+        .expect("insert ios");
+
+    let settings = serde_json::json!({});
+    let android = aw_app::api::android_activity_query(
+        &client,
+        &client.get_buckets().expect("buckets"),
+        &settings,
+        "phone",
+        start,
+        end,
+        vec![],
+    )
+    .expect("android query");
+    assert_eq!(android["window"]["duration"].as_f64(), Some(240.0));
+    assert!(
+        android["window"]["title_events"]
+            .as_array()
+            .is_some_and(|events| !events.is_empty()),
+        "Android title merge must use classname/package keys: {android}"
+    );
+
+    let ios = aw_app::api::android_activity_query(
+        &client,
+        &client.get_buckets().expect("buckets"),
+        &settings,
+        "iosphone",
+        start,
+        end,
+        vec![],
+    )
+    .expect("ios query");
+    assert_eq!(ios["window"]["duration"].as_f64(), Some(300.0));
+    assert!(
+        ios["window"]["title_events"]
+            .as_array()
+            .is_some_and(|events| !events.is_empty()),
+        "iOS title merge must use app/title keys: {ios}"
+    );
+}
+
+#[test]
+fn embedded_multidevice_union_uses_ordered_hosts_without_double_counting_overlap() {
+    let (_tempdir, base_url) = spawn_test_server("multidevice-overlap");
+    let client = client_for(&base_url).expect("client");
+    let start = Utc::now() - Duration::hours(2);
+    let end = start + Duration::minutes(25);
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
+    create_bucket_for_host(
+        &client,
+        "aw-watcher-android_phone",
+        "currentwindow",
+        "phone",
+    );
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                start + Duration::minutes(5),
+                Duration::minutes(10),
+                data(&[("app", "Code".into()), ("title", "main.rs".into())]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            "aw-watcher-afk_lap",
+            vec![Event::new(
+                start,
+                Duration::minutes(20),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+    client
+        .insert_events(
+            "aw-watcher-android_phone",
+            vec![Event::new(
+                start + Duration::minutes(5),
+                Duration::minutes(10),
+                data(&[
+                    ("app", "Phone App".into()),
+                    ("classname", "phone.app".into()),
+                    ("package", "phone.app".into()),
+                ]),
+            )],
+        )
+        .expect("insert android");
+
+    let core = aw_app::api::fetch_core(&base_url, &core_request(Some("@all".into()), start, end))
+        .expect("fetch multidevice core");
+    assert_eq!(core.query_hosts, vec!["lap", "phone"]);
+    let activity = &core.activity_query;
+    assert!(activity.is_object(), "multidevice query failed: {activity}");
+    assert_eq!(activity["window"]["duration"].as_f64(), Some(600.0));
+    assert_eq!(
+        activity["window"]["host_durations"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "host_durations missing: {activity}"
+    );
+}
+
+#[test]
+fn embedded_category_filter_includes_uncategorized_and_descendant_paths() {
+    let (_tempdir, base_url) = spawn_test_server("category-filter");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+    let host = info.hostname;
+    let start = Utc::now() - Duration::hours(2);
+    let end = start + Duration::minutes(30);
+    create_bucket_for_host(
+        &client,
+        &format!("aw-watcher-window_{host}"),
+        "currentwindow",
+        &host,
+    );
+    create_bucket_for_host(
+        &client,
+        &format!("aw-watcher-afk_{host}"),
+        "afkstatus",
+        &host,
+    );
+    client
+        .insert_events(
+            &format!("aw-watcher-window_{host}"),
+            vec![
+                Event::new(
+                    start + Duration::minutes(1),
+                    Duration::minutes(4),
+                    data(&[("app", "RustApp".into()), ("title", "compiler".into())]),
+                ),
+                Event::new(
+                    start + Duration::minutes(7),
+                    Duration::minutes(3),
+                    data(&[("app", "Other".into()), ("title", "misc".into())]),
+                ),
+            ],
+        )
+        .expect("insert windows");
+    client
+        .insert_events(
+            &format!("aw-watcher-afk_{host}"),
+            vec![Event::new(
+                start,
+                Duration::minutes(25),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+    client.set_setting("classes", &serde_json::json!([
+        {"name":["Work","Programming"],"rule":{"type":"regex","regex":"RustApp","ignore_case":true}}
+    ])).expect("set classes");
+
+    let mut request = core_request(Some(host), start, end);
+    request.filter_categories = vec![vec!["Work".into(), "Programming".into()]];
+    let categorized = aw_app::api::fetch_core(&base_url, &request).expect("fetch categorized");
+    assert_eq!(
+        categorized.activity_query["window"]["duration"].as_f64(),
+        Some(240.0)
+    );
+
+    request.filter_categories.clear();
+    request.filter_category = Some("Work".into());
+    let expanded = aw_app::api::fetch_core(&base_url, &request).expect("fetch expanded filter");
+    assert_eq!(
+        expanded.activity_query["window"]["duration"].as_f64(),
+        Some(240.0)
+    );
+
+    request.filter_category = None;
+    request.filter_categories = vec![vec!["Uncategorized".into()]];
+    let uncategorized = aw_app::api::fetch_core(&base_url, &request).expect("fetch uncategorized");
+    assert_eq!(
+        uncategorized.activity_query["window"]["duration"].as_f64(),
+        Some(180.0)
+    );
+}

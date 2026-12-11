@@ -8,6 +8,9 @@ edition = "2021"
 name = "aw_sync"
 path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
+# Rust 1.99 rustdoc selects duplicate incompatible rlib/cdylib dependency artifacts for
+# this crate type combination. There are no meaningful runnable upstream doctests.
+doctest = false
 
 [[bin]]
 name = "aw-sync"

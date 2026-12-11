@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Keeps the upstream Apple Events entitlement. Upstream's PyInstaller-only
+         JIT/unsigned-memory entitlements are deliberately omitted for native Rust
+         binaries. The window watcher uses osascript/Apple Events for browser URLs
+         and window titles; macOS attributes the prompt to the responsible app. -->
+    <key>com.apple.security.automation.apple-events</key>
+    <true/>
+</dict>
+</plist>

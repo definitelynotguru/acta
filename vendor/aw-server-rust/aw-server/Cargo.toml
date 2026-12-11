@@ -6,6 +6,7 @@ edition = "2021"
 
 [lib]
 name = "aw_server"
+doctest = false
 crate-type = ["lib", "cdylib"]
 path = "src/lib.rs"
 

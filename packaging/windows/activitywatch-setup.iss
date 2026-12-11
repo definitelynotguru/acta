@@ -1,0 +1,55 @@
+; Inno Setup script for the local Rust+Rune ActivityWatch package.
+; Adapted from upstream scripts/package/activitywatch-setup.iss. It intentionally
+; uses the upstream AppId/installer identity because this port is a replacement,
+; not a side-by-side product. Build locally with AW_VERSION set; no signing or
+; publishing is performed by the packaging scripts.
+
+#define MyAppName "ActivityWatch"
+#define MyAppVersion GetEnv('AW_VERSION')
+#define MyAppPublisher "ActivityWatch Contributors"
+#define MyAppURL "https://activitywatch.net/"
+#define MyAppExeName "aw-app.exe"
+; package-windows.sh renders this token to an absolute native path before compilation.
+#define DistDir "@DIST_DIR@"
+
+[Setup]
+; Exact upstream legacy AppId so the replacement upgrades an upstream install
+; instead of creating a second Add/Remove Programs entry.
+AppId={{F226B8F4-3244-46E6-901D-0CE8035423E4}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL="https://github.com/ActivityWatch/activitywatch/issues"
+AppUpdatesURL="https://github.com/ActivityWatch/activitywatch/releases"
+DefaultDirName={autopf}\{#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+OutputDir={#DistDir}
+OutputBaseFilename=activitywatch-rune-setup
+SetupIconFile="{#DistDir}\activitywatch\assets\activitywatch.ico"
+UninstallDisplayName={#MyAppName}
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma
+SolidCompression=yes
+WizardStyle=modern
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "StartMenuEntry"; Description: "Start ActivityWatch when Windows starts"; GroupDescription: "Windows Startup"; MinVersion: 4,4;
+
+[Files]
+Source: "{#DistDir}\activitywatch\aw-app.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#DistDir}\activitywatch\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: StartMenuEntry
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

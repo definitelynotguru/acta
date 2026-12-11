@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Intentionally empty for the Rust port. Upstream's PyInstaller helpers
+         needed allow-jit and allow-unsigned-executable-memory; native Rust
+         watchers do not, so those entitlements must not be reintroduced without
+         a concrete hardened-runtime failure. -->
+</dict>
+</plist>

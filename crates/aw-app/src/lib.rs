@@ -1,22 +1,38 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod api;
+pub mod app_config;
+pub mod app_profile;
+pub mod autostart;
+pub mod canonical_queries;
 pub mod fixtures;
+pub mod lifecycle;
 pub mod model;
+pub mod module_alert;
 pub mod pages;
+pub mod privacy;
 pub mod routes;
 pub mod server;
 pub mod shell;
+pub mod shell_logging;
+pub mod shell_notifications;
+pub mod sync_integration;
 pub mod theme;
+pub mod updater;
+pub mod updater_runtime;
 pub mod visualizations;
 
-use rune::{AppSpec, Cx, El, Latest, Tx};
+use rune::{AppSpec, Cx, El, Latest, Tx, WindowHandle};
 
-use crate::model::{CoreData, Load};
+use crate::model::{CoreData, CoreRequest, Load, local_period_range};
+use crate::module_alert::ModuleAlertStatus;
 use crate::routes::{Route, SettingsGroup};
 use crate::theme::theme;
 
 pub const REFRESH_SECONDS: f64 = 10.0;
+
+static VARELA_ROUND: &[u8] = include_bytes!("../assets/varela-round-latin-400.woff2");
+static APP_FONTS: &[&[u8]] = &[VARELA_ROUND];
 
 pub struct AppState {
     pub server_url: String,
@@ -26,6 +42,10 @@ pub struct AppState {
     pub pages: pages::PageStates,
     pub next_refresh: f64,
     pub force_refresh: bool,
+    pub open_nav_menu: Option<String>,
+    pub module_alerts: std::collections::BTreeMap<String, ModuleAlertStatus>,
+    pub module_alert_window: Option<WindowHandle>,
+    pub embedded_server: Option<server::EmbeddedServer>,
 }
 
 impl AppState {
@@ -38,7 +58,16 @@ impl AppState {
             pages: pages::PageStates::default(),
             next_refresh: f64::MAX,
             force_refresh: false,
+            open_nav_menu: None,
+            module_alerts: std::collections::BTreeMap::new(),
+            module_alert_window: None,
+            embedded_server: None,
         }
+    }
+
+    pub fn with_embedded_server(mut self, server: server::EmbeddedServer) -> Self {
+        self.embedded_server = Some(server);
+        self
     }
 
     pub fn core_ready(&self) -> Option<&CoreData> {
@@ -48,15 +77,59 @@ impl AppState {
         }
     }
 
+    fn core_request(&self) -> CoreRequest {
+        if let Route::Activity {
+            host,
+            period_length,
+            date,
+            ..
+        } = &self.route
+        {
+            let (start, end) =
+                local_period_range(date.as_deref(), period_length.as_deref().unwrap_or("day"));
+            let filter_categories = self
+                .pages
+                .activity
+                .filter_category
+                .as_ref()
+                .map(|category| {
+                    vec![
+                        category
+                            .split(" > ")
+                            .map(str::trim)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>(),
+                    ]
+                })
+                .unwrap_or_default();
+            CoreRequest {
+                host: Some(host.clone()),
+                start,
+                end,
+                period_length: Some(period_length.clone().unwrap_or_else(|| "day".into())),
+                period_date: date.clone(),
+                filter_afk: self.pages.activity.filter_afk,
+                include_audible: self.pages.activity.include_audible,
+                // Upstream defaults the dev-mode stopwatch toggle on; the view
+                // state can narrow this once its options UI exposes the toggle.
+                include_stopwatch: true,
+                filter_category: self.pages.activity.filter_category.clone(),
+                filter_categories,
+            }
+        } else {
+            CoreRequest::local_day()
+        }
+    }
+
     pub fn begin_refresh(&mut self, now: f64) {
-        if self.core_loader.is_pending() {
+        if self.core_loader.is_pending() && !self.force_refresh {
             return;
         }
         self.force_refresh = false;
         self.next_refresh = now + REFRESH_SECONDS;
-        let server_url = self.server_url.clone();
-        self.core_loader.request(server_url, |server_url| {
-            api::fetch_core(&server_url).map_err(|err| err.to_string())
+        let input = (self.server_url.clone(), self.core_request());
+        self.core_loader.request(input, |(server_url, request)| {
+            api::fetch_core(&server_url, &request).map_err(|err| err.to_string())
         });
     }
 }
@@ -83,10 +156,15 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(result) = s.core_loader.take() {
-        s.core = match result {
-            Ok(core) => Load::Ready(core),
-            Err(message) => Load::Error(message),
-        };
+        match result {
+            Ok(core) => {
+                s.core = Load::Ready(core);
+                crate::pages::settings::sync_clean_inputs(s);
+            }
+            Err(message) => {
+                s.core = Load::Error(message);
+            }
+        }
         tx.instant();
         changed = true;
     }
@@ -122,7 +200,15 @@ macro_rules! scene {
 }
 
 scene!(scene_home, Route::Home);
-scene!(scene_activity, activity_route("oracle-host"));
+scene!(
+    scene_activity,
+    Route::Activity {
+        host: "oracle-host".into(),
+        period_length: Some("day".into()),
+        date: Some("2026-12-10".into()),
+        view_id: None,
+    }
+);
 scene!(scene_buckets, Route::Buckets);
 scene!(
     scene_bucket_detail,
@@ -150,6 +236,12 @@ scene!(scene_ai_summary, Route::AISummary);
 scene!(scene_search, Route::Search);
 scene!(scene_graph, Route::Graph);
 scene!(scene_dev, Route::Dev);
+scene!(
+    scene_not_found,
+    Route::NotFound {
+        path: "/definitely-not-a-route".into(),
+    }
+);
 
 fn scene_loading(s: &mut AppState) {
     s.core_loader.cancel();
@@ -187,10 +279,16 @@ pub fn spec() -> AppSpec<AppState> {
             ("search", scene_search),
             ("graph", scene_graph),
             ("dev", scene_dev),
+            ("not-found", scene_not_found),
         ],
+        fonts: APP_FONTS,
+        families: (
+            ".SF NS, .AppleSystemUIFont, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, sans-serif",
+            "ui-monospace",
+        ),
         setup: Some(|s: &mut AppState, waker| s.core_loader.set_waker(waker)),
         poll: Some(poll),
-        ..AppSpec::new("ActivityWatch", (1280.0, 900.0), AppState::default, view)
+        ..AppSpec::new("Acta", (1280.0, 900.0), AppState::default, view)
     }
 }
 

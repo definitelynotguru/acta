@@ -1,0 +1,17 @@
+[Unit]
+Description=AFK watcher for ActivityWatch
+Documentation=https://docs.activitywatch.net/
+After=graphical-session.target activitywatch.service
+Requires=activitywatch.service
+
+[Service]
+Type=simple
+# Standalone/systemd use only; the normal aw-app module manager starts this
+# helper itself and this service must not run concurrently with that copy.
+ExecStart=/opt/activitywatch/aw-watcher-afk
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+
+[Install]
+WantedBy=graphical-session.target

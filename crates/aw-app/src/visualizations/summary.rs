@@ -1,6 +1,7 @@
+use crate::theme::awtype as type_;
 use regex::Regex;
-use rune::tok::type_;
-use rune::{Color, El, col, row, text};
+use rune::tok::TextStyle;
+use rune::{Color, El, col, el, row, text};
 
 use crate::model::{Usage, format_duration};
 use crate::theme::{AwTheme, rgb};
@@ -54,25 +55,30 @@ pub fn top_usage(
     let max = usage.iter().map(|u| u.seconds).fold(0.0, f64::max).max(1.0);
     let mut list = col().key(key).w_full().gap(5.0);
     for (index, item) in usage.iter().take(limit).enumerate() {
-        let width = 50.0 + 230.0 * (item.seconds / max) as f32;
+        let width = 340.0 * (item.seconds / max) as f32;
+        let fill = color_for_key(settings, &item.key, index, t);
         list = list.child(
-            col()
-                .w(width)
-                .h(36.0)
-                .px(8.0)
-                .py(3.0)
-                .radius(4.0)
-                .fill(color_for_key(settings, &item.key, index, t))
+            el().w_full()
+                .h(46.0)
+                .clip_x()
+                .child(
+                    el().w(width)
+                        .h(46.0)
+                        .radius(5.0)
+                        .fill(fill)
+                        .absolute(0.0, 0.0),
+                )
                 .child(
                     text(item.key.clone())
-                        .font(type_::BODY)
-                        .color(t.text)
-                        .truncate(),
+                        .font(TextStyle::new(14.0, 400.0).lh(21.0))
+                        .color(rgb(51, 51, 51))
+                        .absolute(5.0, 4.0),
                 )
                 .child(
                     text(format_duration(item.seconds))
-                        .font(type_::LABEL)
-                        .color(t.text),
+                        .font(TextStyle::new(11.0, 400.0).lh(13.0))
+                        .color(rgb(68, 68, 68))
+                        .absolute(5.0, 26.0),
                 ),
         );
     }
@@ -83,10 +89,12 @@ fn show_more_button(t: AwTheme) -> El {
     text("⌄ Show more")
         .font(type_::LABEL)
         .color(t.text)
-        .px(7.0)
-        .py(3.0)
+        .h(30.0)
+        .min_w(105.0)
+        .px(8.0)
+        .center()
         .radius(4.0)
-        .border(1.0, t.border)
+        .border(1.0, rgb(108, 117, 125))
         .self_start()
 }
 
@@ -94,17 +102,17 @@ pub fn two_column(left: El, right: El) -> El {
     row()
         .w_full()
         .items_start()
-        .gap(22.0)
-        .child(left.w(330.0))
-        .child(right.w(330.0))
+        .gap(32.0)
+        .child(left.w(340.0))
+        .child(right.w(340.0))
 }
 
 pub fn three_column(first: El, second: El, third: El) -> El {
     row()
         .w_full()
         .items_start()
-        .gap(22.0)
-        .child(first.w(330.0))
-        .child(second.w(300.0))
-        .child(third.w(300.0))
+        .gap(32.0)
+        .child(first.w(340.0))
+        .child(second.w(340.0))
+        .child(third.w(340.0))
 }

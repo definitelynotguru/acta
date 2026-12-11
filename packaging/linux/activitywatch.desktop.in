@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ActivityWatch
+GenericName=Time tracker
+Comment=Open source automated time tracker
+Exec=aw-app
+TryExec=aw-app
+Icon=activitywatch
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

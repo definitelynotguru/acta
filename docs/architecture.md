@@ -2,214 +2,158 @@
 
 ## Goal
 
-Build a local-first ActivityWatch replacement in Rust with a native Rune interface, while preserving the observable contracts that let existing watchers and analysis tools interoperate with ActivityWatch servers.
+Build a complete local-first ActivityWatch replacement in Rust with a native Rune interface, preserving the observable contracts that existing watchers, exports, queries, and analysis tools use. The acceptance target is upstream ActivityWatch behavior and the upstream web UI's near-visual parity, not a reinterpretation or a reduced dashboard.
 
-This is not yet a full upstream parity claim. It is the architectural scaffold and first vertical slice.
+## Architecture decision
+
+The production upstream Rust server/datastore/query/transform/client crates are vendored as the compatibility core. This follows the successful-rewrite playbook: replace the surfaces where Rust + Rune adds leverage, but do not write a second subtly incompatible implementation of a mature black-box contract.
+
+New work concentrates on:
+
+1. a Rune-native application shell and page/visualization port;
+2. native watcher binaries and platform behavior;
+3. embedded server lifecycle, tray/module management, packaging, and permissions;
+4. oracle-backed behavioral, visual, performance, and migration validation.
 
 ## Shape
 
 ```text
 platform inputs
     |
-    | active-win-pos-rs / user-idle
+    | native active-window / idle backends
     v
 aw-watcher-window      aw-watcher-afk
     \                  /
-     \   aw-client   /
+     \ aw-client-rust /
       \             /
        v           v
-        aw-server  <---- external compatible tools
-             |
-          aw-store
-             |
-          SQLite
-             ^
-             |
- aw-app (Rune native shell, through aw-client)
+ embedded vendored aw-server <---- external compatible tools
+       |
+ vendored aw-datastore / SQLite
+       ^
+       |
+ aw-app (Rune shell, through aw-client-rust and canonical queries)
 ```
 
-## Crates
+## Workspace modules
 
-### `aw-core`
+### Vendored compatibility core
 
-Owns the shared data shape and pure semantics:
+`vendor/aw-server-rust` contains upstream `aw-models`, `aw-transform`, `aw-query`, `aw-datastore`, `aw-client-rust`, `aw-server`, and `aw-sync` at the recorded provenance commit. These crates own:
 
-- `Bucket`
-- `Event`
-- `Usage`
-- REST `Info` and query request/response shapes
-- heartbeat merge rules
-- duration wire compatibility
+- wire models and fractional-second duration compatibility;
+- bucket/event/heartbeat semantics;
+- SQLite schema, migrations, overlap clipping, compaction, and locking;
+- the ActivityWatch query language and transforms;
+- import/export/settings/sync/server endpoint behavior;
+- canonical query builders used by the interface.
 
-It contains no SQLite, HTTP, filesystem, OS, or UI dependencies. This keeps the rules cheap to test and reusable in every binary.
-
-### `aw-store`
-
-Owns persistence and query behavior behind a small synchronous interface. Callers pass domain objects; the module hides:
-
-- SQLite schema and migrations
-- nanosecond integer encoding
-- overlap/range clipping
-- heartbeat row coalescing
-- indexes
-- bucket metadata maintenance
-
-The first implementation intentionally uses the proven ActivityWatch storage shape: `(starttime, endtime)` nanosecond integers plus JSON event payloads.
-
-### `aw-server`
-
-Owns the localhost REST seam. It exposes the ActivityWatch-compatible core endpoints needed by the first slice:
-
-- `GET /api/0/info`
-- `GET/POST/DELETE /api/0/buckets/...`
-- `GET/POST /api/0/buckets/{id}/events`
-- `POST /api/0/buckets/{id}/heartbeat`
-- `GET /api/0/buckets/{id}/events/count`
-
-The server binds to localhost by default. `aw-app` embeds it, but watchers still use HTTP, so the app does not bypass the compatibility contract.
-
-The full upstream query language, settings API, import/export surface, API explorer, access-token controls, and sync features are future compatibility work. `/api/0/query` currently returns an explicit `501` rather than silently accepting a wrong interpretation.
-
-### `aw-client`
-
-Small blocking HTTP client used by watchers and by background UI workers. It hides endpoint paths and percent-encoding while preserving ActivityWatch semantics. Blocking I/O is intentional in this slice: watcher loops are simple and Rune's `Latest` worker pool is designed to run blocking work off the UI thread.
-
-### `aw-watcher-window`
-
-Native active-window watcher using `active-win-pos-rs`. It emits `currentwindow` events in the upstream shape:
-
-```json
-{"app":"Application","title":"Window title"}
-```
-
-Heartbeat pulse time follows upstream watcher guidance: `max(1.5 * poll_time, poll_time + 1)` seconds.
-
-### `aw-watcher-afk`
-
-Native idle watcher using `user-idle`. It emits `afkstatus` events:
-
-```json
-{"status":"afk"}
-```
-
-or:
-
-```json
-{"status":"not-afk"}
-```
-
-Wayland idle detection is platform-limited by the underlying crate; that constraint must be documented in packaging rather than hidden.
+Compatibility fixes should prefer upstream patches or clearly documented local deltas in `vendor/aw-server-rust/PROVENANCE.md`.
 
 ### `aw-app`
 
-Native Rune dashboard. It embeds `aw-server` and `aw-store` by default, or connects to an external server with `--server`. Its first surface answers the daily questions ActivityWatch users actually open the dashboard for:
+The Rune-native application. Its responsibilities are deliberately narrow:
 
-- How much active time today?
-- How much AFK time?
-- Which applications consumed time?
-- What happened most recently?
+- embed and supervise the vendored server;
+- load server state through `aw-client-rust` off the UI thread;
+- build canonical ActivityWatch queries instead of maintaining a parallel data model;
+- render upstream-equivalent routes, controls, visualizations, and state;
+- provide native tray/lifecycle integration.
 
-The app uses `rune::Latest` for network reads, keeping blocking HTTP off the UI thread. Visual design follows a restrained native dashboard language: quiet neutral surfaces, compact typography, small status indicators, accent color reserved for data and focus.
+The central data seam is `CoreData`, plus query-shaped activity results. Page modules own page-local interaction state. The app must not write directly to SQLite.
+
+### Watcher crates
+
+`aw-watcher-window` and `aw-watcher-afk` are independent binaries using the public REST seam. Platform-specific capture details stay inside the watcher crates. Heartbeat cadence, exclusion, privacy, retry, logging, and offline-queue behavior must follow upstream watchers.
 
 ## Contract decisions
 
-### Event duration wire shape
+### Server compatibility
 
-Events serialize duration as fractional seconds for compatibility. Internally the store converts timestamps and end times to integer nanoseconds. This boundary must be tested because precision drift here corrupts all downstream analytics.
+The embedded server is the vendored upstream Rocket server, not an approximation. The integration seam is small: configuration, loopback binding, datastore path, reader registration, startup readiness, and controlled shutdown live in `aw-app/src/server.rs`.
 
-### Heartbeats
+### Canonical queries
 
-Heartbeat merging is a semantic contract, not a storage optimization. Events merge only when:
+Activity aggregation must use the canonical query builders in `aw-client-rust::queries`, with classes loaded through the upstream-compatible settings parser. Ad hoc summing of raw window events is fixture/demo behavior only, not final parity behavior.
 
-- data is unchanged
-- heartbeat ordering is valid
-- the new heartbeat starts within the configured pulse window
+### Native routing
 
-The row id is preserved when merged so clients see one evolving event rather than fragments.
+Upstream browser URLs are represented by the internal `Route` enum because Rune is a native shell rather than a webview. Every upstream route still needs an equivalent deep-linkable internal representation and state restoration behavior where the upstream UI supports it.
 
-### Time range reads
+### Visual fidelity
 
-Queries use overlap semantics and clip event duration to the requested time range. This is subtle upstream behavior and remains hidden inside `aw-store`.
+Oracle screenshots in `docs/oracle-screenshots` are the visual reference. Rune scenes are rendered headlessly and normalized for retina-scale output before comparison. Pixel diff metrics are a regression signal, not proof of parity; layout, typography, spacing, controls, states, interaction, and content coverage are reviewed separately.
 
-### Bucket ids
+## Validation seams
 
-Bucket names remain compatible with upstream conventions such as `aw-watcher-window_<hostname>`. `!local` is resolved server-side into the real hostname and a generated device id.
+Pre-agreed public seams:
+
+1. vendored upstream crate test suites;
+2. embedded server through blocking `aw-client-rust` calls;
+3. canonical query results over deterministic fixtures;
+4. export/import roundtrips;
+5. watcher heartbeat sequences through the request queue and REST API;
+6. Rune headless scene PNGs and element trees;
+7. paired upstream/Rune visual comparisons;
+8. platform watcher and lifecycle smoke tests.
+
+Tests should exercise these seams rather than private implementation details.
 
 ## Migration phases
 
-### Phase 0: semantic reference and playbook, complete
+### Phase 0: research and inventory, complete
 
-- Map ActivityWatch upstream architecture.
-- Identify the existing upstream Rust implementation as a semantic reference.
-- Distill migration lessons from Zed, Discord, Dropbox, and Figma.
-- Establish Rune revision pinning and headless verification patterns.
+- Rust replacement lessons distilled in `docs/rust-rewrite-playbook.md`.
+- Upstream parity inventory recorded in `docs/parity-matrix.md`.
+- Upstream Rust implementation chosen as compatibility core.
 
-### Phase 1: vertical capture slice, current
+### Phase 1: compatibility core integration, in progress
 
-- Rust workspace.
-- Core models and heartbeat semantics.
-- SQLite store.
-- Local REST server.
-- Blocking client.
-- Window and AFK watcher binaries.
-- Rune dashboard shell.
-- Documentation and local validation.
+- Vendored server embedded in-process.
+- Temporary database injection for tests.
+- Startup readiness and controlled shutdown.
+- REST/heartbeat/query smoke and contract tests.
+- Canonical desktop query integration.
 
-### Phase 2: honest data compatibility
+### Phase 2: Rune UI parity, in progress
 
-- Import upstream exports.
-- Export full buckets.
-- Compare event counts and durations against upstream over fixed fixtures.
-- Implement or explicitly subset the ActivityWatch query language.
-- Add canonical fixtures and deterministic randomized heartbeat/store tests.
+- All upstream routes represented.
+- Shared-VM implementation fan-out across disjoint page groups.
+- Visual oracle capture/render/compare tooling.
+- Remaining work: complete controls, visualization fidelity, interaction states, responsiveness, theme behavior, and accessibility.
 
-### Phase 3: watcher coverage
+### Phase 3: watcher and lifecycle parity, in progress
 
-- Browser watcher bridge or native messaging host.
-- Editor watcher integrations.
-- Platform packaging and launch agents.
-- Permission onboarding for macOS accessibility/screen recording and Wayland/X11 differences.
+- Window and AFK watcher implementation fan-out.
+- Basic Rune tray present.
+- Remaining work: module manager, restart/backoff, logging, autostart, notifications, permissions, packaging, and cross-platform matrices.
 
-### Phase 4: dashboard parity and native excellence
+### Phase 4: ecosystem compatibility
 
-- Timeline visualization.
-- Activity, bucket, and query explorer surfaces.
-- Search/filter and date navigation.
-- Category/color rules.
-- Native menus, shortcuts, tray/menu-bar integration.
-- Headless Rune snapshot coverage for each surface.
+- Import/export and sync workflows.
+- Browser/editor/input producer compatibility.
+- Settings migrations and privacy behavior.
+- External watcher/module discovery.
 
 ### Phase 5: measured replacement decision
 
 Measure before calling the rewrite a replacement:
 
-- idle memory
-- CPU use while watchers run
-- heartbeat insert throughput
-- range query latency over realistic data volume
-- cold start
-- UI frame behavior
-- database size growth
+- idle memory and CPU while watchers run;
+- heartbeat insert throughput;
+- canonical query latency over realistic data volume;
+- cold start;
+- UI frame behavior;
+- database size growth;
+- crash/restart behavior.
 
-Upstream implementation remains the reference baseline. The rewrite is successful only if it preserves contracts and wins or materially improves at least one product-relevant dimension without unacceptable regression elsewhere.
+Upstream remains the baseline. Success means preserving contracts while materially improving native integration, resource behavior, or UI quality without regressing compatibility.
 
 ## Key risks
 
-1. **Scope illusion:** ActivityWatch looks small but its ecosystem includes many watchers, transforms, exports, categories, and platform packaging details.
-2. **Query language parity:** implementing a subtly wrong interpreter is worse than explicit `501` responses.
-3. **Platform capture differences:** active-window and idle APIs vary sharply across macOS, Windows, X11, and Wayland.
-4. **Timeline correctness:** nanosecond conversion, overlap clipping, heartbeat coalescing, and timezone display errors are easy to miss.
-5. **Rust compile graph:** Rune is large. Keeping core crates independent is essential for developer iteration.
-6. **Privacy:** activity data is sensitive. Localhost binding is not enough for final release; final packaging needs explicit local access controls and careful logging.
-
-## Verification seams
-
-These seams are pre-agreed for tests in this scaffold:
-
-- `aw_core::merge_heartbeat` and serde wire forms.
-- `Store` public methods using in-memory SQLite.
-- REST API through `aw_client` against a spawned localhost server.
-- Watcher event construction and heartbeat cadence as pure/injectable logic where practical.
-- Rune scene rendering and element-tree output once fixture scenes are added.
-
-Tests should not inspect SQLite rows when a public behavior assertion suffices. Schema-specific tests belong only to migration behavior.
+1. ActivityWatch's ecosystem is much larger than its server API.
+2. Rune is young; missing interaction/text/vector capabilities must be documented precisely enough for upstream issues.
+3. Platform capture behavior varies sharply across macOS, Windows, X11, and Wayland.
+4. Visual parity requires interaction and state parity, not just similar static screenshots.
+5. Sharing one cargo target across parallel agents can exhaust disk if debug artifacts are unrestricted; development profile settings intentionally limit debug information.
+6. Privacy-sensitive titles and application data require exact upstream filtering/redaction behavior and careful logs.

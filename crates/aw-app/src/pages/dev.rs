@@ -1,4 +1,4 @@
-use rune::tok::type_;
+use crate::theme::awtype as type_;
 use rune::{Cx, El, text};
 
 use crate::AppState;
@@ -12,13 +12,17 @@ pub struct State {
 
 pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page_card("page-dev", t)
-        .child(page_title("Developer", t))
+        .gap(8.0)
+        .child(page_title("Developer zone", t))
         .child(
-        text(
-            "This route is registered but its full upstream implementation is still being ported.",
+            text("Just some tools to aid in development and debugging.")
+                .font(type_::BODY)
+                .color(t.text),
         )
-        .font(type_::BODY)
-        .color(t.text_muted)
-        .mt(14.0),
-    )
+        .child(
+            text("Nothing to see here right now...")
+                .font(type_::BODY)
+                .color(t.text)
+                .mt(8.0),
+        )
 }

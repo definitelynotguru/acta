@@ -3,3 +3,7 @@
 *.db-shm
 *.db-wal
 .DS_Store
+.venv-tools/
+.oracle/
+__pycache__/
+*.pyc

@@ -14,40 +14,40 @@ Status values are intentionally conservative. Nothing is “done” until it is 
 
 | Surface | Upstream contract | Implementation plan | Status |
 |---|---|---|---|
-| Server info | `GET /api/0/info` returns hostname, version, testing/profile, device id | vendored `aw-server` | vendored, integration pending |
-| Bucket collection | list/get/create/delete buckets, metadata, created/last-updated behavior | vendored `aw-server` | vendored, integration pending |
-| Event reads | range clipping, descending order, limits, CSV export, event count, single-event get | vendored `aw-server` | vendored, integration pending |
-| Event writes | insert one/many, replace by id, delete one/many | vendored `aw-server` | vendored, integration pending |
-| Heartbeats | exact data equality, monotonic timestamps, pulsetime tolerance, merged duration/endtime, duplicate prevention | vendored `aw-server`, `aw-transform`, `aw-datastore` | vendored, integration pending |
-| Bucket export | JSON bucket export including events | vendored `aw-server` | vendored, integration pending |
-| Global export | `GET /api/0/export` with all buckets/events | vendored `aw-server` | vendored, integration pending |
-| Import | JSON and multipart import, malformed event tolerance/discard semantics | vendored `aw-server` | vendored, integration pending |
-| Query endpoint | `POST /api/0/query`, named/cache query parameters, timeout, cache invalidation | vendored `aw-query` + server cache logic | vendored, integration pending |
-| Settings | get/set/delete single key and full settings object | vendored `aw-server` | vendored, integration pending |
-| Datastore | SQLite schema/migrations, nanosecond intervals, indexes, compaction/locking, WAL behavior | vendored `aw-datastore` | vendored, integration pending |
-| Legacy import | optional import from Python peewee database | vendored `aw-datastore` | vendored, integration pending |
+| Server info | `GET /api/0/info` returns hostname, version, testing/profile, device id | vendored `aw-server` | embedded integration smoke-tested |
+| Bucket collection | list/get/create/delete buckets, metadata, created/last-updated behavior | vendored `aw-server` | create/get/list/delete embedded contract-tested; metadata matrix pending |
+| Event reads | range clipping, descending order, limits, CSV export, event count, single-event get | vendored `aw-server` | read/count/limit/single-event embedded contract-tested; range/export matrix pending |
+| Event writes | insert one/many, replace by id, delete one/many | vendored `aw-server` | wired through vendored server; write matrix pending |
+| Heartbeats | exact data equality, monotonic timestamps, pulsetime tolerance, merged duration/endtime, duplicate prevention | vendored `aw-server`, `aw-transform`, `aw-datastore` | basic merge embedded contract-tested; full tolerance matrix pending |
+| Bucket export | JSON bucket export including events | vendored `aw-server` | embedded contract-tested |
+| Global export | `GET /api/0/export` with all buckets/events | vendored `aw-server` | embedded contract-tested |
+| Import | JSON and multipart import, malformed event tolerance/discard semantics | vendored `aw-server` | compiled into embedded server; behavioral verification pending |
+| Query endpoint | `POST /api/0/query`, named/cache query parameters, timeout, cache invalidation | vendored `aw-query` + server cache logic | basic query embedded smoke-tested; cache/error matrix pending |
+| Settings | get/set/delete single key and full settings object | vendored `aw-server` | get/set embedded contract-tested; delete matrix pending |
+| Datastore | SQLite schema/migrations, nanosecond intervals, indexes, compaction/locking, WAL behavior | vendored `aw-datastore` | compiled into embedded server; behavioral verification pending |
+| Legacy import | optional import from Python peewee database | vendored `aw-datastore` | compiled into embedded server; behavioral verification pending |
 | Encryption | SQLCipher feature gates | preserve feature options and fail-fast behavior | not integrated |
-| Reader datastore | separate read-only query connection where possible | vendored server state behavior | vendored, integration pending |
-| Query cache | invalidation, write-read race protection, cache disable/timeout config | vendored server cache logic | vendored, integration pending |
-| CORS | normal web UI CORS plus browser-extension scoped CORS behavior | vendored fairings | vendored, integration pending |
-| Host check | DNS rebinding/host allowlist behavior | vendored fairing | vendored, integration pending |
-| API key auth | optional bearer token checks | vendored fairing and client support | vendored, integration pending |
-| Static/custom pages | embedded web assets and `/pages/<name>` custom static directories | preserve server behavior; Rune UI becomes primary shell | vendored, integration pending |
+| Reader datastore | separate read-only query connection where possible | vendored server state behavior | compiled into embedded server; behavioral verification pending |
+| Query cache | invalidation, write-read race protection, cache disable/timeout config | vendored server cache logic | compiled into embedded server; behavioral verification pending |
+| CORS | normal web UI CORS plus browser-extension scoped CORS behavior | vendored fairings | compiled into embedded server; behavioral verification pending |
+| Host check | DNS rebinding/host allowlist behavior | vendored fairing | compiled into embedded server; behavioral verification pending |
+| API key auth | optional bearer token checks | vendored fairing and client support | compiled into embedded server; behavioral verification pending |
+| Static/custom pages | embedded web assets and `/pages/<name>` custom static directories | preserve server behavior; Rune UI becomes primary shell | compiled into embedded server; behavioral verification pending |
 | Error shape/statuses | exact 304/404/422/etc and JSON error bodies | test against upstream oracle | not yet verified |
-| Logging/config/profiles | profile directories, config file, device id, verbose logging | vendored server modules | vendored, integration pending |
-| Port conflict UX | ActivityWatch-aware preflight and useful error | vendored server behavior | vendored, integration pending |
+| Logging/config/profiles | profile directories, config file, device id, verbose logging | vendored server modules | compiled into embedded server; behavioral verification pending |
+| Port conflict UX | ActivityWatch-aware preflight and useful error | vendored server behavior | compiled into embedded server; behavioral verification pending |
 
 ## Query language and transforms
 
 | Surface | Upstream contract | Implementation plan | Status |
 |---|---|---|---|
-| Lexer/parser/AST | complete ActivityWatch query syntax | vendored `aw-query` | vendored, integration pending |
-| Query functions | bucket lookup, event fetch, filtering, merging, splitting, categorization helpers, unions, sorting, sums | vendored `aw-query`/`aw-transform` | vendored, integration pending |
-| Data types | event, bucket, number, string, bool, list, dict, duration/timeperiod semantics | vendored `aw-query` | vendored, integration pending |
-| Heartbeat transform | canonical merge rules | vendored `aw-transform` | vendored, integration pending |
-| Flood/chunk/merge/period union | exact overlap and period behavior | vendored `aw-transform` | vendored, integration pending |
-| URL splitting/classification | web event transform behavior | vendored `aw-transform` | vendored, integration pending |
-| Canonical UI queries | queries in `aw-webui/src/queries.ts` produce same shapes | implement query runner against vendored endpoint | not started |
+| Lexer/parser/AST | complete ActivityWatch query syntax | vendored `aw-query` | compiled into embedded server; behavioral verification pending |
+| Query functions | bucket lookup, event fetch, filtering, merging, splitting, categorization helpers, unions, sorting, sums | vendored `aw-query`/`aw-transform` | compiled into embedded server; behavioral verification pending |
+| Data types | event, bucket, number, string, bool, list, dict, duration/timeperiod semantics | vendored `aw-query` | compiled into embedded server; behavioral verification pending |
+| Heartbeat transform | canonical merge rules | vendored `aw-transform` | compiled into embedded server; behavioral verification pending |
+| Flood/chunk/merge/period union | exact overlap and period behavior | vendored `aw-transform` | compiled into embedded server; behavioral verification pending |
+| URL splitting/classification | web event transform behavior | vendored `aw-transform` | compiled into embedded server; behavioral verification pending |
+| Canonical UI queries | queries in `aw-webui/src/queries.ts` produce same shapes | `canonical_queries.rs` port plus vendored query endpoint | canonical desktop/android/multidevice/editor/browser/search/screentime/app query builders adversarially ported; 35/35 focused tests passed centrally; UI consumption integration review pending |
 
 ## Web UI routes and pages
 
@@ -56,27 +56,27 @@ Every route must exist in the Rune app, preserve deep-link behavior where applic
 | Route | Major behavior | Rune status |
 |---|---|---|
 | `/` | landing-page redirect from local setting | not started |
-| `/home` | home/landing view, server/device overview and entry points | not started |
-| `/activity/:host/:periodLength?/:date?` | host activity shell, day/week/month period navigation, view selection | not started |
-| `/activity/.../view/:view_id?` | summary/activity visualization composition | not started |
-| `/buckets` | bucket table, validation, merge/export/delete affordances | not started |
-| `/buckets/:id` | bucket detail, event list/editor, metadata | not started |
-| `/timeline` | full timeline inspection, zoom/select/event details | not started |
-| `/trends` and `/trends/:host` | historical trend visualization | not started |
-| `/report` | configurable report generation | not started |
-| `/query` | query explorer/editor, timeperiods, results and errors | not started |
-| `/alerts` | watcher/liveness alert surface | not started |
-| `/timespiral` | timespiral visualization | not started |
-| `/settings` and `/settings/:group` | general/appearance/categorization/privacy/developer/notifications panels | not started |
-| `/category-builder` | visual category tree/rule builder | not started |
-| `/stopwatch` | manual stopwatch entries | not started |
-| `/work-report` | work report generation/export | not started |
-| `/billing` | supporter/billing integration view | not started |
-| `/analysis/activity` | AI summary view | not started |
-| `/search` | cross-event search | not started |
-| `/graph` | force graph visualization | not started |
-| `/dev` | developer/testing page | not started |
-| `*` | not-found page | not started |
+| `/home` | home/landing view, server/device overview and entry points | implemented by workflow agent; central verification pending |
+| `/activity/:host/:periodLength?/:date?` | host activity shell, day/week/month period navigation, view selection | implemented; server-backed period/date/filter refresh and canonical summary consumption wired; visual/interaction parity review pending |
+| `/activity/.../view/:view_id?` | summary/activity visualization composition | basic tabs/custom views implemented; full editable view layout composition pending |
+| `/buckets` | bucket table, validation, merge/export/delete affordances | implemented by workflow agent; central verification pending |
+| `/buckets/:id` | bucket detail, event list/editor, metadata | implemented by workflow agent; central verification pending |
+| `/timeline` | full timeline inspection, zoom/select/event details | implemented by workflow agent, including filters/list/swimlanes/zoom/pan; central verification pending |
+| `/trends` and `/trends/:host` | historical trend visualization | implemented by workflow agent, including period controls/category/host/stat cards/charts; central verification pending |
+| `/report` | configurable report generation | implemented by workflow agent; central verification pending |
+| `/query` | query explorer/editor, timeperiods, results and errors | implemented by workflow agent with saved queries, execution, visualizations, and category substitution; central verification pending |
+| `/alerts` | watcher/liveness alert surface | implemented by workflow agent; central verification pending |
+| `/timespiral` | timespiral visualization | implemented by workflow agent; central verification pending |
+| `/settings` and `/settings/:group` | general/appearance/categorization/privacy/developer/notifications panels | implemented by workflow agent; central verification pending |
+| `/category-builder` | visual category tree/rule builder | implemented by workflow agent; central verification pending |
+| `/stopwatch` | manual stopwatch entries | implemented by workflow agent; central verification pending |
+| `/work-report` | work report generation/export | implemented by workflow agent; central verification pending |
+| `/billing` | supporter/billing integration view | implemented by workflow agent; central verification pending |
+| `/analysis/activity` | AI summary view | implemented by workflow agent; central verification pending |
+| `/search` | cross-event search | implemented by workflow agent with API-backed canonical window/browser search; central verification pending |
+| `/graph` | force graph visualization | implemented by workflow agent; central verification pending |
+| `/dev` | developer/testing page | implemented by workflow agent; central verification pending |
+| `*` | not-found page | basic route/page implemented; visual/interaction verification pending |
 
 ## Web UI components and state behavior
 
@@ -95,21 +95,21 @@ These are the reusable seams that must be represented in the Rune UI architectur
 | Settings stores | persistence to server/local storage, defaults, migration, theme/language/day-start/privacy/filter options |
 | Activity store | query lifecycle, caching/cancellation/refresh/error state |
 | Views/layout settings | user-configured activity view layouts |
-| Privacy filters | exact redaction/filtering behavior |
+| Privacy filters | exact redaction/filtering behavior | server ingestion privacy tests pass; watcher-side exclusion/redaction transforms and config parsing are implemented; settings UI/runtime matrix remains under verification |
 
 ## Visualizations
 
 | Visualization | Upstream implementation reference | Rune status |
 |---|---|---|
-| Summary | `Summary.vue` | not started |
-| Timeline bar chart | `TimelineBarChart.vue` | not started |
-| Timeline simple/inspect/event list | timeline visualizations | not started |
+| Summary | `Summary.vue` | implemented in Activity and query/result surfaces; central verification pending |
+| Timeline bar chart | `TimelineBarChart.vue` | implemented in Activity/Timeline/Query surfaces; central fidelity verification pending |
+| Timeline simple/inspect/event list | timeline visualizations | implemented by workflow agents in Timeline/bucket/event surfaces; central verification pending |
 | Calendar | `Calendar.vue` | not started |
-| Category tree | `CategoryTree.vue` | not started |
-| Sunburst categories/clock | D3 visualizations | not started |
-| Timespiral | D3 visualization | not started |
-| Force graph | D3 visualization | not started |
-| Top bucket data | `TopBucketData.vue` | not started |
+| Category tree | `CategoryTree.vue` | implemented in Activity/category settings; central verification pending |
+| Sunburst categories/clock | D3 visualizations | data-driven implementation present; visual fidelity verification pending |
+| Timespiral | D3 visualization | implemented by workflow agent; central verification pending |
+| Force graph | D3 visualization | implemented by workflow agent; central verification pending |
+| Top bucket data | `TopBucketData.vue` | implemented in Activity summary lists; central verification pending |
 | Period usage/score | `PeriodUsage.vue`, `Score.vue` | not started |
 | Custom visualization | user-defined visualization composition | not started |
 
@@ -119,35 +119,37 @@ If Rune lacks a required primitive (rich text measurement, clipping, hit-testing
 
 | Producer | Upstream behavior | Implementation plan | Status |
 |---|---|---|---|
-| Window watcher | poll active app/title, heartbeat coalescing, exclude/zero-data handling, platform-specific backend behavior, bucket type `currentwindow` | Rust native watcher using upstream client semantics and platform backends | partial prototype only |
-| AFK watcher | input idle detection, configurable timeout/polling, status transitions, bucket type `afkstatus` | Rust native watcher using upstream client semantics | partial prototype only |
-| Input watcher | keyboard/mouse activity counts where shipped/supported | research/port behavior | not started |
+| Window watcher | poll active app/title, heartbeat coalescing, exclude/zero-data handling, platform-specific backend behavior, bucket type `currentwindow` | Rust native watcher using upstream client semantics and platform backends | substantial macOS implementation; 37/37 tests and oracle runtime smoke passed centrally; cross-platform/permission matrix pending |
+| AFK watcher | input idle detection, configurable timeout/polling, status transitions, bucket type `afkstatus` | Rust native watcher using upstream client semantics | substantial implementation; 25/25 tests and oracle runtime smoke passed centrally; positive physical screen-lock validation pending |
+| Input watcher | keyboard/mouse activity counts where shipped/supported | research/port behavior | substantial implementation; 17/17 tests passed centrally; runtime/platform backend matrix pending |
+| awatcher Linux watcher | upstream awatcher window+idle coverage across X11/Wayland compositors, packaged as `aw-awatcher` | vendored at upstream revision with Linux packaging integration; Linux-target cross-compile `cargo check` passes; runtime compositor matrix pending |
 | Browser watchers | browser extension buckets/events and filtering/query consumption | preserve consumed data shapes and query behavior; extension itself may remain external initially | not started |
 | Editor watchers | editor watcher bucket shapes and query consumption | preserve data shapes/query behavior | not started |
-| Stopwatch/manual events | UI-produced manual events | port | not started |
+| Stopwatch/manual events | UI-produced manual events | port | API-backed implementation by workflow agent; central verification pending |
 | Custom watcher modules | external `aw-*` module ecosystem compatibility | retain server/client/API compatibility | not started |
 
 ## Native shell and lifecycle
 
 | Surface | Upstream behavior | Status |
 |---|---|---|
-| App shell/tray | aw-qt tray/menu/module lifecycle, autostart and module discovery | not started |
-| Server embedding | spawn/manage server process or embed safely, shutdown, restart, crash behavior | not started |
-| Config directories | per-OS config/data/log/cache dirs and profiles | server vendored; shell integration pending |
-| Updates/release notices | UI/server version checks where upstream implements them | not started |
-| Packaging | Windows/macOS/Linux installer/bundles, signing/permissions, browser extension/server discovery | not started |
-| Accessibility/permissions | macOS accessibility screen/window permission guidance, Linux Wayland/X11 distinctions, Windows behavior | not started |
-| Sync | aw-sync behavior and UI/API integration where applicable | vendored crate present, integration not started |
+| App shell/tray | aw-qt tray/menu/module lifecycle, autostart and module discovery | discovery, autostart modules/args, toggles, polling, shutdown, crash watchdogs, persistent tray state, notification opt-in with parent-owned output-only forwarding, supporter visibility, folder actions, login-item reconciliation, dynamic Wayland watcher substitution, crash/recovery status events, and native module-alert window scaffolding are implemented; real desktop/runtime matrix pending |
+| Server embedding | spawn/manage server process or embed safely, shutdown, restart, crash behavior | embedded startup/controlled shutdown contract-tested; daemon SIGTERM smoke exits cleanly after explicit graceful-shutdown handling; process lifecycle integrated into tray quit path; crash/autostart runtime matrix pending |
+| CLI daemon/mini modes | aw-tauri `--daemon`, `--mini`, `--port`, `--testing`, `--profile`, verbose logging, first-run visibility | flags parse and daemon lifecycle are implemented; daemon mode now polls modules for restarts/notification forwarding; first-run window visibility/notification implemented best-effort; real desktop UX matrix pending |
+| Config directories | per-OS config/data/log/cache dirs and profiles | profile-aware shell config/log paths implemented through upstream directory rules; rotating shell logs implemented; broader runtime matrix pending |
+| Updates/release notices | aw-tauri updater metadata, endpoint fallback, SemVer ordering, signature verification, download progress, installer/restart behavior | updater core and packaging feed generator implemented/tested; compiled into app; production HTTP/signature transport and installer/restart shell wiring pending |
+| Packaging | Windows/macOS/Linux installer/bundles, signing/permissions, browser extension/server discovery | local macOS/Linux/Windows staging scripts, fixtures, notices, icons, systemd templates, Windows subsystem patching, aw-notify packaging, and Linux aw-awatcher staging implemented and validator-tested; signing/notarization/runtime installers pending |
+| Accessibility/permissions | macOS accessibility screen/window permission guidance, Linux Wayland/X11 distinctions, Windows behavior | structured guidance/state model implemented and unit-tested; UI/platform integration pending |
+| Sync | aw-sync behavior and UI/API integration where applicable | vendored aw-sync binary is packaged and module-lifecycle compatible; reusable sync state machine passes 9/9 tests; user-facing UI integration pending |
 
 ## Data compatibility and migration
 
 | Surface | Required behavior | Status |
 |---|---|---|
-| Wire compatibility | ActivityWatch JSON shape, duration fractional seconds, timestamps RFC3339, bucket type/data contracts | vendored models preserve it; tests pending |
+| Wire compatibility | ActivityWatch JSON shape, duration fractional seconds, timestamps RFC3339, bucket type/data contracts | vendored models plus embedded contract smoke coverage; exhaustive matrix pending |
 | Database compatibility | read existing aw-server-rust database without loss | vendored datastore; tests pending |
 | Python legacy migration | optional exact peewee import behavior | vendored datastore; tests pending |
-| Export/import roundtrip | lossless JSON exports for supported shapes and tolerant imports | tests pending |
-| Query compatibility | same result JSON for canonical UI queries and fixtures | tests pending |
+| Export/import roundtrip | lossless JSON exports for supported shapes and tolerant imports | embedded-server contract test covers export, import, and duplicate-resistant re-import; exhaustive shape matrix pending |
+| Query compatibility | same result JSON for canonical UI queries and fixtures | generated full-desktop query embedded-tested; 35 focused upstream-shape tests passed; executable query-result oracle corpus pending |
 | Multi-host/device behavior | hostname/device id separation, sync identity | tests pending |
 
 ## Explicit parity oracle checks

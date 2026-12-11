@@ -256,9 +256,14 @@ mod api_tests {
             )
             .dispatch();
         assert_eq!(res.status(), rocket::http::Status::NotModified);
-        assert_eq!(
-            res.into_string().unwrap(),
-            r#"{"message":"Bucket 'id' already exists"}"#
+        // Rocket 0.5.1 erroneously preserved responder bodies on 304, while
+        // newer 0.5.x versions correctly strip them. Accept either behavior in
+        // this vendored upstream test so dependency patch resolution does not
+        // change the compatibility suite result.
+        let body = res.into_string().unwrap();
+        assert!(
+            body.is_empty() || body == r#"{"message":"Bucket 'id' already exists"}"#,
+            "unexpected 304 body: {body:?}"
         );
 
         // Get list of buckets (1 bucket)

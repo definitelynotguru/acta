@@ -1,9 +1,15 @@
 use std::collections::HashMap;
 
 use aw_client_rust::blocking::AwClient;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 
-use crate::model::CoreData;
+use crate::canonical_queries::{BaseQueryParams, Categories, DesktopQueryParams};
+use crate::model::{
+    CoreData, CoreRequest, HostAvailability, buckets_afk, buckets_android, buckets_browser,
+    buckets_editor, buckets_stopwatch, buckets_window, build_multidevice_host_params,
+    eligible_multidevice_hosts, host_availability, parse_host_param, resolve_host_selection,
+    sorted_hosts,
+};
 
 pub fn client_for(server_url: &str) -> Result<AwClient, String> {
     let url = url::Url::parse(server_url).map_err(|err| format!("invalid server URL: {err}"))?;
@@ -13,8 +19,105 @@ pub fn client_for(server_url: &str) -> Result<AwClient, String> {
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "server URL has no port".to_string())?;
-    AwClient::new_with_protocol(url.scheme(), host, port, "aw-app", None)
+    let api_key = url
+        .query_pairs()
+        .find(|(key, _)| key == "token")
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty());
+    AwClient::new_with_protocol_unlocked(url.scheme(), host, port, "aw-app", api_key)
         .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Timelike;
+    #[test]
+    fn client_accepts_dashboard_token_query_without_treating_it_as_part_of_host() {
+        let client = super::client_for("http://127.0.0.1:5600/?token=secret").unwrap();
+        assert_eq!(
+            client.baseurl.as_str().trim_end_matches('/'),
+            "http://127.0.0.1:5600"
+        );
+    }
+
+    #[test]
+    fn effective_period_range_waits_for_custom_start_settings() {
+        let sentinel = chrono::DateTime::parse_from_rfc3339("2000-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let request = crate::model::CoreRequest {
+            host: None,
+            start: sentinel,
+            end: sentinel,
+            period_length: Some("week".into()),
+            period_date: Some("2026-12-10".into()),
+            filter_afk: true,
+            include_audible: false,
+            include_stopwatch: true,
+            filter_category: None,
+            filter_categories: Vec::new(),
+        };
+        let settings = serde_json::json!({"startOfDay": "04:30", "startOfWeek": "Sunday"});
+        let (start, end) = super::effective_period_range(&request, &settings);
+        let local_start = start.with_timezone(&chrono::Local);
+        assert_eq!(local_start.date_naive().to_string(), "2026-12-06");
+        assert_eq!(local_start.time().hour(), 4);
+        assert_eq!(local_start.time().minute(), 30);
+        let local_end = end.with_timezone(&chrono::Local);
+        assert_eq!(local_end.date_naive().to_string(), "2026-12-13");
+    }
+}
+
+/// Load the settings keys used by the web UI as untyped JSON. Do not use
+/// `aw-client-rust::get_settings`: its typed `Settings` struct models an old
+/// fixed snake_case schema, while the web UI stores camelCase keys and
+/// forward-compatible arbitrary values. Missing keys return JSON null in
+/// aw-server, exactly as an unset store entry, so nulls are omitted here.
+pub fn get_settings_json(client: &AwClient) -> Result<serde_json::Value, String> {
+    const KEYS: &[&str] = &[
+        "initialTimestamp",
+        "startOfDay",
+        "startOfWeek",
+        "durationDefault",
+        "timelineGroupGranularity",
+        "useColorFallback",
+        "landingpage",
+        "theme",
+        "locale",
+        "textSize",
+        "contentWidth",
+        "newReleaseCheckData",
+        "userSatisfactionPollData",
+        "uncategorizedNotificationData",
+        "always_active_pattern",
+        "privacy_filters",
+        "classes",
+        "category_sets",
+        "active_set_ids",
+        "views",
+        "saved_queries",
+        "category_builder_ignored_words",
+        "alerts",
+        "devmode",
+        "requestTimeout",
+        "hideUnsupportedVisualizations",
+        "supporter",
+    ];
+    let mut settings = serde_json::Map::new();
+    let mut errors = Vec::new();
+    for key in KEYS {
+        match client.get_setting(key) {
+            Ok(value) if !value.is_null() => {
+                settings.insert((*key).to_string(), value);
+            }
+            Ok(_) => {}
+            Err(err) => errors.push(format!("{key}: {err}")),
+        }
+    }
+    if errors.len() == KEYS.len() {
+        return Err(format!("settings endpoint unavailable: {}", errors[0]));
+    }
+    Ok(serde_json::Value::Object(settings))
 }
 
 pub fn local_day_range(now: chrono::DateTime<chrono::Local>) -> (DateTime<Utc>, DateTime<Utc>) {
@@ -27,23 +130,950 @@ pub fn local_day_range(now: chrono::DateTime<chrono::Local>) -> (DateTime<Utc>, 
     (start, start + chrono::Duration::days(1))
 }
 
-pub fn fetch_core(server_url: &str) -> Result<CoreData, String> {
+fn categories_from_value(value: &serde_json::Value) -> Categories {
+    let decoded = match value {
+        serde_json::Value::String(raw) => {
+            serde_json::from_str::<serde_json::Value>(raw).unwrap_or_else(|_| value.clone())
+        }
+        _ => value.clone(),
+    };
+    let value = &decoded;
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|category| {
+                    let name = category
+                        .get("name")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|part| part.as_str().map(str::to_string))
+                        .collect::<Vec<_>>();
+                    let rule = category.get("rule")?;
+                    if name.is_empty() || !rule.is_object() {
+                        return None;
+                    }
+                    Some((name, rule.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn default_categories() -> Categories {
+    // The effective rules in upstream `util/classes.ts` `defaultCategories`
+    // after `classes_for_query` filtering: null rules (Uncategorized) are
+    // absent, `none` parent rules remain, and blank regexes become `none`.
+    let spec: &[(&[&str], Option<&str>, bool)] = &[
+        (
+            &["Work"],
+            Some("Google Docs|Google Sheets|libreoffice|ReText|TextEdit|^Pages$|Obsidian"),
+            false,
+        ),
+        (
+            &["Work", "Programming"],
+            Some(
+                "GitHub|Stack Overflow|BitBucket|Gitlab|vim|Spyder|^kate$|Ghidra|Scite|iTerm|Visual Studio Code",
+            ),
+            false,
+        ),
+        (
+            &["Work", "Programming", "ActivityWatch"],
+            Some("ActivityWatch|aw-"),
+            true,
+        ),
+        (&["Work", "Image"], Some("GIMP|Inkscape"), false),
+        (&["Work", "Video"], Some("Kdenlive"), false),
+        (&["Work", "Audio"], Some("Audacity"), false),
+        (&["Work", "3D"], Some("Blender"), false),
+        (&["Media"], None, false),
+        (&["Media", "Games"], Some("Minecraft|RimWorld"), false),
+        (&["Media", "Video"], Some("YouTube|Plex|VLC"), false),
+        (
+            &["Media", "Social Media"],
+            Some("reddit|Facebook|Twitter|Instagram|devRant|LinkedIn|Hacker News"),
+            true,
+        ),
+        (
+            &["Media", "Music"],
+            Some("Spotify|Deezer|Amazon Music"),
+            true,
+        ),
+        (&["Comms"], None, false),
+        (
+            &["Comms", "IM"],
+            Some(
+                "Messenger|Telegram|Signal|WhatsApp|Rambox|Slack|Riot|Element|Discord|Nheko|NeoChat|Mattermost|^Texts$",
+            ),
+            false,
+        ),
+        (
+            &["Comms", "Email"],
+            Some("Gmail|Thunderbird|mutt|alpine|Superhuman"),
+            false,
+        ),
+        // Upstream's Uncategorized entry has rule type null and
+        // `classes_for_query` drops null rules, so it is absent here.
+    ];
+    spec.iter()
+        .map(|(path, regex, ignore_case)| {
+            let rule = if let Some(regex) = regex {
+                let mut rule = serde_json::json!({"type":"regex","regex":regex});
+                if *ignore_case {
+                    rule["ignore_case"] = serde_json::json!(true);
+                }
+                rule
+            } else {
+                serde_json::json!({"type":"none"})
+            };
+            (path.iter().map(|part| part.to_string()).collect(), rule)
+        })
+        .collect()
+}
+
+fn clean_rule_for_query(rule: &serde_json::Value) -> Option<serde_json::Value> {
+    let rule_type = rule.get("type")?;
+    if rule_type.is_null() {
+        return None;
+    }
+    if rule_type.as_str() == Some("regex")
+        && rule
+            .get("regex")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Some(serde_json::json!({"type":"none"}));
+    }
+    Some(rule.clone())
+}
+
+fn merged_category_sets(settings: &serde_json::Value) -> Option<Categories> {
+    let sets = settings.get("category_sets")?.as_array()?;
+    let active_ids = settings
+        .get("active_set_ids")
+        .and_then(serde_json::Value::as_array)?
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect::<Vec<_>>();
+    if active_ids.is_empty() {
+        return None;
+    }
+    let mut ordered = Vec::new();
+    for id in active_ids {
+        if let Some(set) = sets
+            .iter()
+            .find(|set| set.get("id").and_then(serde_json::Value::as_str) == Some(&id))
+        {
+            ordered.push(set);
+        }
+    }
+    if ordered.is_empty() {
+        return None;
+    }
+    let hidden = ordered[0]
+        .get("tombstones")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_string))
+                .collect::<std::collections::HashSet<_>>()
+        })
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    let mut merged = Vec::new();
+    for (index, set) in ordered.iter().enumerate() {
+        for category in
+            categories_from_value(set.get("categories").unwrap_or(&serde_json::Value::Null))
+        {
+            let key = serde_json::to_string(&category.0).unwrap_or_default();
+            if !seen.contains(&key) && (index == 0 || !hidden.contains(&key)) {
+                seen.insert(key);
+                merged.push(category);
+            }
+        }
+    }
+    Some(merged)
+}
+
+/// Port of upstream `classes_for_query`: use active category sets when they
+/// exist, fall back to the legacy flat `classes` key and then the shipped
+/// defaults, drop null rules, preserve `select_keys`, and normalize blank
+/// regexes to `none` so both server implementations treat them identically.
+pub fn classes_for_query_from_settings(settings: &serde_json::Value) -> Categories {
+    let raw = merged_category_sets(settings).unwrap_or_else(|| {
+        let classes =
+            categories_from_value(settings.get("classes").unwrap_or(&serde_json::Value::Null));
+        if classes.is_empty() {
+            default_categories()
+        } else {
+            classes
+        }
+    });
+    raw.into_iter()
+        .filter_map(|(name, rule)| clean_rule_for_query(&rule).map(|rule| (name, rule)))
+        .collect()
+}
+
+fn local_wall_from_utc(dt: DateTime<Utc>, days: i64) -> DateTime<Utc> {
+    let local = dt.with_timezone(&chrono::Local);
+    let date = local.date_naive() + chrono::Duration::days(days);
+    let naive = date.and_hms_nano_opt(
+        local.time().hour(),
+        local.time().minute(),
+        local.time().second(),
+        local.time().nanosecond(),
+    );
+    if let Some(naive) = naive {
+        match naive.and_local_timezone(chrono::Local) {
+            chrono::LocalResult::Single(next) => return next.with_timezone(&Utc),
+            chrono::LocalResult::Ambiguous(next, _) => return next.with_timezone(&Utc),
+            chrono::LocalResult::None => {}
+        }
+    }
+    dt + chrono::Duration::days(days)
+}
+
+/// Split a UTC range into wall-clock day-aligned chunks in the local zone.
+/// Calendar arithmetic is intentional: a 23/25-hour DST day stays one chunk.
+pub fn split_calendar_periods(
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    max_days: i64,
+) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    if end <= start || max_days <= 0 {
+        return Vec::new();
+    }
+    let max_span = chrono::Duration::days(max_days);
+    if end - start <= max_span {
+        return vec![(start, end)];
+    }
+    let mut periods = Vec::new();
+    let mut current = start;
+    while current < end {
+        let mut next = local_wall_from_utc(current, max_days);
+        if next <= current {
+            next = current + max_span;
+        }
+        if next > end {
+            next = end;
+        }
+        periods.push((current, next));
+        current = next;
+    }
+    let now = Utc::now();
+    periods
+        .into_iter()
+        .filter(|(start, _)| *start < now)
+        .collect()
+}
+
+fn array_fields(
+    results: &[serde_json::Value],
+    section: &str,
+    field: &str,
+) -> Vec<serde_json::Value> {
+    results
+        .iter()
+        .filter_map(|result| result.get(section))
+        .filter_map(|section| section.get(field))
+        .filter_map(serde_json::Value::as_array)
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+fn json_duration(event: &serde_json::Value) -> f64 {
+    event
+        .get("duration")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0)
+}
+
+pub fn merge_events_by_keys_json(
+    events: Vec<serde_json::Value>,
+    keys: &[&str],
+    limit: Option<usize>,
+) -> Vec<serde_json::Value> {
+    let mut groups: HashMap<String, (usize, serde_json::Value)> = HashMap::new();
+    let mut next_index = 0usize;
+    for event in events {
+        if !event.is_object() {
+            continue;
+        }
+        let data = event
+            .get("data")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let group_key = keys
+            .iter()
+            .map(|key| {
+                serde_json::to_string(data.get(*key).unwrap_or(&serde_json::Value::Null))
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join("\0");
+        let duration = json_duration(&event);
+        match groups.get_mut(&group_key) {
+            Some((_, existing)) => {
+                existing["duration"] = serde_json::json!(json_duration(existing) + duration);
+                let old_ts = existing
+                    .get("timestamp")
+                    .and_then(serde_json::Value::as_str);
+                let new_ts = event.get("timestamp").and_then(serde_json::Value::as_str);
+                if let (Some(old), Some(new)) = (old_ts, new_ts) {
+                    if new < old {
+                        existing["timestamp"] = serde_json::json!(new);
+                    }
+                }
+            }
+            None => {
+                let mut merged = event.clone();
+                merged["duration"] = serde_json::json!(duration);
+                merged["data"] = data;
+                groups.insert(group_key, (next_index, merged));
+                next_index += 1;
+            }
+        }
+    }
+    let mut merged = groups.into_values().collect::<Vec<_>>();
+    merged.sort_by(|(ai, a), (bi, b)| {
+        json_duration(b)
+            .total_cmp(&json_duration(a))
+            .then_with(|| ai.cmp(bi))
+    });
+    let mut events = merged
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect::<Vec<_>>();
+    if let Some(limit) = limit {
+        events.truncate(limit);
+    }
+    events
+}
+
+fn sum_fields(results: &[serde_json::Value], section: &str, field: &str) -> f64 {
+    results
+        .iter()
+        .filter_map(|result| result.get(section))
+        .filter_map(|section| section.get(field))
+        .filter_map(serde_json::Value::as_f64)
+        .sum()
+}
+
+fn sum_duration_lists(results: &[serde_json::Value], field: &str) -> Vec<f64> {
+    let mut out: Vec<f64> = Vec::new();
+    for list in results
+        .iter()
+        .filter_map(|result| result.get("window"))
+        .filter_map(|window| window.get(field))
+        .filter_map(serde_json::Value::as_array)
+    {
+        for (i, value) in list.iter().enumerate() {
+            if out.len() <= i {
+                out.resize(i + 1, 0.0);
+            }
+            out[i] += value.as_f64().unwrap_or(0.0);
+        }
+    }
+    out
+}
+
+/// Merge per-day `fullDesktopQuery`/`multideviceQuery` chunks exactly in the
+/// shape upstream `mergeFullDesktopResults` produces.
+pub fn merge_full_desktop_results(results: &[serde_json::Value]) -> serde_json::Value {
+    use crate::canonical_queries::DEFAULT_LIMIT;
+    let active_events = array_fields(results, "window", "active_events");
+    let host_cumulative = sum_duration_lists(results, "host_cumulative_durations");
+    let host_raw = sum_duration_lists(results, "host_raw_durations");
+    serde_json::json!({
+        "window": {
+            "app_events": merge_events_by_keys_json(array_fields(results, "window", "app_events"), &["app"], Some(DEFAULT_LIMIT)),
+            "app_cat_events": merge_events_by_keys_json(array_fields(results, "window", "app_cat_events"), &["app", "$category"], None),
+            "title_events": merge_events_by_keys_json(array_fields(results, "window", "title_events"), &["app", "title"], Some(DEFAULT_LIMIT)),
+            "cat_events": merge_events_by_keys_json(array_fields(results, "window", "cat_events"), &["$category"], None),
+            "active_events": active_events,
+            "duration": sum_fields(results, "window", "duration"),
+            "raw_duration": sum_fields(results, "window", "raw_duration"),
+            "host_cumulative_durations": host_cumulative,
+            "host_raw_durations": host_raw,
+        },
+        "browser": {
+            "domains": merge_events_by_keys_json(array_fields(results, "browser", "domains"), &["$domain"], Some(DEFAULT_LIMIT)),
+            "urls": merge_events_by_keys_json(array_fields(results, "browser", "urls"), &["url"], Some(DEFAULT_LIMIT)),
+            "titles": merge_events_by_keys_json(array_fields(results, "browser", "titles"), &["title"], Some(DEFAULT_LIMIT)),
+            "duration": sum_fields(results, "browser", "duration"),
+        },
+        "stopwatch": {
+            "stopwatch_events": merge_events_by_keys_json(array_fields(results, "stopwatch", "stopwatch_events"), &["label"], Some(DEFAULT_LIMIT)),
+        }
+    })
+}
+
+fn query_periods(
+    client: &AwClient,
+    query: &[String],
+    periods: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut results = Vec::new();
+    let query = query.join("\n");
+    for (start, end) in periods {
+        let mut chunk = client
+            .query(&query, vec![(start, end)])
+            .map_err(|err| err.to_string())?;
+        results.push(chunk.pop().unwrap_or(serde_json::Value::Null));
+    }
+    Ok(results)
+}
+
+fn desktop_params(
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    host: &str,
+    filter_afk: bool,
+    include_audible: bool,
+    include_stopwatch: bool,
+    filter_categories: Vec<Vec<String>>,
+) -> Option<DesktopQueryParams> {
+    let bid_window = buckets_window(buckets, host).first()?.clone();
+    let bid_afk = buckets_afk(buckets, host).first()?.clone();
+    let always_active_pattern = settings
+        .get("always_active_pattern")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    Some(DesktopQueryParams {
+        bid_window,
+        bid_afk,
+        filter_afk,
+        always_active_pattern,
+        base: BaseQueryParams {
+            include_audible,
+            categories: Some(classes_for_query_from_settings(settings)),
+            filter_categories,
+            bid_browsers: buckets_browser(buckets, host),
+            bid_stopwatch: if include_stopwatch {
+                buckets_stopwatch(buckets, host).first().cloned()
+            } else {
+                None
+            },
+            ..Default::default()
+        },
+    })
+}
+
+pub fn desktop_activity_query_with_options(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    host: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    filter_afk: bool,
+    include_audible: bool,
+    include_stopwatch: bool,
+    filter_categories: Vec<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let Some(params) = desktop_params(
+        buckets,
+        settings,
+        host,
+        filter_afk,
+        include_audible,
+        include_stopwatch,
+        filter_categories,
+    ) else {
+        return Ok(serde_json::Value::Null);
+    };
+    let query = crate::canonical_queries::full_desktop_query(&params);
+    let periods = split_calendar_periods(start, end, 1);
+    let chunks = query_periods(client, &query, periods)?;
+    Ok(merge_full_desktop_results(&chunks))
+}
+
+/// Compatibility wrapper. Activity's upstream default is
+/// `include_stopwatch: true`; callers that need the dev-mode toggle use the
+/// `_with_options` form.
+pub fn desktop_activity_query(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    host: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    filter_afk: bool,
+    include_audible: bool,
+    filter_categories: Vec<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    desktop_activity_query_with_options(
+        client,
+        buckets,
+        settings,
+        host,
+        start,
+        end,
+        filter_afk,
+        include_audible,
+        true,
+        filter_categories,
+    )
+}
+
+fn merge_editor_results(results: &[serde_json::Value]) -> serde_json::Value {
+    use crate::canonical_queries::DEFAULT_LIMIT;
+    let all = |field: &str| {
+        results
+            .iter()
+            .filter_map(|result| result.get(field))
+            .filter_map(serde_json::Value::as_array)
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    serde_json::json!({
+        "files": merge_events_by_keys_json(all("files"), &["file", "language"], Some(DEFAULT_LIMIT)),
+        "languages": merge_events_by_keys_json(all("languages"), &["language"], Some(DEFAULT_LIMIT)),
+        "projects": merge_events_by_keys_json(all("projects"), &["project"], Some(DEFAULT_LIMIT)),
+        "duration": results.iter().filter_map(|r| r.get("duration")).filter_map(serde_json::Value::as_f64).sum::<f64>(),
+    })
+}
+
+pub fn editor_activity_query_for_ids(
+    client: &AwClient,
+    editor_buckets: &[String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<serde_json::Value, String> {
+    if editor_buckets.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    let periods = split_calendar_periods(start, end, 366);
+    let query = crate::canonical_queries::editor_activity_query(
+        editor_buckets,
+        if periods.len() > 1 {
+            1000
+        } else {
+            crate::canonical_queries::DEFAULT_LIMIT
+        },
+    );
+    let chunks = query_periods(client, &query, periods)?;
+    Ok(if chunks.len() == 1 {
+        chunks.into_iter().next().unwrap_or(serde_json::Value::Null)
+    } else {
+        merge_editor_results(&chunks)
+    })
+}
+
+pub fn editor_activity_query(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    host: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<serde_json::Value, String> {
+    editor_activity_query_for_ids(client, &buckets_editor(buckets, host), start, end)
+}
+
+fn merge_app_query_results(results: &[serde_json::Value], is_ios: bool) -> serde_json::Value {
+    use crate::canonical_queries::DEFAULT_LIMIT;
+    if results.len() == 1 {
+        return results[0].clone();
+    }
+    let all = |field: &str| {
+        results
+            .iter()
+            .filter_map(|result| result.get(field))
+            .filter_map(serde_json::Value::as_array)
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let title_keys: &[&str] = if is_ios {
+        &["app", "classname", "title"]
+    } else {
+        &["app", "classname"]
+    };
+    let app_events = merge_events_by_keys_json(all("app_events"), &["app"], Some(DEFAULT_LIMIT));
+    serde_json::json!({
+        "app_events": app_events,
+        "app_cat_events": merge_events_by_keys_json(all("app_cat_events"), &["app", "$category"], None),
+        "title_events": merge_events_by_keys_json(all("title_events"), title_keys, Some(DEFAULT_LIMIT)),
+        "cat_events": merge_events_by_keys_json(all("cat_events"), &["$category"], None),
+        "duration": results.iter().filter_map(|r| r.get("duration")).filter_map(serde_json::Value::as_f64).sum::<f64>(),
+        "active_events": app_events,
+    })
+}
+
+fn browser_result_shape(browser: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "window": {
+            "app_events": [], "app_cat_events": [], "title_events": [], "cat_events": [],
+            "active_events": [], "duration": 0.0, "raw_duration": 0.0,
+        },
+        "browser": browser,
+        "stopwatch": {"stopwatch_events": []},
+    })
+}
+
+/// Android/ScreenTime single-device query, including the upstream browser
+/// intersection fallback and wrapping the mobile aggregate in the same
+/// `{window, browser, stopwatch}` envelope the desktop query returns.
+pub fn android_activity_query(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    host: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    filter_categories: Vec<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let ids = buckets_android(buckets, host);
+    let ios_bucket = ids.iter().find(|id| id.starts_with("aw-import-screentime"));
+    let Some(selected) = ios_bucket.or_else(|| ids.first()).cloned() else {
+        return Ok(serde_json::Value::Null);
+    };
+    let is_ios = selected.starts_with("aw-import-screentime");
+    let categories = classes_for_query_from_settings(settings);
+    let periods = split_calendar_periods(start, end, 92);
+    let query = crate::canonical_queries::app_query(
+        &selected,
+        categories.clone(),
+        filter_categories.clone(),
+        is_ios,
+        if periods.len() > 1 {
+            1000
+        } else {
+            crate::canonical_queries::DEFAULT_LIMIT
+        },
+    );
+    let chunks = query_periods(client, &query, periods.clone())?;
+    let app = merge_app_query_results(&chunks, is_ios);
+
+    let browser_ids = buckets_browser(buckets, host);
+    let browser = if browser_ids.is_empty() {
+        serde_json::json!({"domains": [], "urls": [], "titles": [], "duration": 0.0})
+    } else if is_ios {
+        let q = crate::canonical_queries::browser_only_query(&browser_ids);
+        let mut result = client
+            .query(&q.join("\n"), vec![(start, end)])
+            .map_err(|err| err.to_string())?;
+        result
+            .pop()
+            .and_then(|v| v.get("browser").cloned())
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        let q = crate::canonical_queries::android_browser_query(
+            &selected,
+            &browser_ids,
+            categories,
+            filter_categories,
+            is_ios,
+        );
+        let chunks = query_periods(client, &q, periods)?;
+        merge_full_desktop_results(&chunks)
+            .get("browser")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}))
+    };
+
+    Ok(serde_json::json!({
+        "window": app,
+        "browser": browser,
+        "stopwatch": {"stopwatch_events": []},
+    }))
+}
+
+pub fn browser_only_activity_query(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    host: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<serde_json::Value, String> {
+    let ids = buckets_browser(buckets, host);
+    if ids.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    let query = crate::canonical_queries::browser_only_query(&ids);
+    let mut result = client
+        .query(&query.join("\n"), vec![(start, end)])
+        .map_err(|err| err.to_string())?;
+    let browser = result
+        .pop()
+        .and_then(|value| value.get("browser").cloned())
+        .unwrap_or_else(
+            || serde_json::json!({"domains": [], "urls": [], "titles": [], "duration": 0.0}),
+        );
+    Ok(browser_result_shape(browser))
+}
+
+fn multidevice_activity_query(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    hosts: &[String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    request: &CoreRequest,
+) -> Result<serde_json::Value, String> {
+    let (host_params, hosts_with_buckets) = build_multidevice_host_params(hosts, buckets);
+    if hosts_with_buckets.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    let params = crate::canonical_queries::MultiQueryParams {
+        hosts: hosts_with_buckets.clone(),
+        filter_afk: request.filter_afk,
+        always_active_pattern: settings
+            .get("always_active_pattern")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        host_params,
+        base: BaseQueryParams {
+            categories: Some(classes_for_query_from_settings(settings)),
+            filter_categories: request.filter_categories.clone(),
+            ..Default::default()
+        },
+    };
+    let query = crate::canonical_queries::multidevice_query(&params);
+    let periods = split_calendar_periods(start, end, 1);
+    let chunks = query_periods(client, &query, periods)?;
+    let mut merged = merge_full_desktop_results(&chunks);
+    let cumulative = merged
+        .pointer("/window/host_cumulative_durations")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_f64)
+                .collect::<Vec<_>>()
+        });
+    let raw = merged
+        .pointer("/window/host_raw_durations")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_f64)
+                .collect::<Vec<_>>()
+        });
+    let host_durations = crate::model::host_duration_breakdown(
+        &hosts_with_buckets,
+        cumulative.as_deref(),
+        raw.as_deref(),
+    );
+    if let Some(window) = merged
+        .get_mut("window")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        window.insert(
+            "host_durations".into(),
+            serde_json::json!(host_durations
+                .iter()
+                .map(|hd| serde_json::json!({"host": hd.host, "duration": hd.duration, "overlap": hd.overlap}))
+                .collect::<Vec<_>>()),
+        );
+    }
+    Ok(merged)
+}
+
+fn unified_activity_query(
+    client: &AwClient,
+    buckets: &HashMap<String, aw_models::Bucket>,
+    settings: &serde_json::Value,
+    hosts: &[String],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    request: &CoreRequest,
+) -> Result<(serde_json::Value, HostAvailability), String> {
+    if hosts.len() > 1 {
+        let availability = HostAvailability {
+            window: hosts
+                .iter()
+                .any(|host| host_availability(buckets, host).window),
+            browser: false,
+            editor: hosts
+                .iter()
+                .any(|host| host_availability(buckets, host).editor),
+            // Upstream uses the mobile presentation only when no selected host
+            // has a complete desktop window/AFK pair, even if mobile buckets
+            // are also present in the merged query.
+            android: !hosts
+                .iter()
+                .any(|host| host_availability(buckets, host).window),
+            active: true,
+            ios: false,
+            category: true,
+            stopwatch: false,
+        };
+        return multidevice_activity_query(client, buckets, settings, hosts, start, end, request)
+            .map(|value| (value, availability));
+    }
+    let host = hosts.first().map(String::as_str).unwrap_or("");
+    let availability = host_availability(buckets, host);
+    let result = if availability.window {
+        desktop_activity_query_with_options(
+            client,
+            buckets,
+            settings,
+            host,
+            start,
+            end,
+            request.filter_afk,
+            request.include_audible,
+            request.include_stopwatch,
+            request.filter_categories.clone(),
+        )?
+    } else if availability.android {
+        android_activity_query(
+            client,
+            buckets,
+            settings,
+            host,
+            start,
+            end,
+            request.filter_categories.clone(),
+        )?
+    } else if availability.browser {
+        browser_only_activity_query(client, buckets, host, start, end)?
+    } else {
+        serde_json::Value::Null
+    };
+    Ok((result, availability))
+}
+
+fn all_category_paths(settings: &serde_json::Value) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for (name, _rule) in classes_for_query_from_settings(settings) {
+        for end in 1..=name.len() {
+            let prefix = name[..end].to_vec();
+            if !out.iter().any(|existing| existing == &prefix) {
+                out.push(prefix);
+            }
+        }
+    }
+    out
+}
+
+fn request_with_expanded_category_filter(
+    request: &CoreRequest,
+    settings: &serde_json::Value,
+) -> CoreRequest {
+    let mut effective = request.clone();
+    if let Some(selection) = request
+        .filter_category
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
+        // The Rune picker stores the human path with " > " separators. Splitting
+        // on '>' and trimming is therefore equivalent to the array-valued
+        // upstream selection; category names themselves are preserved.
+        let selected = selection
+            .split('>')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if !selected.is_empty() {
+            effective.filter_categories =
+                crate::model::expand_category_selection(&selected, &all_category_paths(settings));
+        }
+    }
+    effective
+}
+
+fn settings_string<'a>(settings: &'a serde_json::Value, key: &str, default: &'a str) -> &'a str {
+    settings
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(default)
+}
+
+fn effective_period_range(
+    request: &CoreRequest,
+    settings: &serde_json::Value,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    let Some(period) = request.period_length.as_deref() else {
+        return (request.start, request.end);
+    };
+    crate::model::local_period_range_with_settings(
+        request.period_date.as_deref(),
+        period,
+        settings_string(settings, "startOfDay", "04:00"),
+        settings_string(settings, "startOfWeek", "Monday"),
+    )
+}
+
+pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, String> {
     let client = client_for(server_url)?;
     let info = client.get_info().map_err(|err| err.to_string())?;
     let buckets = client.get_buckets().map_err(|err| err.to_string())?;
-    let (day_start, day_end) = local_day_range(chrono::Local::now());
+    // Settings are part of the upstream load contract. Propagating failures is
+    // essential: the core loader must enter Error and retry instead of silently
+    // categorizing a successful-looking load with defaults.
+    let settings = get_settings_json(&client)?;
+
+    let (day_start, day_end) = effective_period_range(request, &settings);
     let mut events_by_bucket = HashMap::new();
+    let mut event_errors = HashMap::new();
     for bucket in buckets.values() {
-        let events = client
-            .get_events(&bucket.id, Some(day_start), Some(day_end), Some(5000))
-            .map_err(|err| format!("{}: {err}", bucket.id))?;
-        events_by_bucket.insert(bucket.id.clone(), events);
+        match client.get_events(&bucket.id, Some(day_start), Some(day_end), Some(5000)) {
+            Ok(events) => {
+                events_by_bucket.insert(bucket.id.clone(), events);
+            }
+            Err(err) => {
+                event_errors.insert(bucket.id.clone(), err.to_string());
+            }
+        }
     }
-    let settings = client
-        .get_settings()
-        .ok()
-        .and_then(|settings| serde_json::to_value(settings).ok())
-        .unwrap_or(serde_json::Value::Null);
+
+    let all_hosts = sorted_hosts(&buckets, &info.hostname);
+    let requested_host = request.host.as_deref().unwrap_or(&info.hostname);
+    let selection = parse_host_param(requested_host, &all_hosts);
+    let include_fakedata = selection
+        .hosts
+        .iter()
+        .any(|host| host.starts_with("fakedata"));
+    let eligible = eligible_multidevice_hosts(&all_hosts, &buckets, include_fakedata);
+    let resolved = if crate::model::is_multi_host_selection(&selection) {
+        resolve_host_selection(&selection, &eligible)
+    } else {
+        selection.hosts.clone()
+    };
+    let query_hosts = if resolved.is_empty() {
+        vec![requested_host.to_string()]
+    } else {
+        resolved
+    };
+
+    let effective_request = request_with_expanded_category_filter(request, &settings);
+    let (activity_query, availability) = unified_activity_query(
+        &client,
+        &buckets,
+        &settings,
+        &query_hosts,
+        day_start,
+        day_end,
+        &effective_request,
+    )?;
+
+    let editor_ids = if query_hosts.len() > 1 {
+        let mut ids = query_hosts
+            .iter()
+            .flat_map(|host| buckets_editor(&buckets, host))
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        ids
+    } else {
+        query_hosts
+            .first()
+            .map(|host| buckets_editor(&buckets, host))
+            .unwrap_or_default()
+    };
+    let editor_query = editor_activity_query_for_ids(&client, &editor_ids, day_start, day_end)?;
 
     Ok(CoreData {
         server_version: info.version,
@@ -53,9 +1083,14 @@ pub fn fetch_core(server_url: &str) -> Result<CoreData, String> {
         profile: info.profile,
         buckets,
         events_by_bucket,
+        event_errors,
         settings,
+        activity_query,
+        editor_query,
         day_start,
         day_end,
+        query_hosts,
+        availability,
     })
 }
 
@@ -67,4 +1102,73 @@ pub fn query(
     client_for(server_url)?
         .query(query, periods)
         .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod query_data_tests {
+    use chrono::DateTime;
+    use serde_json::json;
+
+    #[test]
+    fn classes_for_query_honors_active_set_priority_tombstones_and_select_keys() {
+        let settings = json!({
+            "active_set_ids": ["primary", "secondary"],
+            "category_sets": [
+                {"id": "primary", "tombstones": ["[\"Hidden\"]"], "categories": [
+                    {"name": ["Work"], "rule": {"type": "regex", "regex": "Primary", "select_keys": ["app"]}}
+                ]},
+                {"id": "secondary", "categories": [
+                    {"name": ["Work"], "rule": {"type": "regex", "regex": "Secondary"}},
+                    {"name": ["Hidden"], "rule": {"type": "regex", "regex": "Hidden"}},
+                    {"name": ["Media"], "rule": {"type": "regex", "regex": "Media"}}
+                ]}
+            ],
+            "classes": []
+        });
+        let classes = super::classes_for_query_from_settings(&settings);
+        assert_eq!(classes.len(), 2);
+        assert_eq!(classes[0].0, vec!["Work"]);
+        assert_eq!(classes[0].1["regex"], json!("Primary"));
+        assert_eq!(classes[0].1["select_keys"], json!(["app"]));
+        assert_eq!(classes[1].0, vec!["Media"]);
+    }
+
+    #[test]
+    fn classes_for_query_decodes_legacy_strings_and_blank_regexes() {
+        let stored = serde_json::to_string(&json!([
+            {"name": ["Blank"], "rule": {"type": "regex", "regex": ""}},
+            {"name": ["None"], "rule": {"type": null}}
+        ]))
+        .unwrap();
+        let classes = super::classes_for_query_from_settings(&json!({"classes": stored}));
+        assert_eq!(classes.len(), 1);
+        assert_eq!(classes[0].0, vec!["Blank"]);
+        assert_eq!(classes[0].1, json!({"type": "none"}));
+    }
+
+    #[test]
+    fn merged_events_sum_durations_keep_earliest_timestamp_and_limit() {
+        let events = vec![
+            json!({"timestamp":"2026-01-01T10:00:00Z","duration":2.0,"data":{"app":"B","title":"two"}}),
+            json!({"timestamp":"2026-01-01T09:00:00Z","duration":3.0,"data":{"app":"B","title":"two"}}),
+            json!({"timestamp":"2026-01-01T11:00:00Z","duration":4.0,"data":{"app":"A","title":"one"}}),
+        ];
+        let merged = super::merge_events_by_keys_json(events, &["app", "title"], Some(1));
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0]["duration"], json!(5.0));
+        assert_eq!(merged[0]["timestamp"], json!("2026-01-01T09:00:00Z"));
+    }
+
+    #[test]
+    fn calendar_period_split_clips_final_chunk() {
+        let start = DateTime::parse_from_rfc3339("2026-01-01T04:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let end = DateTime::parse_from_rfc3339("2026-01-03T06:30:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let periods = super::split_calendar_periods(start, end, 1);
+        assert!(periods.len() >= 2);
+        assert_eq!(periods.last().unwrap().1, end);
+    }
 }

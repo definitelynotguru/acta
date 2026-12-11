@@ -11,4 +11,7 @@ aw-models.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 clap.workspace = true
-user-idle.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rdev = "0.5"
+evdev = "0.13"

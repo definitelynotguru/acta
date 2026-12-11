@@ -1,36 +1,97 @@
-use rune::tok::type_;
-use rune::{Cursor, Cx, El, Tx, col, row, text};
+use std::collections::{HashMap, HashSet};
+
+use crate::theme::awtype as type_;
+use aw_models::Bucket;
+use chrono::{DateTime, Utc};
+use rune::prefs::Prefs;
+use rune::{Cursor, Cx, El, Link, Span, Tx, col, el, rich, row, text};
 
 use crate::AppState;
 use crate::shell::{divider, page_card, page_title, section_title};
-use crate::theme::AwTheme;
+use crate::theme::{AwTheme, rgb};
 
-fn external_link(key: &'static str, label: &'static str, url: &'static str, t: AwTheme) -> El {
-    text(label)
-        .font(type_::BODY)
-        .color(t.primary)
-        .key(key)
-        .role("link")
-        .label(label)
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .on_press(move |_s: &mut AppState, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        })
+/// A small filled round bullet marker, drawn rather than typeset so it does
+/// not depend on font glyph coverage.
+fn bullet_dot(t: AwTheme) -> El {
+    el().w(14.0)
+        .h(20.0)
+        .center()
+        .child(el().size(5.5, 5.5).radius(3.0).fill(t.text))
 }
 
-fn bullet(parts: Vec<El>) -> El {
+/// Inline-flow content: words and links in a wrapping row, so long sentences
+/// wrap the way the web UI's flowing text does. `parts` are either plain
+/// words (rendered in the body color) or links. Spaces are part of the word
+/// text, matching upstream typography.
+enum Part {
+    Word(&'static str),
+    Link(&'static str, &'static str, &'static str),
+}
+
+fn flow(parts: &[Part], t: AwTheme) -> El {
+    let mut content = String::new();
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    let mut urls = Vec::new();
+    for part in parts {
+        let (text_part, link) = match part {
+            Part::Word(word) => (*word, None),
+            Part::Link(key, label, url) => (*label, Some((*key, *url))),
+        };
+        let start = content.len();
+        content.push_str(text_part);
+        let end = content.len();
+        if let Some((key, url)) = link {
+            spans.push(Span::new(start, end).color(t.primary));
+            links.push(Link::new(start..end, key).href(url));
+            urls.push((key, url));
+        }
+    }
+    let mut out = rich(content, spans)
+        .font(type_::BODY)
+        .color(t.text)
+        .w_full()
+        .wrap();
+    for link in links {
+        out = out.link(link);
+    }
+    out.on_link(move |_s: &mut AppState, id: &str, tx: &mut Tx| {
+        if let Some((_, url)) = urls.iter().find(|(key, _)| *key == id) {
+            let _ = tx.open_url(url);
+        }
+    })
+}
+
+/// Split a static sentence into per-word parts keeping the spaces, so the
+/// wrapping row can break lines at word boundaries.
+fn words(sentence: &'static str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut rest = sentence;
+    while !rest.is_empty() {
+        match rest.find(' ') {
+            Some(index) => {
+                parts.push(Part::Word(&rest[..index + 1]));
+                rest = &rest[index + 1..];
+            }
+            None => {
+                parts.push(Part::Word(rest));
+                break;
+            }
+        }
+    }
+    parts
+}
+
+fn bullet(parts: Vec<Part>, t: AwTheme) -> El {
     row()
         .items_start()
-        .flex_wrap()
-        .gap(4.0)
-        .child(text("•").font(type_::BODY))
-        .children(parts)
+        .w_full()
+        .child(bullet_dot(t))
+        .child(flow(&parts, t).grow(1.0).shrink().min_w(0.0))
+        .pl(6.0)
 }
 
-fn link_sentence(
+fn sentence_with_link(
     prefix: &'static str,
     key: &'static str,
     label: &'static str,
@@ -38,61 +99,473 @@ fn link_sentence(
     suffix: &'static str,
     t: AwTheme,
 ) -> El {
-    row()
-        .flex_wrap()
-        .items_baseline()
-        .gap(3.0)
-        .child(text(prefix).font(type_::BODY).color(t.text))
-        .child(external_link(key, label, url, t))
-        .child(text(suffix).font(type_::BODY).color(t.text))
+    let mut parts = words(prefix);
+    parts.push(Part::Link(key, label, url));
+    parts.extend(words(suffix));
+    flow(&parts, t)
 }
 
-#[derive(Default)]
+const SNOOZE_DAYS: i64 = 90;
+const POWER_USER_MIN_BUCKETS: usize = 6;
+const POWER_USER_MIN_HOSTS: usize = 2;
+const INSTALL_AGE_DAYS: i64 = 30;
+const SNOOZE_KEY: &str = "aw-supporter-nudge-dismissed-until";
+const LEGACY_SUPPORTER_KEY: &str = "aw-supporter";
+const PREFS_APP_ID: &str = "net.activitywatch.rune";
+
 pub struct State {
-    pub placeholder: (),
+    pub supporter_nudge_hidden: bool,
+    pub supporter_nudge_snoozed_until: Option<String>,
 }
 
-pub fn view(_s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    page_card("page-home", t)
-        .gap(12.0)
-        .child(page_title("Welcome to ActivityWatch", t))
+impl Default for State {
+    fn default() -> Self {
+        let prefs = Prefs::open(PREFS_APP_ID);
+        Self {
+            supporter_nudge_hidden: false,
+            supporter_nudge_snoozed_until: prefs.get(SNOOZE_KEY),
+        }
+    }
+}
+
+fn prefs() -> Prefs {
+    Prefs::open(PREFS_APP_ID)
+}
+
+fn snooze(state: &mut State) {
+    state.supporter_nudge_hidden = true;
+    let until = (Utc::now() + chrono::Duration::days(SNOOZE_DAYS)).to_rfc3339();
+    state.supporter_nudge_snoozed_until = Some(until.clone());
+    let _ = prefs().set(SNOOZE_KEY, &until);
+}
+
+fn snooze_active(snoozed_until: Option<&str>, now: DateTime<Utc>) -> bool {
+    snoozed_until
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .is_some_and(|until| until.with_timezone(&Utc) > now)
+}
+
+fn legacy_supporter() -> bool {
+    prefs().get::<bool>(LEGACY_SUPPORTER_KEY).unwrap_or(false)
+}
+
+pub(crate) fn supporter_nudge_source(
+    buckets: &HashMap<String, Bucket>,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    let hostnames = buckets
+        .values()
+        .map(|bucket| bucket.hostname.as_str())
+        .filter(|hostname| !hostname.is_empty())
+        .collect::<HashSet<_>>();
+    if buckets.len() >= POWER_USER_MIN_BUCKETS || hostnames.len() >= POWER_USER_MIN_HOSTS {
+        return Some("inapp-setup");
+    }
+    let earliest = buckets.values().filter_map(|bucket| bucket.created).min()?;
+    if now - earliest >= chrono::Duration::days(INSTALL_AGE_DAYS) {
+        Some("inapp-tenure")
+    } else {
+        None
+    }
+}
+
+fn nudge_button(
+    key: &'static str,
+    label: &'static str,
+    fill: rune::Color,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    text(label)
+        .font(type_::LABEL)
+        .color(rgb(255, 255, 255))
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(8.0)
+        .py(4.0)
+        .radius(4.0)
+        .fill(fill)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| action(s, tx))
+}
+
+fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
+    let url = match source {
+        "inapp-tenure" => "https://activitywatch.net/go/?src=inapp-tenure",
+        "inapp-regular" => "https://activitywatch.net/go/?src=inapp-regular",
+        _ => "https://activitywatch.net/go/?src=inapp-setup",
+    };
+    row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .px(14.0)
+        .py(9.0)
+        .radius(5.0)
+        .fill(rgb(209, 231, 221))
+        .child(
+            text("You've been getting a lot out of ActivityWatch — would you consider supporting its development?")
+                .font(type_::BODY)
+                .color(rgb(15, 81, 50))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(nudge_button("home-nudge-support", "Support ActivityWatch →", rgb(13, 110, 253), move |s, tx| {
+            snooze(&mut s.pages.home);
+            let _ = tx.open_url(url);
+        }))
+        .child(
+            text("Not now")
+                .font(type_::LABEL)
+                .color(t.primary)
+                .key("home-nudge-not-now")
+                .role("button")
+                .label("Not now")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .px(6.0)
+                .py(4.0)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home)),
+        )
+        .child(
+            text("×")
+                .font(type_::BODY)
+                .color(rgb(15, 81, 50))
+                .key("home-nudge-close")
+                .role("button")
+                .label("Close supporter nudge")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .px(5.0)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home)),
+        )
+}
+
+pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let mut survey_parts = vec![Part::Link(
+        "home-survey",
+        "Fill out our user survey ",
+        "https://forms.gle/q2w9BBeZ9yqf5hnx5",
+    )];
+    survey_parts.extend(words("or "));
+    survey_parts.push(Part::Link(
+        "home-vote-inline",
+        "vote on features on the forum ",
+        "https://forum.activitywatch.net/c/features",
+    ));
+    survey_parts.extend(words("to help shape what comes next."));
+    let survey = flow(&survey_parts, t);
+
+    let spread_items: Vec<El> = vec![
+        bullet(
+            {
+                let mut p = words("Give us a like and a review on ");
+                p.push(Part::Link(
+                    "home-alternativeto",
+                    "AlternativeTo",
+                    "https://alternativeto.net/software/activitywatch/",
+                ));
+                p
+            },
+            t,
+        ),
+        bullet(
+            {
+                let mut p = words("Vote on us at ");
+                p.push(Part::Link(
+                    "home-producthunt",
+                    "ProductHunt",
+                    "https://www.producthunt.com/posts/activitywatch",
+                ));
+                p
+            },
+            t,
+        ),
+        bullet(
+            {
+                let mut p = words("Follow us and spread the word on ");
+                p.push(Part::Link(
+                    "home-twitter",
+                    "Twitter ",
+                    "https://twitter.com/ActivityWatchIt",
+                ));
+                p.push(Part::Word("/ "));
+                p.push(Part::Link(
+                    "home-facebook",
+                    "Facebook",
+                    "https://www.facebook.com/ActivityWatchIO",
+                ));
+                p
+            },
+            t,
+        ),
+        bullet(
+            {
+                let mut p = words("Star us on ");
+                p.push(Part::Link(
+                    "home-github",
+                    "GitHub",
+                    "https://github.com/ActivityWatch/activitywatch",
+                ));
+                p
+            },
+            t,
+        ),
+    ];
+
+    let donate_items: Vec<El> = vec![
+        bullet(
+            vec![Part::Link(
+                "home-patreon",
+                "Patreon",
+                "https://www.patreon.com/activitywatch",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-opencollective",
+                "Open Collective",
+                "https://opencollective.com/activitywatch",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-liberapay",
+                "Liberapay",
+                "https://liberapay.com/ActivityWatch",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-other-methods",
+                "Other methods (incl. cryptocurrency)",
+                "https://activitywatch.net/donate/",
+            )],
+            t,
+        ),
+    ];
+
+    let resource_items: Vec<El> = vec![
+        bullet(
+            vec![Part::Link(
+                "home-website",
+                "Website",
+                "https://activitywatch.net/",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-docs",
+                "Documentation",
+                "https://docs.activitywatch.net/",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-forum",
+                "Forum",
+                "https://forum.activitywatch.net/",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-discord",
+                "Discord",
+                "https://discord.gg/vDskV9q",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-reddit",
+                "Reddit",
+                "https://www.reddit.com/r/activitywatch/",
+            )],
+            t,
+        ),
+        bullet(
+            vec![Part::Link(
+                "home-github-resource",
+                "GitHub",
+                "https://github.com/ActivityWatch",
+            )],
+            t,
+        ),
+    ];
+
+    let mut spread_col = col().w(480.0).gap(10.0)
+        .child(section_title("Spread the word", t))
+        .child(text("Nothing is as motivating as getting ActivityWatch into the hands of users. By sharing it you get us to make ActivityWatch even better!").font(type_::BODY).color(t.text).w_full().wrap());
+    for item in spread_items {
+        spread_col = spread_col.child(item);
+    }
+
+    let mut support_col = col().w(480.0).gap(10.0)
+        .child(section_title("Support us!", t))
+        .child(sentence_with_link(
+            "The best way to keep ActivityWatch maintained is a subscription — from $5/month, every feature stays free, cancel anytime. ",
+            "home-support",
+            "Support ActivityWatch →",
+            "https://activitywatch.net/support/",
+            "",
+            t,
+        ))
+        .child(text("Do you like ActivityWatch? Has it helped you? Help us help you by donating! You can donate to us via:").font(type_::BODY).color(t.text).w_full().wrap());
+    for item in donate_items {
+        support_col = support_col.child(item);
+    }
+    support_col = support_col.child(sentence_with_link(
+        "For more info, please visit the ",
+        "home-donate",
+        "donation page on the website",
+        "https://activitywatch.net/donate/",
+        ".",
+        t,
+    ));
+
+    let mut resources_col = col().w(480.0).gap(7.0).child(section_title("Resources", t));
+    for item in resource_items {
+        resources_col = resources_col.child(item);
+    }
+
+    let working_col = col()
+        .w(480.0)
+        .gap(8.0)
+        .child(section_title("What we're working on", t))
+        .child({
+            let mut parts = words("Stay up to date with the ");
+            parts.push(Part::Link(
+                "home-dev-updates",
+                "development updates ",
+                "https://activitywatch.net/updates/",
+            ));
+            parts.extend(words("and follow the project on "));
+            parts.push(Part::Link(
+                "home-github-release",
+                "GitHub ",
+                "https://github.com/ActivityWatch/activitywatch/releases",
+            ));
+            parts.extend(words("for release notes."));
+            flow(&parts, t)
+        });
+
+    let now = Utc::now();
+    let nudge_source = s.core_ready().and_then(|core| {
+        let server_supporter = core
+            .settings
+            .get("supporter")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if s.pages.home.supporter_nudge_hidden
+            || server_supporter
+            || legacy_supporter()
+            || snooze_active(s.pages.home.supporter_nudge_snoozed_until.as_deref(), now)
+        {
+            None
+        } else {
+            supporter_nudge_source(&core.buckets, now)
+        }
+    });
+
+    let mut page = page_card("page-home", t).gap(12.0);
+    if let Some(source) = nudge_source {
+        page = page.child(supporter_nudge(source, t));
+    }
+    page
+        .child(page_title("Welcome to Acta", t))
         .child(text("We've come a long way but we still need users (like you!) to provide feedback and help us turn ActivityWatch into a successful project. We'd love to hear any ideas you have for improvements.").font(type_::BODY).color(t.text).w_full().wrap())
-        .child(text("If you are a developer, we hope you can contribute by writing a watcher, visualization, or something else, and share it with us on the forum!").font(type_::BODY).color(t.text).w_full().wrap())
-        .child(text("Thank you for using ActivityWatch!").font(type_::BODY).color(t.text))
-        .child(link_sentence("", "home-survey", "Fill out our user survey", "https://forms.gle/q2w9BBeZ9yqf5hnx5", " or ", t)
-            .child(external_link("home-vote-inline", "vote on features on the forum", "https://forum.activitywatch.net/c/features", t))
-            .child(text(" to help shape what comes next.").font(type_::BODY).color(t.text)))
+        .child(text("If you are a developer, we hope you can contribute by writing a watcher, visualization, or something else, and share it with us on the forum!").font(type_::BODY).color(t.text).w_full().wrap().mt(6.0))
+        .child(text("Thank you for using ActivityWatch!").font(type_::BODY).color(t.text).mt(6.0))
+        .child(survey)
         .child(divider(t).mt(8.0).mb(4.0))
-        .child(row().w_full().items_start().gap(30.0)
-            .child(col().w(420.0).gap(10.0)
-                .child(section_title("Spread the word", t))
-                .child(text("Nothing is as motivating as getting ActivityWatch into the hands of users. By sharing it you get us to make ActivityWatch even better!").font(type_::BODY).color(t.text).w_full().wrap())
-                .child(bullet(vec![text("Give us a like and a review on ").font(type_::BODY).color(t.text), external_link("home-alternativeto", "AlternativeTo", "https://alternativeto.net/software/activitywatch/", t)]))
-                .child(bullet(vec![text("Vote on us at ").font(type_::BODY).color(t.text), external_link("home-producthunt", "ProductHunt", "https://www.producthunt.com/posts/activitywatch", t)]))
-                .child(bullet(vec![text("Follow us and spread the word on ").font(type_::BODY).color(t.text), external_link("home-twitter", "Twitter", "https://twitter.com/ActivityWatchIt", t), text(" / ").font(type_::BODY).color(t.text), external_link("home-facebook", "Facebook", "https://www.facebook.com/ActivityWatchIO", t)]))
-                .child(bullet(vec![text("Star us on ").font(type_::BODY).color(t.text), external_link("home-github", "GitHub", "https://github.com/ActivityWatch/activitywatch", t)])))
-            .child(col().w(420.0).gap(10.0)
-                .child(section_title("Support us!", t))
-                .child(link_sentence("The best way to keep ActivityWatch maintained is a subscription — from $5/month, every feature stays free, cancel anytime. ", "home-support", "Support ActivityWatch →", "https://activitywatch.net/support/", "", t))
-                .child(text("Do you like ActivityWatch? Has it helped you? Help us help you by donating! You can donate to us via:").font(type_::BODY).color(t.text).w_full().wrap())
-                .child(bullet(vec![external_link("home-patreon", "Patreon", "https://www.patreon.com/activitywatch", t)]))
-                .child(bullet(vec![external_link("home-opencollective", "Open Collective", "https://opencollective.com/activitywatch", t)]))
-                .child(bullet(vec![external_link("home-liberapay", "Liberapay", "https://liberapay.com/ActivityWatch", t)]))
-                .child(bullet(vec![external_link("home-other-methods", "Other methods (incl. cryptocurrency)", "https://activitywatch.net/donate/", t)]))
-                .child(link_sentence("For more info, please visit the ", "home-donate", "donation page on the website", "https://activitywatch.net/donate/", ".", t))))
+        .child(row().w_full().items_start().justify_between()
+            .child(spread_col)
+            .child(support_col))
         .child(divider(t).mt(8.0).mb(4.0))
-        .child(row().w_full().items_start().gap(30.0)
-            .child(col().w(420.0).gap(7.0)
-                .child(section_title("Resources", t))
-                .child(bullet(vec![external_link("home-website", "Website", "https://activitywatch.net/", t)]))
-                .child(bullet(vec![external_link("home-docs", "Documentation", "https://docs.activitywatch.net/", t)]))
-                .child(bullet(vec![external_link("home-forum", "Forum", "https://forum.activitywatch.net/", t)]))
-                .child(bullet(vec![external_link("home-discord", "Discord", "https://discord.gg/vDskV9q", t)]))
-                .child(bullet(vec![external_link("home-reddit", "Reddit", "https://www.reddit.com/r/activitywatch/", t)]))
-                .child(bullet(vec![external_link("home-github-resource", "GitHub", "https://github.com/ActivityWatch", t)])))
-            .child(col().w(420.0).gap(8.0)
-                .child(section_title("What we're working on", t))
-                .child(link_sentence("Stay up to date with the ", "home-dev-updates", "development updates", "https://activitywatch.net/updates/", " and follow the project on ", t)
-                    .child(external_link("home-github-release", "GitHub", "https://github.com/ActivityWatch/activitywatch/releases", t))
-                    .child(text(" for release notes.").font(type_::BODY).color(t.text)))))
+        .child(row().w_full().items_start().justify_between()
+            .child(resources_col)
+            .child(working_col))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aw_models::BucketMetadata;
+    use serde_json::Map;
+
+    fn bucket(id: &str, hostname: &str, created: DateTime<Utc>) -> Bucket {
+        Bucket {
+            bid: None,
+            id: id.into(),
+            _type: "test".into(),
+            client: "test".into(),
+            hostname: hostname.into(),
+            created: Some(created),
+            data: Map::new(),
+            metadata: BucketMetadata::default(),
+            events: None,
+            last_updated: None,
+        }
+    }
+
+    #[test]
+    fn stopwatch_unknown_host_counts_toward_power_user_setup_like_upstream() {
+        let now = DateTime::parse_from_rfc3339("2026-12-11T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut buckets = HashMap::new();
+        buckets.insert("window".into(), bucket("window", "oracle-host", now));
+        buckets.insert("afk".into(), bucket("afk", "oracle-host", now));
+        buckets.insert(
+            "aw-stopwatch".into(),
+            bucket("aw-stopwatch", "unknown", now),
+        );
+        assert_eq!(supporter_nudge_source(&buckets, now), Some("inapp-setup"));
+    }
+
+    #[test]
+    fn single_new_host_has_no_nudge() {
+        let now = DateTime::parse_from_rfc3339("2026-12-11T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut buckets = HashMap::new();
+        buckets.insert("window".into(), bucket("window", "oracle-host", now));
+        assert_eq!(supporter_nudge_source(&buckets, now), None);
+    }
+
+    #[test]
+    fn thirty_day_install_age_uses_tenure_source() {
+        let now = DateTime::parse_from_rfc3339("2026-12-11T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let created = now - chrono::Duration::days(30);
+        let mut buckets = HashMap::new();
+        buckets.insert("window".into(), bucket("window", "oracle-host", created));
+        assert_eq!(supporter_nudge_source(&buckets, now), Some("inapp-tenure"));
+    }
+
+    #[test]
+    fn future_snooze_is_active_and_expired_snooze_is_not() {
+        let now = DateTime::parse_from_rfc3339("2026-12-11T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(snooze_active(Some("2026-12-12T00:00:00+00:00"), now));
+        assert!(!snooze_active(Some("2026-12-10T00:00:00+00:00"), now));
+        assert!(!snooze_active(Some("not a date"), now));
+    }
 }

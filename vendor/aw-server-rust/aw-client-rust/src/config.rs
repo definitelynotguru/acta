@@ -135,6 +135,105 @@ fn section<'a>(table: &'a toml::Table, key: &str) -> Result<Option<&'a toml::Tab
     }
 }
 
+// -- Local aw-server-rust API-key discovery -------------------------------
+
+pub(crate) fn loopback_host(host: &str) -> bool {
+    matches!(
+        host.trim_matches(['[', ']']).trim_end_matches('.'),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+fn toml_port(value: Option<&toml::Value>, default: u16) -> Option<u16> {
+    match value {
+        None => Some(default),
+        Some(toml::Value::Integer(port)) => u16::try_from(*port).ok(),
+        Some(toml::Value::String(port)) => port.parse::<u16>().ok(),
+        Some(_) => None,
+    }
+}
+
+fn api_key_from_config(
+    path: &std::path::Path,
+    requested_port: u16,
+    default_port: u16,
+) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let config: toml::Value = match toml::from_str(&raw) {
+        Ok(config) => config,
+        Err(err) => {
+            log::warn!(
+                "Failed to parse aw-server-rust config {}: {err}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    if toml_port(config.get("port"), default_port)? != requested_port {
+        return None;
+    }
+    config
+        .get("auth")?
+        .get("api_key")?
+        .as_str()
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+}
+
+fn rust_server_config_candidates(profile: &str) -> Vec<(PathBuf, u16)> {
+    let Some(config_root) = dirs::config_dir() else {
+        return Vec::new();
+    };
+    let at = |appname: &str, filename: &str| {
+        config_root
+            .join(appname)
+            .join("aw-server-rust")
+            .join(filename)
+    };
+    if profile == "testing" {
+        let testing_new = (at("activitywatch-testing", "config.toml"), 5666);
+        let testing_legacy = (at("activitywatch", "config-testing.toml"), 5666);
+        // Match the python client's migration-aware order. A created new testing
+        // root wins; otherwise a legacy shared-root file is considered first.
+        if testing_new
+            .0
+            .parent()
+            .and_then(|p| p.parent())
+            .is_some_and(|root| root.exists())
+        {
+            vec![testing_new, testing_legacy]
+        } else {
+            vec![testing_legacy, testing_new]
+        }
+    } else if profile.is_empty() || profile == "default" {
+        vec![(at("activitywatch", "config.toml"), 5600)]
+    } else {
+        vec![(at(&format!("activitywatch-{profile}"), "config.toml"), 5600)]
+    }
+}
+
+/// Load the API key of a loopback aw-server-rust instance, matching the Python
+/// aw-client behavior. Only local servers are inspected, and only a config
+/// whose effective port is the one being connected to contributes its key.
+pub fn load_local_server_api_key(host: &str, port: u16) -> Option<String> {
+    if !loopback_host(host) {
+        return None;
+    }
+    let profile = std::env::var("AW_PROFILE")
+        .ok()
+        .filter(|profile| !profile.is_empty())
+        .unwrap_or_else(|| {
+            if port == 5666 {
+                "testing".to_string()
+            } else {
+                "default".to_string()
+            }
+        });
+    rust_server_config_candidates(&profile)
+        .iter()
+        .find_map(|(path, default_port)| api_key_from_config(path, port, *default_port))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,5 +324,49 @@ commit_interval = 5
     fn config_path_is_under_activitywatch() {
         let path = config_path().unwrap();
         assert!(path.ends_with("activitywatch/aw-client/aw-client.toml"));
+    }
+
+    fn write_config(root: &tempfile::TempDir, name: &str, contents: &str) -> PathBuf {
+        let path = root.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn api_key_requires_matching_effective_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(
+            &dir,
+            "config.toml",
+            r#"port = 5601
+[auth]
+api_key = "secret"
+"#,
+        );
+        assert_eq!(
+            api_key_from_config(&path, 5601, 5600).as_deref(),
+            Some("secret")
+        );
+        assert_eq!(api_key_from_config(&path, 5600, 5600), None);
+    }
+
+    #[test]
+    fn api_key_uses_default_port_and_rejects_remote_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(
+            &dir,
+            "config.toml",
+            r#"[auth]
+api_key = "secret"
+"#,
+        );
+        assert_eq!(
+            api_key_from_config(&path, 5600, 5600).as_deref(),
+            Some("secret")
+        );
+        assert!(!loopback_host("192.168.1.10"));
+        assert!(loopback_host("localhost"));
+        assert!(loopback_host("::1"));
     }
 }

@@ -18,13 +18,13 @@ This note distills primary-source lessons from successful Rust replacements and 
 
 Discord rewrote the Read States service because it sat in the product hot path and suffered latency spikes caused by Go garbage collection pauses. Figma rewrote multiplayer synchronization because one slow TypeScript operation blocked a worker and garbage collection caused unpredictable latency. Neither used Rust as a general aesthetic preference.
 
-Application here: the first slice is the capture path that is always running: watchers, heartbeat coalescing, SQLite persistence, and a dashboard. Browser/editor integrations, import/export, sync, full query language, packaging, and extensions are explicitly outside the first slice.
+Application here: the highest-leverage split is compatibility core versus native replacement surface. The datastore/query/server/transform logic is a mature upstream Rust implementation, so this project vendors it rather than writing a subtly incompatible second copy. The actual rewrite work is the Rune-native interface, native watchers, shell/lifecycle integration, packaging, validation, and measured performance.
 
 ### 2. Preserve black-box contracts before replacing internals
 
 Discord's replacement had to preserve service behavior under heavy existing traffic. Dropbox emphasized deterministic testing because obscure filesystem corners always appear in the wild. ActivityWatch's public contract is smaller but real: buckets, events, heartbeat semantics, timestamps and durations, CORS-enabled localhost REST endpoints, and watcher bucket naming.
 
-Application here: `aw-core` and `aw-store` implement the wire event shape, fractional-second duration serialization, bucket metadata, nanosecond range storage, and heartbeat merge semantics derived from upstream `aw-server-rust`. Watchers and the UI talk through the same REST client rather than private memory shortcuts.
+Application here: the vendored `aw-server-rust` crates preserve the wire event shape, fractional-second duration serialization, bucket metadata, nanosecond range storage, heartbeat merge semantics, query language, import/export behavior, and REST endpoints. Watchers and the UI talk through the same REST client rather than private memory shortcuts.
 
 ### 3. Measure the reason for the rewrite
 
@@ -36,7 +36,7 @@ Application here: the migration plan must record baseline and replacement number
 
 Zed tried incremental combinations first and eventually accepted that Electron and generic retained graphics could not meet the target. Figma did not keep every Node responsibility in Rust: network handling remained in Node while Rust owned the hot synchronization core. Dropbox's rewrite fixed the data model rather than reproducing Sync Engine Classic's permissive inconsistencies.
 
-Application here: this project does not copy Python modules one file at a time. It uses ActivityWatch's existing Rust implementation as a semantic reference, then builds a native Rust workspace around deep modules: `aw-core` for domain semantics, `aw-store` for persistence, `aw-server` for the REST seam, `aw-client` for consumers, small native watchers, and `aw-app` for the Rune shell.
+Application here: this project does not transliterate the Vue implementation widget-by-widget or rewrite a proven datastore merely because it is upstream code. It uses ActivityWatch's existing Rust implementation as the compatibility core, then builds replacement-native modules around deep seams: the embedded server, canonical query/client access, small native watchers, and `aw-app` as the Rune shell.
 
 ### 5. Build validation into the architecture
 
@@ -44,10 +44,10 @@ Dropbox required deterministic reproducible randomized testing, not brittle flak
 
 Application here: behavior tests live at public seams:
 
-- `aw-core`: heartbeat compatibility and wire serialization.
-- `aw-store`: bucket/event round trips, clipping, conflict handling, heartbeat coalescing.
-- `aw-server` plus `aw-client`: REST-level integration semantics.
-- `aw-app`: Rune scenes/headless rendering once enough fixtures exist.
+- vendored `aw-models`/`aw-transform`/`aw-query`/`aw-datastore`: upstream compatibility tests.
+- embedded server plus `aw-client-rust`: REST-level integration semantics.
+- watcher binaries: platform abstraction behavior through REST payload shape.
+- `aw-app`: Rune scenes/headless rendering against oracle fixtures and upstream screenshots.
 
 ### 6. Roll out incrementally with escape hatches
 
@@ -59,11 +59,11 @@ Application here: the replacement can coexist with upstream ActivityWatch. `aw-a
 
 The successful teams accepted Rust for control and predictable runtime behavior, but compile times, developer ergonomics, immature libraries, and organizational split are real costs. The right response is modular boundaries and small binaries, not pretending the cost does not exist.
 
-Application here: the workspace separates core/storage/API/UI. This permits fast unit tests in `aw-core` and `aw-store` without compiling the Rune GPU stack, while `aw-app` isolates the large UI dependency graph.
+Application here: the workspace separates vendored compatibility crates, watcher binaries, and the Rune application. This permits backend tests without depending on watcher platform code and keeps the large Rune GPU dependency graph isolated in `aw-app`. Debug artifacts are size-limited because shared-agent validation can otherwise exhaust the VM disk.
 
 ## Non-goals inferred from the playbook
 
-- Do not promise a full ActivityWatch replacement in the first migration slice.
+- Do not claim a full ActivityWatch replacement until every inventory row is implemented or explicitly documented as blocked.
 - Do not copy upstream implementation details when they exist only because of a prior framework.
 - Do not claim performance wins without measurements.
 - Do not bypass compatibility seams inside the app.
