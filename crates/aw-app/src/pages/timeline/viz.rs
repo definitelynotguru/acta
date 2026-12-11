@@ -63,11 +63,13 @@ pub fn color_hex(color: Color) -> String {
 
 fn hashcode(value: &str) -> i32 {
     let mut hash = 0i32;
-    for c in value.chars() {
+    // JavaScript iterates UTF-16 code units. charCodeAt therefore sees two
+    // surrogate halves for astral characters, not one Unicode scalar value.
+    for unit in value.encode_utf16() {
         hash = hash
             .wrapping_shl(5)
             .wrapping_sub(hash)
-            .wrapping_add(c as i32);
+            .wrapping_add(unit as i32);
     }
     hash
 }
@@ -79,7 +81,8 @@ pub fn color_from_string(value: &str) -> Color {
         "afk" => return rgb(238, 238, 238),
         "not-afk" => return rgb(119, 255, 102),
         "hibernating" => return rgb(221, 221, 102),
-        "google-chrome" | "chromium" => return rgb(106, 167, 254),
+        "google-chrome" => return rgb(106, 167, 254),
+        "chromium" => return rgb(136, 204, 255),
         "firefox" => return rgb(255, 153, 68),
         "spotify" => return rgb(85, 255, 170),
         "alacritty" => return rgb(255, 221, 136),
@@ -88,9 +91,9 @@ pub fn color_from_string(value: &str) -> Color {
         "javascript" => return rgb(255, 102, 187),
         "localhost" => return rgb(204, 204, 204),
         "github.com" => return rgb(238, 187, 255),
-        "stackoverflow.com" => return rgb(244, 128, 36),
+        "stackoverflow.com" => return rgb(248, 174, 116),
         "google.com" | "google.se" => return rgb(0, 170, 255),
-        "messenger.com" | "facebook.com" => return rgb(140, 160, 198),
+        "messenger.com" | "facebook.com" => return rgb(116, 143, 201),
         "uncategorized" => return rgb(204, 204, 204),
         _ => {}
     }

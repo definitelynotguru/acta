@@ -1,3 +1,4 @@
+pub mod calendar;
 pub mod viz;
 
 use std::collections::{HashMap, HashSet};
@@ -16,9 +17,9 @@ use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
 use viz::{
     FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, all_category_options, button,
-    button_light, categorize_event, checkbox_row, clickable_chip, event_end,
-    filter_period_intersect, format_clock, format_datetime, friendly_duration, icon_button_dark,
-    select_menu, short_bucket_label, small_chip, title_for_event, warning_alert,
+    button_light, categorize_event, checkbox_row, event_end, filter_period_intersect, format_clock,
+    format_datetime, friendly_duration, icon_button_dark, select_menu, short_bucket_label,
+    small_chip, title_for_event, warning_alert,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -127,6 +128,9 @@ pub struct State {
     /// Laid-out width of the visualization frame, used to size the vector chart
     /// to the same fluid width vis-timeline occupies upstream.
     pub visual_width: f32,
+    /// Dev-only experimental calendar state, hidden unless the `devmode`
+    /// server setting is enabled.
+    pub calendar: calendar::CalendarState,
 }
 
 impl Default for State {
@@ -181,6 +185,7 @@ impl Default for State {
             view_range_end: None,
             range_invalid: false,
             visual_width: 0.0,
+            calendar: calendar::CalendarState::default(),
         }
     }
 }
@@ -3138,6 +3143,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             });
         // vis-timeline still renders its axis/grid when the query is empty.
         root = root.child(visual_frame.mt(8.0));
+        if crate::pages::settings::categories::effective_bool(s, "devmode", false) {
+            root = root.child(
+                calendar::calendar_view(core, &rows, &hosts, &clients, state, visual_width, t)
+                    .mt(14.0),
+            );
+        }
         root = root.child(
             text("Buckets with no events in the queried range will be hidden.")
                 .font(type_::SMALL.italic())
