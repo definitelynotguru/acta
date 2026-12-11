@@ -50,6 +50,7 @@ aw-query = { path = "../aw-query" }
 sha2 = "0.10"
 # Same version as aw-datastore; dirs.rs reads databases for content-based selection.
 rusqlite = "0.37"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 criterion = "0.8.2"

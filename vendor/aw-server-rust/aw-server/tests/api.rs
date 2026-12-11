@@ -1998,7 +1998,116 @@ mod api_tests {
         assert_eq!(response.content_type(), Some(ContentType::HTML));
         assert_eq!(
             response.into_string().unwrap(),
-            "Static content: missing.js of watcher: registered not found!"
+            "<!doctype html>\n<html lang=en>\n<title>404 Not Found</title>\n<h1>Not Found</h1>\n<p>The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.</p>\n"
         );
+    }
+
+    #[test]
+    fn registered_custom_static_files_match_flask_headers_ranges_and_conditionals() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tempdir.path().join("app.js"), "console.log(1)\n").unwrap();
+        std::fs::write(tempdir.path().join(".hidden"), "hidden").unwrap();
+        let state = endpoints::ServerState::new(
+            aw_datastore::Datastore::new_in_memory(false),
+            endpoints::AssetResolver::new(None),
+            "test_id".to_string(),
+        );
+        let mut aw_config = config::AWConfig::default();
+        aw_config.custom_static.insert(
+            "registered".to_string(),
+            tempdir.path().to_string_lossy().into_owned(),
+        );
+        let client =
+            Client::untracked(endpoints::build_rocket(state, aw_config)).expect("valid instance");
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(
+            response.headers().get_one("Content-Disposition"),
+            Some("inline; filename=app.js")
+        );
+        assert_eq!(
+            response.content_type().map(|ct| ct.to_string()),
+            Some("text/javascript; charset=utf-8".to_string())
+        );
+        assert_eq!(
+            response.headers().get_one("Cache-Control"),
+            Some("no-cache")
+        );
+        let etag = response
+            .headers()
+            .get_one("ETag")
+            .expect("etag")
+            .to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+        assert!(response
+            .headers()
+            .get_one("Last-Modified")
+            .is_some_and(|value| value.ends_with(" GMT")));
+        assert_eq!(response.into_string().unwrap(), "console.log(1)\n");
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("Range", "bytes=0-6"))
+            .dispatch();
+        assert_eq!(response.status(), Status::PartialContent);
+        assert_eq!(response.headers().get_one("Accept-Ranges"), Some("bytes"));
+        assert_eq!(
+            response.headers().get_one("Content-Range"),
+            Some("bytes 0-6/15")
+        );
+        assert_eq!(response.into_string().unwrap(), "console");
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("If-None-Match", etag))
+            .dispatch();
+        assert_eq!(response.status(), Status::NotModified);
+        assert!(response.into_bytes().map_or(true, |body| body.is_empty()));
+
+        let response = client
+            .get("/pages/registered/.hidden")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(response.into_string().unwrap(), "hidden");
+    }
+
+    #[test]
+    fn registered_custom_static_directories_do_not_serve_nested_indexes() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tempdir.path().join("index.html"), "root index").unwrap();
+        std::fs::create_dir(tempdir.path().join("sub")).unwrap();
+        std::fs::write(tempdir.path().join("sub").join("index.html"), "sub index").unwrap();
+        let state = endpoints::ServerState::new(
+            aw_datastore::Datastore::new_in_memory(false),
+            endpoints::AssetResolver::new(None),
+            "test_id".to_string(),
+        );
+        let mut aw_config = config::AWConfig::default();
+        aw_config.custom_static.insert(
+            "registered".to_string(),
+            tempdir.path().to_string_lossy().into_owned(),
+        );
+        let client =
+            Client::untracked(endpoints::build_rocket(state, aw_config)).expect("valid instance");
+
+        for uri in ["/pages/registered/sub", "/pages/registered/sub/"] {
+            let response = client
+                .get(uri)
+                .header(Header::new("Host", "127.0.0.1:5600"))
+                .dispatch();
+            assert_eq!(response.status(), Status::NotFound);
+            assert_eq!(response.content_type(), Some(ContentType::HTML));
+            assert_eq!(
+                response.into_string().unwrap(),
+                "<!doctype html>\n<html lang=en>\n<title>404 Not Found</title>\n<h1>Not Found</h1>\n<p>The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.</p>\n"
+            );
+        }
     }
 }

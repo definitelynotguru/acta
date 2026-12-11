@@ -2,13 +2,13 @@ use rust_embed::RustEmbed;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use rocket::fs::{FileServer, NamedFile};
-use rocket::http::uri::Origin;
+use rocket::http::uri::{Origin, Segments};
 use rocket::http::{ContentType, Status};
 use rocket::request::Request;
 use rocket::response::{self, Responder, Response};
 use rocket::serde::json::Json;
 use rocket::State;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::config::AWConfig;
 
@@ -321,8 +321,316 @@ impl<'r> Responder<'r, 'static> for CustomStaticIndexResponse {
     }
 }
 
+fn adler32(bytes: &[u8]) -> u32 {
+    const MOD: u32 = 65_521;
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for byte in bytes {
+        a = (a + u32::from(*byte)) % MOD;
+        b = (b + a) % MOD;
+    }
+    (b << 16) | a
+}
+
+fn python_float_string(value: f64) -> String {
+    let rendered = value.to_string();
+    if !rendered.contains(['.', 'e', 'E']) {
+        format!("{rendered}.0")
+    } else {
+        rendered
+    }
+}
+
+fn http_date(timestamp: i64) -> String {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|dt| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+        .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string())
+}
+
+fn content_disposition(filename: &str) -> String {
+    if filename.is_ascii() {
+        let needs_quotes = filename.is_empty()
+            || filename
+                .chars()
+                .any(|ch| ch.is_ascii_whitespace() || matches!(ch, '"' | '\\' | ';'));
+        if needs_quotes {
+            let escaped = filename.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("inline; filename=\"{escaped}\"")
+        } else {
+            format!("inline; filename={filename}")
+        }
+    } else {
+        let simple: String = filename
+            .nfkd()
+            .filter(|ch| ch.is_ascii())
+            .collect::<String>();
+        let mut quoted = String::new();
+        for byte in filename.as_bytes() {
+            let ch = *byte as char;
+            if ch.is_ascii_alphanumeric() || "!#$&+-.^_`|~".contains(ch) {
+                quoted.push(ch);
+            } else {
+                quoted.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        format!("inline; filename={simple}; filename*=UTF-8''{quoted}")
+    }
+}
+
+fn flask_content_type(path: &Path) -> String {
+    let content_type = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .and_then(|extension| ContentType::from_extension(&extension.to_ascii_lowercase()))
+        .unwrap_or(ContentType::Binary)
+        .to_string();
+    if content_type.starts_with("text/")
+        || matches!(
+            content_type.as_str(),
+            "application/ecmascript"
+                | "application/javascript"
+                | "application/sql"
+                | "application/xml"
+                | "application/xml-dtd"
+                | "application/xml-external-parsed-entity"
+        )
+        || content_type.ends_with("+xml")
+    {
+        format!("{content_type}; charset=utf-8")
+    } else {
+        content_type
+    }
+}
+
+fn flask_content_encoding(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("gz") => Some("gzip"),
+        Some("bz2") => Some("bzip2"),
+        Some("xz") => Some("xz"),
+        _ => None,
+    }
+}
+
+fn flask_etag(path: &Path, mtime: f64, size: usize) -> String {
+    let check = adler32(path.as_os_str().to_string_lossy().as_bytes());
+    format!("\"{}-{}-{}\"", python_float_string(mtime), size, check)
+}
+
+fn etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == "*"
+            || candidate == etag
+            || candidate
+                .strip_prefix("W/")
+                .is_some_and(|weak| weak == etag)
+    })
+}
+
+fn if_modified_since_matches(header: &str, mtime_seconds: i64) -> bool {
+    let normalized = header.replace("GMT", "+0000");
+    chrono::DateTime::parse_from_rfc2822(&normalized)
+        .map(|date| date.timestamp() >= mtime_seconds)
+        .unwrap_or(false)
+}
+
+fn parse_single_range(header: &str, size: usize) -> Option<(usize, usize)> {
+    let spec = header.strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (start, end) = spec.split_once('-')?;
+    if size == 0 {
+        return None;
+    }
+    let (start, end) = if start.is_empty() {
+        if end.is_empty() || !end.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let suffix = end.parse::<usize>().ok()?;
+        if suffix == 0 {
+            (0, size - 1)
+        } else {
+            (size.saturating_sub(suffix), size - 1)
+        }
+    } else {
+        if !start.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let start = start.parse::<usize>().ok()?;
+        let end = if end.is_empty() {
+            size - 1
+        } else {
+            if !end.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            end.parse::<usize>().ok()?.min(size - 1)
+        };
+        (start, end)
+    };
+    if start >= size || start > end {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn flask_range_not_satisfiable_body() -> &'static str {
+    "<!doctype html>\n<html lang=en>\n<title>416 Requested Range Not Satisfiable</title>\n<h1>Requested Range Not Satisfiable</h1>\n<p>The server cannot provide the requested range.</p>\n"
+}
+
+struct FlaskFile {
+    path: PathBuf,
+}
+
+impl<'r> Responder<'r, 'static> for FlaskFile {
+    fn respond_to(self, req: &'r Request<'_>) -> response::Result<'static> {
+        let not_found = || {
+            Response::build()
+                .status(Status::NotFound)
+                .header(ContentType::HTML)
+                .sized_body(
+                    flask_default_not_found_body().len(),
+                    std::io::Cursor::new(flask_default_not_found_body()),
+                )
+                .ok()
+        };
+
+        let Ok(metadata) = std::fs::metadata(&self.path) else {
+            return not_found();
+        };
+        if !metadata.is_file() {
+            return not_found();
+        }
+        let Ok(bytes) = std::fs::read(&self.path) else {
+            return not_found();
+        };
+        let size = bytes.len();
+        let modified = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .unwrap_or_default();
+        let mtime = modified.as_secs() as f64 + f64::from(modified.subsec_nanos()) / 1e9;
+        let mtime_seconds = modified.as_secs() as i64;
+        let etag = flask_etag(&self.path, mtime, size);
+        let filename = self
+            .path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default()
+            .to_string();
+        let disposition = content_disposition(&filename);
+
+        let not_modified = req
+            .headers()
+            .get_one("If-None-Match")
+            .is_some_and(|header| etag_matches(header, &etag))
+            || req
+                .headers()
+                .get_one("If-Modified-Since")
+                .is_some_and(|header| if_modified_since_matches(header, mtime_seconds));
+        if not_modified {
+            let mut response = Response::build();
+            response
+                .status(Status::NotModified)
+                .raw_header("Content-Disposition", disposition)
+                .raw_header("Cache-Control", "no-cache")
+                .raw_header("ETag", etag);
+            return response.ok();
+        }
+
+        let range = req
+            .headers()
+            .get_one("Range")
+            .map(|header| parse_single_range(header, size));
+        if matches!(range, Some(None)) {
+            let body = flask_range_not_satisfiable_body();
+            return Response::build()
+                .status(Status::RangeNotSatisfiable)
+                .header(ContentType::HTML)
+                .raw_header("Content-Range", format!("bytes */{size}"))
+                .sized_body(body.len(), std::io::Cursor::new(body))
+                .ok();
+        }
+        let (status, body, content_range) = if let Some(Some((start, end))) = range {
+            (
+                Status::PartialContent,
+                bytes[start..=end].to_vec(),
+                Some(format!("bytes {start}-{end}/{size}")),
+            )
+        } else {
+            (Status::Ok, bytes, None)
+        };
+
+        let mut response = Response::build();
+        response
+            .status(status)
+            .raw_header("Content-Disposition", disposition)
+            .raw_header("Content-Type", flask_content_type(&self.path))
+            .raw_header("Last-Modified", http_date(mtime_seconds))
+            .raw_header("Cache-Control", "no-cache")
+            .raw_header("ETag", etag);
+        if let Some(encoding) = flask_content_encoding(&self.path) {
+            response.raw_header("Content-Encoding", encoding);
+        }
+        if content_range.is_some() {
+            response.raw_header("Accept-Ranges", "bytes");
+        }
+        if let Some(content_range) = content_range {
+            response.raw_header("Content-Range", content_range);
+        }
+        let len = body.len();
+        response.sized_body(len, std::io::Cursor::new(body)).ok()
+    }
+}
+
+enum CustomStaticFileResponse {
+    File(FlaskFile),
+    Missing(CustomStaticMissing),
+}
+
+impl<'r> Responder<'r, 'static> for CustomStaticFileResponse {
+    fn respond_to(self, req: &'r Request<'_>) -> response::Result<'static> {
+        match self {
+            Self::File(file) => file.respond_to(req),
+            Self::Missing(missing) => missing.respond_to(req),
+        }
+    }
+}
+
+#[get("/pages/<name>/<path..>", rank = 2)]
+fn custom_static_file(
+    config: &State<AWConfig>,
+    name: &str,
+    path: Segments<'_, rocket::http::uri::fmt::Path>,
+) -> CustomStaticFileResponse {
+    let display_path = path.clone().collect::<Vec<_>>().join("/");
+    let Some(root) = config.custom_static.get(name) else {
+        return CustomStaticFileResponse::Missing(CustomStaticMissing {
+            body: custom_static_missing_body(name, &display_path),
+        });
+    };
+    let Some(relative) = path.to_path_buf(true).ok() else {
+        return CustomStaticFileResponse::Missing(CustomStaticMissing {
+            body: flask_default_not_found_body().to_string(),
+        });
+    };
+    let file = Path::new(root).join(relative);
+    if !file.is_file() {
+        return CustomStaticFileResponse::Missing(CustomStaticMissing {
+            body: flask_default_not_found_body().to_string(),
+        });
+    }
+    CustomStaticFileResponse::File(FlaskFile { path: file })
+}
+
 enum CustomStaticRootResponse {
-    File(NamedFile),
+    File(FlaskFile),
     Missing(CustomStaticMissing),
     Redirect(FlaskRedirect),
 }
@@ -354,10 +662,14 @@ async fn custom_static_root(
         .custom_static
         .get(name)
         .map(|dir| Path::new(dir).join("index.html"));
-    if let Some(file) = file {
-        if let Ok(file) = NamedFile::open(file).await {
-            return CustomStaticRootResponse::File(file);
-        }
+    if let Some(file) = file.filter(|file| file.is_file()) {
+        return CustomStaticRootResponse::File(FlaskFile { path: file });
+    }
+
+    if config.custom_static.contains_key(name) {
+        return CustomStaticRootResponse::Missing(CustomStaticMissing {
+            body: flask_default_not_found_body().to_string(),
+        });
     }
 
     CustomStaticRootResponse::Missing(CustomStaticMissing {
@@ -402,7 +714,7 @@ pub fn build_rocket(server_state: ServerState, config: AWConfig) -> rocket::Rock
     let apikey = apikey::ApiKeyCheck::new(&config);
     let custom_static = config.custom_static.clone();
 
-    let mut rocket = rocket::custom(config.to_rocket_config())
+    let rocket = rocket::custom(config.to_rocket_config())
         .attach(cors.clone())
         // Attached before the other request fairings so a blocked extension
         // request is rewritten to the 403 route before they inspect the path.
@@ -423,6 +735,7 @@ pub fn build_rocket(server_state: ServerState, config: AWConfig) -> rocket::Rock
                 root_static,
                 custom_static_index,
                 custom_static_root,
+                custom_static_file,
                 // custom static files
                 root_dark,
                 root_logo,
@@ -470,13 +783,11 @@ pub fn build_rocket(server_state: ServerState, config: AWConfig) -> rocket::Rock
         )
         .register("/pages", catchers![custom_static_not_found]);
 
-    // for each custom static directory, mount it at the given name
     for (name, dir) in custom_static {
         info!(
             "Serving /pages/{} custom static directory from {}",
             name, dir
         );
-        rocket = rocket.mount(&format!("/pages/{name}"), FileServer::from(dir));
     }
     rocket
 }
@@ -491,9 +802,13 @@ fn api_not_found(req: &Request) -> util::HttpErrorJson {
     util::api_error_json(Status::NotFound, req)
 }
 
-/// Flask's custom-static endpoint used the same error for an unknown watcher
-/// and for a missing file inside a registered watcher. Rocket's `FileServer`
-/// produces the 404 in both cases, so reconstruct that public body here.
+fn flask_default_not_found_body() -> &'static str {
+    "<!doctype html>\n<html lang=en>\n<title>404 Not Found</title>\n<h1>Not Found</h1>\n<p>The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.</p>\n"
+}
+
+/// Unknown custom-static watchers used Flask's fixed plain-text 404 body.
+/// Missing files inside a registered watcher fall through `send_from_directory`
+/// to Flask's default HTML 404 instead.
 #[catch(404)]
 fn custom_static_not_found(req: &Request) -> (ContentType, String) {
     let segments = req.uri().path().segments().collect::<Vec<_>>();
@@ -503,6 +818,16 @@ fn custom_static_not_found(req: &Request) -> (ContentType, String) {
     } else {
         "index.html".to_string()
     };
+    if req
+        .rocket()
+        .state::<AWConfig>()
+        .is_some_and(|config| config.custom_static.contains_key(name))
+    {
+        return (
+            ContentType::HTML,
+            flask_default_not_found_body().to_string(),
+        );
+    }
     (ContentType::HTML, custom_static_missing_body(name, &path))
 }
 
