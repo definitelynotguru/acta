@@ -1,10 +1,11 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Local, Utc};
 use regex::Regex;
-use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, PopupMenu, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::model::{CoreData, data_string, event_seconds};
@@ -549,6 +550,77 @@ fn button_styled(
             idle_text
         }))
         .on_press(on_press)
+}
+
+fn select_box(key: &'static str, value: String, width: f32, t: AwTheme) -> El {
+    el().key(key)
+        .w(width)
+        .h(31.0)
+        .px(8.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .center_y()
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(value)
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(text("⌄").font(type_::LABEL).color(t.text)),
+        )
+}
+
+/// Bootstrap `select.form-control-sm` backed by Rune's native popup menu.
+/// `options` are `(stable id, visible label)` pairs; `selected` is the stable id.
+pub fn select_menu(
+    key: &'static str,
+    value: impl Into<String>,
+    width: f32,
+    options: Vec<(String, String)>,
+    selected: impl Into<String>,
+    t: AwTheme,
+    on_pick: impl Fn(&mut AppState, Option<&str>, &mut Tx) + 'static,
+) -> El {
+    let value = value.into();
+    let selected = selected.into();
+    let on_pick = Rc::new(on_pick);
+    select_box(key, value, width, t)
+        .role("button")
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(move |_s: &mut AppState, tx: &mut Tx| {
+            let menu = PopupMenu::picker(options.clone(), selected.as_str());
+            let on_pick = on_pick.clone();
+            tx.popup_menu(menu, key, move |s: &mut AppState, picked, tx: &mut Tx| {
+                (*on_pick)(s, picked, tx);
+            });
+        })
+}
+
+/// All selectable category paths, including ancestor prefixes, sorted by their
+/// visible `A > B` label exactly like upstream `allCategoriesSelect`.
+pub fn all_category_options(settings: &serde_json::Value) -> Vec<Vec<String>> {
+    let mut unique = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    for category in categories(settings) {
+        for end in 1..=category.path.len() {
+            let path = category.path[..end].to_vec();
+            if unique.insert(path.join("\u{1f}")) {
+                paths.push(path);
+            }
+        }
+    }
+    paths.sort_by_key(|path| path.join(" > "));
+    paths
 }
 
 /// Bootstrap's `btn-outline-secondary btn-sm`, the treatment used by the

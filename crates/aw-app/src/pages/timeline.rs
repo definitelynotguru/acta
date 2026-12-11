@@ -15,10 +15,10 @@ use crate::model::{CoreData, Load, event_seconds};
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
 use viz::{
-    FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, button, button_light,
-    categorize_event, checkbox_row, clickable_chip, event_end, filter_period_intersect,
-    format_clock, format_datetime, friendly_duration, icon_button_dark, short_bucket_label,
-    small_chip, title_for_event, warning_alert,
+    FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, all_category_options, button,
+    button_light, categorize_event, checkbox_row, clickable_chip, event_end,
+    filter_period_intersect, format_clock, format_datetime, friendly_duration, icon_button_dark,
+    select_menu, short_bucket_label, small_chip, title_for_event, warning_alert,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -2183,19 +2183,23 @@ fn timeline_canvas(
         })
 }
 
-fn cycle_filter_row(
+fn filter_select_row(
     label: &'static str,
     value: String,
     key: &'static str,
+    options: Vec<(String, String)>,
+    selected: String,
     t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+    on_pick: impl Fn(&mut AppState, Option<&str>, &mut Tx) + 'static,
 ) -> El {
     row()
         .w_full()
         .center_y()
         .gap(8.0)
         .child(text(label).font(type_::BODY).color(t.text).w(82.0))
-        .child(clickable_chip(key, value, t, on_press))
+        .child(select_menu(
+            key, value, 220.0, options, selected, t, on_pick,
+        ))
 }
 
 fn filter_panel(
@@ -2230,16 +2234,7 @@ fn filter_panel(
             .map(|v| filter_duration_label(*v))
             .unwrap_or_else(|| "All".into())
     };
-    let host_count = hosts.len();
-    let client_count = clients.len();
-    let duration_count = FILTER_DURATIONS.len();
-    let cats = viz::categories(&core.settings);
-    let cat_value = cats
-        .get(state.category_pick)
-        .map(|cat| cat.path.join(" > "))
-        .unwrap_or_else(|| "All".into());
-    let cat_count = cats.len();
-    let selected_category = cats.get(state.category_pick).map(|cat| cat.path.clone());
+    let category_options = all_category_options(&core.settings);
 
     let mut panel = col()
         .key("timeline-filters-panel")
@@ -2250,35 +2245,66 @@ fn filter_panel(
         .fill(t.surface)
         .border(1.0, t.border_light)
         .gap(9.0);
-    panel = panel.child(cycle_filter_row(
+    let mut host_options = vec![("0".to_string(), "All".to_string())];
+    host_options.extend(
+        hosts
+            .iter()
+            .enumerate()
+            .map(|(index, host)| ((index + 1).to_string(), host.clone())),
+    );
+    panel = panel.child(filter_select_row(
         "Host:",
         host_value,
-        "timeline-cycle-host",
+        "timeline-filter-host",
+        host_options,
+        state.host_index.to_string(),
         t,
-        move |s, _| {
-            s.pages.timeline.host_index = (s.pages.timeline.host_index + 1) % (host_count + 1);
-            load_timeline_server_queries(s);
+        |s, picked, _tx| {
+            if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
+                s.pages.timeline.host_index = index;
+                load_timeline_server_queries(s);
+            }
         },
     ));
-    panel = panel.child(cycle_filter_row(
+    let mut client_options = vec![("0".to_string(), "All".to_string())];
+    client_options.extend(
+        clients
+            .iter()
+            .enumerate()
+            .map(|(index, client)| ((index + 1).to_string(), client.clone())),
+    );
+    panel = panel.child(filter_select_row(
         "Client:",
         client_value,
-        "timeline-cycle-client",
+        "timeline-filter-client",
+        client_options,
+        state.client_index.to_string(),
         t,
-        move |s, _| {
-            s.pages.timeline.client_index =
-                (s.pages.timeline.client_index + 1) % (client_count + 1);
-            load_timeline_server_queries(s);
+        |s, picked, _tx| {
+            if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
+                s.pages.timeline.client_index = index;
+                load_timeline_server_queries(s);
+            }
         },
     ));
-    panel = panel.child(cycle_filter_row(
+    let mut duration_options = vec![("0".to_string(), "All".to_string())];
+    duration_options.extend(
+        FILTER_DURATIONS
+            .iter()
+            .enumerate()
+            .map(|(index, seconds)| ((index + 1).to_string(), filter_duration_label(*seconds))),
+    );
+    panel = panel.child(filter_select_row(
         "Duration:",
         duration_value,
-        "timeline-cycle-duration",
+        "timeline-filter-duration",
+        duration_options,
+        state.duration_index.to_string(),
         t,
-        move |s, _| {
-            s.pages.timeline.duration_index =
-                (s.pages.timeline.duration_index + 1) % (duration_count + 1);
+        |s, picked, _tx| {
+            if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
+                s.pages.timeline.duration_index = index;
+            }
         },
     ));
     panel = panel.child(checkbox_row(
@@ -2300,43 +2326,37 @@ fn filter_panel(
             s.pages.timeline.merge_similar = !s.pages.timeline.merge_similar;
         },
     ));
+    let category_select_value = if state.filter_categories.is_empty() {
+        "All"
+    } else {
+        "Add category"
+    };
+    let category_select_options = category_options
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (index.to_string(), path.join(" > ")))
+        .collect::<Vec<_>>();
     panel = panel.child(
         row()
             .w_full()
             .center_y()
             .gap(8.0)
             .child(text("Categories:").font(type_::BODY).color(t.text).w(82.0))
-            .child(clickable_chip(
-                "timeline-cycle-category",
-                cat_value,
+            .child(select_menu(
+                "timeline-filter-categories",
+                category_select_value,
+                220.0,
+                category_select_options,
+                "",
                 t,
-                move |s, _| {
-                    s.pages.timeline.category_pick =
-                        (s.pages.timeline.category_pick + 1) % cat_count.max(1);
-                },
-            ))
-            .child(button(
-                "timeline-add-category",
-                "+ Add category",
-                false,
-                t,
-                move |s, _| {
-                    if let Some(cat) = &selected_category
+                move |s, picked, _tx| {
+                    if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
+                        && let Some(cat) = category_options.get(index)
                         && !s.pages.timeline.filter_categories.contains(cat)
                     {
                         s.pages.timeline.filter_categories.push(cat.clone());
                         load_timeline_server_queries(s);
                     }
-                },
-            ))
-            .child(button(
-                "timeline-clear-categories",
-                "Clear",
-                false,
-                t,
-                |s, _| {
-                    s.pages.timeline.filter_categories.clear();
-                    load_timeline_server_queries(s);
                 },
             )),
     );
@@ -3301,5 +3321,30 @@ mod tests {
         zoom_timeline_window(&mut state, 4.0, 0.5);
         assert_eq!(state.view_range_start, Some(seconds_ts(0)));
         assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
+    }
+
+    #[test]
+    fn category_filter_options_include_sorted_ancestor_paths() {
+        let settings = serde_json::json!({
+            "classes": [{
+                "name": ["Custom", "Deep", "Leaf"],
+                "rule": {"type": "regex", "regex": "leaf"}
+            }]
+        });
+        let options = viz::all_category_options(&settings);
+        assert!(options.contains(&vec!["Custom".to_string()]));
+        assert!(options.contains(&vec!["Custom".to_string(), "Deep".to_string()]));
+        assert!(options.contains(&vec![
+            "Custom".to_string(),
+            "Deep".to_string(),
+            "Leaf".to_string()
+        ]));
+        let labels = options
+            .iter()
+            .map(|path| path.join(" > "))
+            .collect::<Vec<_>>();
+        let mut sorted = labels.clone();
+        sorted.sort();
+        assert_eq!(labels, sorted);
     }
 }
