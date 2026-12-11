@@ -17,8 +17,11 @@ use crate::theme::{AwTheme, rgb};
 /// A small filled round bullet marker, drawn rather than typeset so it does
 /// not depend on font glyph coverage.
 fn bullet_dot(t: AwTheme) -> El {
-    el().w(14.0)
-        .h(20.0)
+    // Bootstrap lists reserve a 40px inline-start gutter. The marker sits in
+    // that gutter while the text starts at its end; reproducing only the dot
+    // without the gutter makes Home look much denser than upstream.
+    el().w(28.0)
+        .h(24.0)
         .center()
         .child(el().size(5.5, 5.5).radius(3.0).fill(t.text))
 }
@@ -90,9 +93,9 @@ fn bullet(parts: Vec<Part>, t: AwTheme) -> El {
     row()
         .items_start()
         .w_full()
+        .pl(10.0)
         .child(bullet_dot(t))
         .child(flow(&parts, t).grow(1.0).shrink().min_w(0.0))
-        .pl(6.0)
 }
 
 fn sentence_with_link(
@@ -233,7 +236,10 @@ fn accrue_engagement_seconds(
 }
 
 fn local_date_string(now: DateTime<Utc>) -> String {
-    now.with_timezone(&Local).date_naive().format("%Y-%m-%d").to_string()
+    now.with_timezone(&Local)
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 /// Flush active Home viewing time using upstream's localStorage-only accrual.
@@ -334,14 +340,16 @@ fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
         .w_full()
         .items_center()
         .gap(8.0)
-        .px(14.0)
-        .py(9.0)
-        .radius(5.0)
-        .fill(rgb(209, 231, 221))
+        .mb(4.0)
+        .px(20.0)
+        .py(12.0)
+        .radius(4.0)
+        .fill(rgb(212, 237, 218))
+        .border(1.0, rgb(195, 230, 203))
         .child(
             text("You've been getting a lot out of ActivityWatch — would you consider supporting its development?")
                 .font(type_::BODY)
-                .color(rgb(15, 81, 50))
+                .color(rgb(21, 87, 36))
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -369,7 +377,7 @@ fn supporter_nudge(source: &'static str, t: AwTheme) -> El {
         .child(
             text("×")
                 .font(type_::BODY)
-                .color(rgb(15, 81, 50))
+                .color(rgb(21, 87, 36))
                 .key("home-nudge-close")
                 .role("button")
                 .label("Close supporter nudge")
@@ -534,21 +542,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             vec![Part::Link(
                 "home-github-resource",
                 "GitHub",
-                "https://github.com/ActivityWatch",
+                "https://github.com/ActivityWatch/activitywatch",
             )],
             t,
         ),
     ];
 
-    let mut spread_col = col().w(480.0).gap(10.0)
-        .child(section_title("Spread the word", t))
-        .child(text("Nothing is as motivating as getting ActivityWatch into the hands of users. By sharing it you get us to make ActivityWatch even better!").font(type_::BODY).color(t.text).w_full().wrap());
+    // Bootstrap's row is two equal `col-md-6` columns with a 30px gutter.
+    // Flexible halves keep that geometry at the desktop width and allow the
+    // pair to wrap instead of overflowing on narrow windows.
+    let mut spread_col = col().grow(1.0).shrink().min_w(320.0).gap(0.0)
+        .child(section_title("Spread the word", t).mb(8.0))
+        .child(text("Nothing is as motivating as getting ActivityWatch into the hands of users. By sharing it you get us to make ActivityWatch even better!").font(type_::BODY).color(t.text).w_full().wrap().mb(16.0));
     for item in spread_items {
         spread_col = spread_col.child(item);
     }
 
-    let mut support_col = col().w(480.0).gap(10.0)
-        .child(section_title("Support us!", t))
+    let mut support_col = col().grow(1.0).shrink().min_w(320.0).gap(0.0)
+        .child(section_title("Support us!", t).mb(8.0))
         .child(sentence_with_link(
             "The best way to keep ActivityWatch maintained is a subscription — from $5/month, every feature stays free, cancel anytime. ",
             "home-support",
@@ -556,29 +567,39 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             "https://activitywatch.net/go/?src=inapp-home",
             "",
             t,
-        ))
-        .child(text("Do you like ActivityWatch? Has it helped you? Help us help you by donating! You can donate to us via:").font(type_::BODY).color(t.text).w_full().wrap());
+        ).mb(16.0))
+        .child(text("Do you like ActivityWatch? Has it helped you? Help us help you by donating! You can donate to us via:").font(type_::BODY).color(t.text).w_full().wrap().mb(16.0));
     for item in donate_items {
         support_col = support_col.child(item);
     }
-    support_col = support_col.child(sentence_with_link(
-        "For more info, please visit the ",
-        "home-donate",
-        "donation page on the website",
-        "https://activitywatch.net/donate/",
-        ".",
-        t,
-    ));
+    support_col = support_col.child(
+        sentence_with_link(
+            "For more info, please visit the ",
+            "home-donate",
+            "donation page on the website",
+            "https://activitywatch.net/donate/",
+            ".",
+            t,
+        )
+        .mt(16.0),
+    );
 
-    let mut resources_col = col().w(480.0).gap(7.0).child(section_title("Resources", t));
+    let mut resources_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(320.0)
+        .gap(0.0)
+        .child(section_title("Resources", t).mb(8.0));
     for item in resource_items {
         resources_col = resources_col.child(item);
     }
 
     let working_col = col()
-        .w(480.0)
-        .gap(8.0)
-        .child(section_title("What we're working on", t))
+        .grow(1.0)
+        .shrink()
+        .min_w(320.0)
+        .gap(0.0)
+        .child(section_title("What we're working on", t).mb(8.0))
         .child({
             let mut parts = words("Stay up to date with the ");
             parts.push(Part::Link(
@@ -622,19 +643,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(page_title("Welcome to Acta", t))
         .child(text("We've come a long way but we still need users (like you!) to provide feedback and help us turn ActivityWatch into a successful project. We'd love to hear any ideas you have for improvements.").font(type_::BODY).color(t.text).w_full().wrap())
         .child(text("If you are a developer, we hope you can contribute by writing a watcher, visualization, or something else, and share it with us on the forum!").font(type_::BODY).color(t.text).w_full().wrap().mt(6.0))
-        .child(text("Thank you for using ActivityWatch!").font(type_::BODY).color(t.text).mt(6.0))
-        .child(survey)
+        // Upstream deliberately removes the bottom margin from the thanks
+        // paragraph, so the survey line follows immediately as the next line.
+        // Grouping keeps the page-wide rhythm outside without inserting the
+        // page gap between these two paragraphs.
+        .child(col().gap(0.0)
+            .child(text("Thank you for using ActivityWatch!").font(type_::BODY).color(t.text).mt(6.0))
+            .child(survey))
         .child(divider(t).mt(8.0).mb(4.0))
-        .child(row().w_full().items_start().justify_between()
+        .child(row().w_full().items_start().flex_wrap().gap(30.0)
             .child(spread_col)
             .child(support_col))
         .child(divider(t).mt(8.0).mb(4.0))
-        .child(row().w_full().items_start().justify_between()
+        .child(row().w_full().items_start().flex_wrap().gap(30.0)
             .child(resources_col)
             .child(working_col))
         .child(divider(t).mt(8.0).mb(4.0))
         .child(
-            row().w_full().wrap().center_y().child(
+            row().w_full().flex_wrap().center_y().child(
                 text("You can change which page opens when you open ActivityWatch (instead of this page) in the ")
                     .font(type_::SMALL.italic())
                     .color(t.text),

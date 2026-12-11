@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
 use aw_models::{Bucket, Event};
-use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
 use rune::prefs::Prefs;
 use rune::tok::TextStyle;
 use rune::{
@@ -21,12 +21,13 @@ use rune_kit::{ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectS
 
 use crate::AppState;
 use crate::model::{
-    ALL_DEVICES, CoreData, HostSelection, Load, Usage, data_string, eligible_multidevice_hosts,
-    event_seconds, format_duration, format_host_param, is_multi_host_selection, parse_host_param,
-    resolve_host_selection, sorted_hosts, sum_durations_by_key, toggle_host_in_selection,
+    ALL_DEVICES, CoreData, HostSelection, Load, Usage, buckets_android, buckets_window,
+    data_string, eligible_multidevice_hosts, event_seconds, format_duration, format_host_param,
+    is_multi_host_selection, parse_host_param, resolve_host_selection, sorted_hosts,
+    sum_durations_by_key, toggle_host_in_selection,
 };
 use crate::routes::Route;
-use crate::shell::{page_card, page_title};
+use crate::shell::page_card;
 use crate::theme::AwTheme;
 
 use bars::{Bars, summary_bars};
@@ -66,6 +67,18 @@ static CALENDAR_ICON: Icon = Icon::svg(
     "regular/calendar",
     r#"<svg viewBox="0 0 448 512"><path d="M400 64c26.5 0 48 21.5 48 48v352c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h48v-52c0-6.6 5.4-12 12-12h40c6.6 0 12 5.4 12 12v52h128v-52c0-6.6 5.4-12 12-12h40c6.6 0 12 5.4 12 12v52h48zM394 464c3.3 0 6-2.7 6-6v-298h-352v298c0 3.3 2.7 6 6 6h340z" fill="currentColor"/></svg>"#,
 );
+static LAYER_GROUP_ICON: Icon = Icon::svg(
+    "layer-group",
+    r#"<svg viewBox="0 0 512 512"><path d="M12.4 148c-16.5-7.5-16.5-32.5 0-40l232.9-105.7c2.8-1.3 7.6-2.3 10.6-2.3s7.8 1 10.6 2.3l232.9 105.7c16.5 7.5 16.5 32.5 0 40l-232.9 105.7c-6.8 3.1-14.5 3.1-21.3 0zM499.6 236.3c16.5 7.5 16.5 32.5 0 40l-232.9 105.6c-6.8 3.1-14.5 3.1-21.3 0l-232.9-105.6c-16.5-7.5-16.5-32.5 0-40l58.1-26.3 161.6 73.3c7.6 3.4 15.6 5.2 23.9 5.2s16.3-1.7 23.9-5.2l161.6-73.3zM499.6 364.1c16.5 7.5 16.5 32.5 0 40l-232.9 105.6c-6.8 3.1-14.5 3.1-21.3 0l-232.9-105.6c-16.5-7.5-16.5-32.5 0-40l57.9-26.2 161.8 73.4c7.6 3.4 15.6 5.2 23.9 5.2s16.3-1.7 23.9-5.2l161.9-73.4z" fill="currentColor"/></svg>"#,
+);
+static MOBILE_ICON: Icon = Icon::svg(
+    "mobile",
+    r#"<svg viewBox="0 0 320 512"><path d="M272 0c26.5 0 48 21.5 48 48v416c0 26.5-21.5 48-48 48h-224c-26.5 0-48-21.5-48-48v-416c0-26.5 21.5-48 48-48h224zM160 480c17.7 0 32-14.3 32-32s-14.3-32-32-32-32 14.3-32 32 14.3 32 32 32z" fill="currentColor"/></svg>"#,
+);
+static DESKTOP_ICON: Icon = Icon::svg(
+    "desktop",
+    r#"<svg viewBox="0 0 576 512"><path d="M528 0c26.5 0 48 21.5 48 48v320c0 26.5-21.5 48-48 48h-192l16 48h72c13.3 0 24 10.7 24 24s-10.7 24-24 24h-272c-13.3 0-24-10.7-24-24s10.7-24 24-24h72l16-48h-192c-26.5 0-48-21.5-48-48v-320c0-26.5 21.5-48 48-48h480zM512 352v-288h-448v288h448z" fill="currentColor"/></svg>"#,
+);
 static ANGLE_DOUBLE_DOWN_ICON: Icon = Icon::svg(
     "angle-double-down",
     r#"<svg viewBox="0 0 320 512"><path d="M143 256.3l-136-136c-9.4-9.4-9.4-24.6 0-33.9l22.6-22.6c9.4-9.4 24.6-9.4 33.9 0l96.4 96.4 96.4-96.4c9.4-9.4 24.6-9.4 33.9 0l22.8 22.5c9.4 9.4 9.4 24.6 0 33.9l-136 136c-9.4 9.5-24.6 9.5-34 0.1zM177 448.3c-9.4 9.4-24.6 9.4-34-0.1l-136-136c-9.4-9.3-9.4-24.5 0-33.9l22.7-22.6c9.3-9.4 24.5-9.4 33.9 0l96.4 96.4 96.5-96.3c9.3-9.4 24.5-9.4 33.9 0l22.6 22.6c9.4 9.3 9.4 24.5 0 33.9z" fill="currentColor"/></svg>"#,
@@ -82,6 +95,14 @@ const TICK: TextStyle = TextStyle::new(11.5, 400.0).lh(14.0);
 
 fn vis_title(title: impl Into<String>, t: AwTheme) -> El {
     text(title.into()).font(type_::H5).color(t.text)
+}
+
+fn activity_heading(detail: impl Into<String>, t: AwTheme) -> El {
+    row()
+        .items_baseline()
+        .flex_wrap()
+        .child(text("Activity for ").font(type_::H3).color(t.text))
+        .child(text(detail.into()).font(type_::H3).color(t.text_muted))
 }
 
 fn outline_color() -> Color {
@@ -322,6 +343,26 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<[f32; 2]> {
     vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 }
 
+fn rounded_rect_points(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<[f32; 2]> {
+    let radius = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+    if radius == 0.0 {
+        return rect(x, y, w, h);
+    }
+    let mut points = Vec::new();
+    for (cx, cy, start_deg) in [
+        (x + w - radius, y + radius, -90.0),
+        (x + w - radius, y + h - radius, 0.0),
+        (x + radius, y + h - radius, 90.0),
+        (x + radius, y + radius, 180.0),
+    ] {
+        for step in 0..=4 {
+            let angle = (start_deg + step as f32 * 90.0 / 4.0).to_radians();
+            points.push([cx + angle.cos() * radius, cy + angle.sin() * radius]);
+        }
+    }
+    points
+}
+
 fn hourly_barchart(events: &[Event], classes: &[ClassRule], start_hour: i64, t: AwTheme) -> El {
     const WIDTH: f32 = 340.0;
     const HEIGHT: f32 = 320.0;
@@ -376,8 +417,8 @@ fn hourly_barchart(events: &[Event], classes: &[ClassRule], start_hour: i64, t: 
     let tick_color = crate::theme::rgb(102, 102, 102);
     let mut shape = Shape::new();
     let slot = PLOT_W / 24.0;
-    for step in 0..=12 {
-        let x = LEFT + step as f32 * 2.0 * slot;
+    for step in 0..=24 {
+        let x = LEFT + step as f32 * slot;
         shape = shape.line([x, TOP], [x, TOP + PLOT_H], 0.7, LineCap::Butt, grid);
     }
     for minutes in [0, 15, 30, 45, 60] {
@@ -509,13 +550,13 @@ fn checkbox_row(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let color = if enabled { t.text } else { t.text_muted };
-    let box_el = el().size(11.0, 11.0).radius(2.0).border(1.0, t.border);
+    let box_el = el().size(14.0, 14.0).radius(2.0).border(1.0, t.border);
     let box_el = if checked {
         box_el.fill(t.primary).child(
             text("✓")
                 .font(type_::LABEL)
                 .color(Color::WHITE)
-                .absolute(1.0, -3.0),
+                .absolute(2.0, -3.0),
         )
     } else {
         box_el
@@ -536,7 +577,7 @@ fn checkbox_row(
         .center_y()
         .py(2.0)
         .child(box_el)
-        .child(text(label).font(type_::BODY).color(color))
+        .child(text(label).font(type_::LABEL).color(color))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             if enabled {
                 on_press(s, tx);
@@ -549,6 +590,7 @@ fn dynamic_checkbox_row(
     label: String,
     checked: bool,
     enabled: bool,
+    glyph: Option<&'static Icon>,
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
@@ -565,9 +607,14 @@ fn dynamic_checkbox_row(
                 .absolute(2.0, -3.0),
         );
     }
+    let mut content = row().center_y().gap(5.0);
+    if let Some(glyph) = glyph {
+        content = content.child(icon(glyph, 11.0).color(color));
+    }
+    content = content.child(text(label.clone()).font(type_::LABEL).color(color));
     el().key(key)
         .role("checkbox")
-        .label(label.clone())
+        .label(label)
         .focusable(enabled)
         .focus_on_press()
         .press_on_return()
@@ -580,12 +627,17 @@ fn dynamic_checkbox_row(
         .center_y()
         .py(2.0)
         .child(box_el)
-        .child(text(label).font(type_::BODY).color(color))
+        .child(content)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             if enabled {
                 on_press(s, tx);
             }
         })
+}
+
+fn is_mobile_host(core: &CoreData, host: &str) -> bool {
+    !buckets_android(&core.buckets, host).is_empty()
+        && buckets_window(&core.buckets, host).is_empty()
 }
 
 fn activity_select_state(state: &State, key: &str) -> SelectState {
@@ -619,6 +671,74 @@ fn parse_date(date: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
+fn parse_range_dates(value: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let (raw_start, raw_end) = value.split_once("..")?;
+    let start = parse_date(raw_start)?;
+    let end = parse_date(raw_end)?;
+    (end >= start).then_some((start, end))
+}
+
+fn parse_exact_interval(
+    value: &str,
+) -> Option<(DateTime<chrono::FixedOffset>, DateTime<chrono::FixedOffset>)> {
+    let (raw_start, raw_end) = value.split_once("..")?;
+    let start = DateTime::parse_from_rfc3339(raw_start).ok()?;
+    let end = DateTime::parse_from_rfc3339(raw_end).ok()?;
+    let span = end - start;
+    (span > Duration::zero() && span <= Duration::days(92)).then_some((start, end))
+}
+
+/// Upstream `invalidRange`: malformed custom ranges and exact intervals are
+/// warned about while the query falls back to today.
+fn invalid_period_date(date: &str, period: &str) -> bool {
+    match period {
+        "range" => parse_range_dates(date).is_none(),
+        "interval" => parse_exact_interval(date).is_none(),
+        _ => false,
+    }
+}
+
+fn exact_interval_readable(
+    start: DateTime<chrono::FixedOffset>,
+    end: DateTime<chrono::FixedOffset>,
+) -> String {
+    let start = start.with_timezone(&Local);
+    let end = end.with_timezone(&Local);
+    let same_day = start.date_naive() == end.date_naive();
+    let end_text = if same_day {
+        end.format("%H:%M:%S %:z").to_string()
+    } else {
+        end.format("%Y-%m-%d %H:%M:%S %:z").to_string()
+    };
+    format!("{} — {}", start.format("%Y-%m-%d %H:%M:%S %:z"), end_text)
+}
+
+/// Human-readable query bounds used by the metadata row and custom-period
+/// titles. Fixed and rolling periods use the exclusive end date exactly as
+/// upstream's `periodReadableRange`; date ranges display their inclusive end.
+fn readable_period_range(core: &CoreData, date: &str, period: &str) -> String {
+    if period == "interval" {
+        if let Some((start, end)) = parse_exact_interval(date) {
+            return exact_interval_readable(start, end);
+        }
+    }
+    if period == "range" {
+        if let Some((start, end)) = parse_range_dates(date) {
+            return format!("{}—{}", start.format("%Y-%m-%d"), end.format("%Y-%m-%d"));
+        }
+    }
+    let start = core.day_start.with_timezone(&Local).date_naive();
+    let exclusive_end = core.day_end.with_timezone(&Local).date_naive();
+    let end = if period == "all" || matches!(period, "range" | "interval") {
+        // Invalid custom periods fall back to a single day, whose readable
+        // metadata uses the same inclusive date at both ends.
+        exclusive_end - Duration::days(1)
+    } else {
+        exclusive_end
+    };
+    format!("{}—{}", start.format("%Y-%m-%d"), end.format("%Y-%m-%d"))
+}
+
 fn add_calendar_months(date: NaiveDate, months: i32) -> NaiveDate {
     use chrono::Datelike;
     let total = date.year() * 12 + (date.month() as i32 - 1) + months;
@@ -643,6 +763,42 @@ fn shift_date_with_week_start(
     forward: bool,
     start_of_week: &str,
 ) -> String {
+    let direction = if forward { 1 } else { -1 };
+    // Custom ranges move by their own inclusive length. When moving forward
+    // across today, upstream clips the destination end at today just as the
+    // range editor does.
+    if period == "range" {
+        if let Some((start, end)) = parse_range_dates(date) {
+            let days = (end - start).num_days() + 1;
+            let shifted_start = start + Duration::days(days * direction as i64);
+            let mut shifted_end = end + Duration::days(days * direction as i64);
+            let today = Local::now().date_naive();
+            if forward && shifted_start <= today && shifted_end > today {
+                shifted_end = today;
+            }
+            return format!(
+                "{}..{}",
+                shifted_start.format("%Y-%m-%d"),
+                shifted_end.format("%Y-%m-%d")
+            );
+        }
+        return date.to_string();
+    }
+    // Exact intervals move both bounds by their elapsed span, preserving the
+    // wall-clock offsets encoded in the route.
+    if period == "interval" {
+        if let Some((start, end)) = parse_exact_interval(date) {
+            let span = end - start;
+            let shifted_start = start + span * direction;
+            let shifted_end = end + span * direction;
+            return format!(
+                "{}..{}",
+                shifted_start.format("%Y-%m-%dT%H:%M:%S%:z"),
+                shifted_end.format("%Y-%m-%dT%H:%M:%S%:z")
+            );
+        }
+        return date.to_string();
+    }
     let Some(parsed) = parse_date(date) else {
         return date.to_string();
     };
@@ -652,7 +808,6 @@ fn shift_date_with_week_start(
     } else {
         parsed
     };
-    let direction = if forward { 1 } else { -1 };
     let shifted = match period {
         "week" => base + Duration::days(7 * direction as i64),
         "month" => add_calendar_months(base, direction),
@@ -662,6 +817,19 @@ fn shift_date_with_week_start(
         _ => base + Duration::days(direction as i64),
     };
     shifted.format("%Y-%m-%d").to_string()
+}
+
+fn next_navigation_is_future(date: &str, period: &str, start_of_week: &str) -> bool {
+    let next = shift_date_with_week_start(date, period, true, start_of_week);
+    if period == "interval" {
+        return parse_exact_interval(&next)
+            .is_some_and(|(start, _)| start.with_timezone(&Utc) >= Utc::now());
+    }
+    if period == "range" {
+        return parse_range_dates(&next)
+            .is_some_and(|(start, _)| start > Local::now().date_naive());
+    }
+    parse_date(&next).is_some_and(|next| next > Local::now().date_naive())
 }
 
 fn shows_period_navigation(period: &str) -> bool {
@@ -942,23 +1110,34 @@ fn query_usage(events: &[Event], key: &str) -> Vec<Usage> {
 }
 
 fn missing_watcher_note(t: AwTheme) -> El {
-    col()
+    row()
         .w_full()
         .radius(4.0)
-        .border(1.0, t.warning)
-        .fill(t.info)
-        .px(10.0)
-        .py(8.0)
-        .gap(4.0)
+        .border(1.0, crate::theme::rgb(255, 238, 186))
+        .fill(crate::theme::rgb(255, 243, 205))
+        .px(8.0)
+        .py(4.0)
+        .center_y()
+        .flex_wrap()
         .child(
-            text("This feature is missing data from a required watcher.")
-                .font(type_::BODY)
-                .color(t.text),
+            text("This feature is missing data from a required watcher. ")
+                .font(type_::LABEL)
+                .color(crate::theme::rgb(133, 100, 4)),
         )
         .child(
-            text("See the documentation on watchers: https://docs.activitywatch.net/en/latest/watchers.html")
+            text("documentation")
                 .font(type_::LABEL)
-                .color(t.text_muted),
+                .color(t.primary)
+                .key("missing-watcher-docs")
+                .role("link")
+                .label("documentation")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.open_url("https://docs.activitywatch.net/en/latest/watchers.html");
+                }),
         )
 }
 
@@ -1100,7 +1279,13 @@ fn category_period_barchart(core: &CoreData, classes: &[ClassRule], t: AwTheme) 
     let tick_color = crate::theme::rgb(102, 102, 102);
     let mut shape = Shape::new();
     let slot = PLOT_W / bucket_count.max(1) as f32;
-    let grid_lines = if bucket_count <= 24 { 12 } else { 6 };
+    let grid_lines = if hourly {
+        bucket_count
+    } else if bucket_count <= 24 {
+        12
+    } else {
+        6
+    };
     for step in 0..=grid_lines {
         let x = LEFT + step as f32 / grid_lines as f32 * PLOT_W;
         shape = shape.line([x, TOP], [x, TOP + PLOT_H], 0.7, LineCap::Butt, grid);
@@ -1245,8 +1430,9 @@ fn period_usage_ruler(core: &CoreData, t: AwTheme) -> El {
             let y = H * (101.0 - height_pct as f32) / 100.0;
             let h = H * (height_pct as f32 + 50.0) / 100.0;
             let color = if index == center { selected } else { normal };
-            shape = shape.fill(rect(x, y, bar_w, h), color).stroke_with(
-                rect(x, y, bar_w, h),
+            let bar_points = rounded_rect_points(x, y, bar_w, h, 3.0);
+            shape = shape.fill(bar_points.clone(), color).stroke_with(
+                bar_points,
                 true,
                 1.0,
                 LineCap::Butt,
@@ -1513,8 +1699,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
     let date = date.unwrap_or_else(|| today.clone());
     let Some(core) = core_or_empty(s) else {
-        let page =
-            page_card("page-activity", t).child(page_title(format!("Activity for {date}"), t));
+        let page = page_card("page-activity", t).child(activity_heading(date.clone(), t));
         return match &s.core {
             Load::Error(error) => page.child(
                 row()
@@ -1532,7 +1717,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ),
             ),
             _ => page.child(
-                text("Loading activity data…")
+                text("Loading...")
                     .font(type_::BODY)
                     .color(t.text_muted)
                     .mt(14.0),
@@ -1721,30 +1906,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let title_detail = match period.as_str() {
         "last7d" => "last 7 days".to_string(),
         "last30d" => "last 30 days".to_string(),
+        "range" | "interval" => readable_period_range(core, &date, &period),
+        "all" => "all time".to_string(),
         _ => friendly_period(&date, &period, start_of_week),
     };
-    let title = format!("Activity for {title_detail}");
-
     // Upstream `filters_set`: a category filter counts as one and switching
     // AFK filtering off counts as another. AFK exclusion is on by default.
     let filters_set = usize::from(state.filter_category.is_some()) + usize::from(!state.filter_afk);
 
-    let next_disabled = parse_date(&date).is_some_and(|d| {
-        parse_date(&shift_date_with_week_start(
-            &d.format("%Y-%m-%d").to_string(),
-            &period,
-            true,
-            start_of_week,
-        ))
-        .is_some_and(|next| next > Local::now().date_naive())
-    });
+    let next_disabled = next_navigation_is_future(&date, &period, start_of_week);
+    let invalid_range = invalid_period_date(&date, &period);
+    let query_range = readable_period_range(core, &date, &period);
 
     let mut root = page_card("page-activity", t).gap(0.0).child(
         row()
             .w_full()
             .items_baseline()
             .gap(12.0)
-            .child(page_title(title, t)),
+            .child(activity_heading(title_detail.clone(), t)),
     );
 
     let host_value: El = if selectable_hosts.len() <= 1 && !is_multidevice {
@@ -1765,7 +1944,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             })
     };
     let mut meta_row = row()
-        .wrap()
+        .flex_wrap()
         .gap(5.0)
         .mt(0.0)
         .center_y()
@@ -1839,6 +2018,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
     root = root.child(meta_row);
+    if period != "day" {
+        root = root.child(
+            row()
+                .flex_wrap()
+                .gap(5.0)
+                .center_y()
+                .child(text("Query range:").font(META_BOLD).color(t.text_muted))
+                .child(text(query_range.clone()).font(META).color(t.text_muted)),
+        );
+    }
 
     if state.host_selector_open && (selectable_hosts.len() > 1 || is_multidevice) {
         let mut menu = col()
@@ -1871,15 +2060,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 } else {
                     t.surface_muted
                 })
-                .child(
-                    text("All devices")
-                        .font(type_::LABEL)
-                        .color(if host_selection.all {
-                            Color::WHITE
-                        } else {
-                            t.text
-                        }),
-                )
+                .child({
+                    let color = if host_selection.all {
+                        Color::WHITE
+                    } else {
+                        t.text
+                    };
+                    row()
+                        .center_y()
+                        .gap(5.0)
+                        .child(icon(&LAYER_GROUP_ICON, 11.0).color(color))
+                        .child(text("All devices").font(type_::LABEL).color(color))
+                })
                 .on_press(set_activity_host(ALL_DEVICES.to_string())),
         );
         for device in selectable_hosts.clone() {
@@ -1894,6 +2086,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 device.clone(),
                 checked,
                 !disable_uncheck,
+                Some(if is_mobile_host(core, &device) {
+                    &MOBILE_ICON
+                } else {
+                    &DESKTOP_ICON
+                }),
                 t,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     let next = toggle_host_in_selection(
@@ -1939,6 +2136,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 format!("{device} (no data)"),
                 false,
                 false,
+                None,
                 t,
                 |_s, _tx| {},
             )));
@@ -2031,6 +2229,33 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
 
+    // The Host/Time active metadata group carries Bootstrap's `mb-3`; the
+    // controls begin below that 16px rhythm even when no query-range row is shown.
+    root = root.child(el().h(16.0));
+
+    if invalid_range {
+        root = root.child(
+            row()
+                .key("activity-invalid-range")
+                .w_full()
+                .mb(16.0)
+                .radius(4.0)
+                .fill(crate::theme::rgb(255, 243, 205))
+                .border(1.0, crate::theme::rgb(255, 238, 186))
+                .px(20.0)
+                .py(12.0)
+                .child(
+                    text(if period == "interval" {
+                        "Invalid time interval in URL, showing today instead."
+                    } else {
+                        "Invalid date range in URL, showing today instead."
+                    })
+                    .font(type_::BODY)
+                    .color(crate::theme::rgb(133, 100, 4)),
+                ),
+        );
+    }
+
     if let Some(message) = diagnostic {
         root = root.child(
             row()
@@ -2044,7 +2269,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .px(12.0)
                 .py(8.0)
                 .center_y()
-                .wrap()
+                .flex_wrap()
                 .child(
                     text(message)
                         .font(type_::BODY)
@@ -2080,9 +2305,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         "week" => "week",
         "month" => "month",
         "year" => "year",
-        "range" => "Custom range",
-        "interval" => "Exact interval",
-        "all" => "All time 🐌",
+        "range" => "custom range",
+        "interval" => "exact times",
+        "all" => "all time 🐌",
         _ => "",
     };
     let mut period_buttons = vec![
@@ -2239,12 +2464,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     ]);
     let mut controls = row()
         .w_full()
-        .wrap()
+        .flex_wrap()
         .mt(9.0)
         .center_y()
         .child(period_group.mr(4.0))
         .child(kebab.mr(8.0));
-    if shows_period_navigation(&period) {
+    if shows_period_navigation(&period) && !invalid_range {
         controls = controls.child(date_group);
     }
     root = root.child(controls.child(spacer()).child(actions_group));
@@ -2262,9 +2487,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ("week", "week"),
             ("month", "month"),
             ("year", "year"),
-            ("range", "Custom range"),
-            ("interval", "Exact interval"),
-            ("all", "All time 🐌"),
+            ("range", "custom range"),
+            ("interval", "exact times"),
+            ("all", "all time 🐌"),
         ] {
             let active = period == value;
             menu = menu.child(
@@ -2386,7 +2611,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     row()
                         .w_full()
                         .items_start()
-                        .wrap()
+                        .flex_wrap()
                         .gap(24.0)
                         .child(left)
                         .child(right),
@@ -2436,7 +2661,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(
                     row().w_full().center_y()
                         .child(
-                            row().wrap().center_y()
+                            row().flex_wrap().center_y()
                                 .child(
                                     text("High uncategorized time")
                                         .font(TextStyle::new(16.0, 700.0).lh(24.0))
@@ -2479,7 +2704,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         ),
                 )
                 .child(
-                    row().w_full().wrap().child(
+                    row().w_full().flex_wrap().child(
                         text(format!(
                             "You have a total of {} uncategorized time, that is {percent}% of all time {period_text}. You can address this by using the ",
                             format_duration(uncategorized_seconds)
@@ -3146,5 +3371,51 @@ mod tests {
         assert_eq!(friendly_period("2026-02-18", "week", "Monday"), "2026 W08");
         assert_eq!(friendly_period("2026-02-18", "month", "Monday"), "2026-02");
         assert_eq!(friendly_period("2026-02-18", "year", "Monday"), "2026");
+    }
+
+    #[test]
+    fn custom_range_navigation_shifts_the_whole_inclusive_range() {
+        assert_eq!(
+            shift_date_with_week_start("2026-02-10..2026-02-12", "range", false, "Monday"),
+            "2026-02-07..2026-02-09"
+        );
+        assert_eq!(
+            shift_date_with_week_start("2026-02-10..2026-02-12", "range", true, "Monday"),
+            "2026-02-13..2026-02-15"
+        );
+    }
+
+    #[test]
+    fn exact_interval_navigation_shifts_by_elapsed_span_and_preserves_offset() {
+        assert_eq!(
+            shift_date_with_week_start(
+                "2026-10-20T13:00:00+02:00..2026-10-20T14:30:00+02:00",
+                "interval",
+                true,
+                "Monday"
+            ),
+            "2026-10-20T14:30:00+02:00..2026-10-20T16:00:00+02:00"
+        );
+        assert_eq!(
+            shift_date_with_week_start(
+                "2026-10-20T13:00:00+02:00..2026-10-20T14:30:00+02:00",
+                "interval",
+                false,
+                "Monday"
+            ),
+            "2026-10-20T11:30:00+02:00..2026-10-20T13:00:00+02:00"
+        );
+    }
+
+    #[test]
+    fn malformed_custom_periods_are_invalid_without_affecting_fixed_periods() {
+        assert!(invalid_period_date("2026-02-12..2026-02-10", "range"));
+        assert!(invalid_period_date("not-a-range", "range"));
+        assert!(invalid_period_date(
+            "2026-10-20T14:00:00Z..2026-10-20T13:00:00Z",
+            "interval"
+        ));
+        assert!(!invalid_period_date("2026-02-10..2026-02-12", "range"));
+        assert!(!invalid_period_date("not-a-date", "day"));
     }
 }

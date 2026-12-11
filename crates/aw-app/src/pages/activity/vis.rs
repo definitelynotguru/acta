@@ -316,17 +316,18 @@ fn info(message: impl Into<String>, t: AwTheme) -> El {
 }
 
 fn warning(message: impl Into<String>, t: AwTheme) -> El {
+    let _ = t;
     col()
         .w_full()
         .radius(4.0)
-        .border(1.0, t.warning)
-        .fill(t.info)
-        .px(10.0)
-        .py(7.0)
+        .border(1.0, crate::theme::rgb(255, 238, 186))
+        .fill(crate::theme::rgb(255, 243, 205))
+        .px(8.0)
+        .py(4.0)
         .child(
             text(message.into())
-                .font(type_::BODY)
-                .color(t.text)
+                .font(type_::LABEL)
+                .color(crate::theme::rgb(133, 100, 4))
                 .wrap()
                 .w_full(),
         )
@@ -1605,14 +1606,21 @@ fn visualization_card(
             },
         ));
     }
-    col()
+    let mut card = col()
         .key(format!("vis-{view_id}-{index}-{}", element.kind))
-        .w(if large { 1088.0 } else { 340.0 })
-        .gap(8.0)
-        .child(title_row)
-        .child(visualization_body(
-            element, view_id, index, data, state, t, kit, overlays,
-        ))
+        .gap(8.0);
+    // Bootstrap's visualization columns occupy the full row for large
+    // visualizations and one third for small ones. The fixed desktop width is
+    // retained, but small cards may shrink once wrapping has put them alone
+    // on a narrow row.
+    if large {
+        card = card.w_full();
+    } else {
+        card = card.w(340.0).shrink().min_w(240.0);
+    }
+    card.child(title_row).child(visualization_body(
+        element, view_id, index, data, state, t, kit, overlays,
+    ))
 }
 
 fn visualization_available(kind: &str, data: &ActivityData<'_>) -> bool {
@@ -1673,7 +1681,7 @@ pub fn render_activity_view(
         .get("hideUnsupportedVisualizations")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut current_row = row().w_full().items_start().gap(32.0).wrap();
+    let mut current_row = row().w_full().items_start().gap(32.0).flex_wrap();
     let mut columns = 0usize;
     let mut row_count = 0usize;
     for (index, element) in view.elements.iter().enumerate() {
@@ -1684,7 +1692,7 @@ pub fn render_activity_view(
         if columns == 3 || (large && columns > 0) {
             out = out.child(current_row);
             out = out.child(el().h(45.0));
-            current_row = row().w_full().items_start().gap(32.0).wrap();
+            current_row = row().w_full().items_start().gap(32.0).flex_wrap();
             columns = 0;
             row_count += 1;
         }
@@ -1709,7 +1717,7 @@ pub fn render_activity_view(
             }));
             out = out.child(card);
             out = out.child(el().h(25.0));
-            current_row = row().w_full().items_start().gap(32.0).wrap();
+            current_row = row().w_full().items_start().gap(32.0).flex_wrap();
             columns = 0;
         } else {
             current_row = current_row.child(card);

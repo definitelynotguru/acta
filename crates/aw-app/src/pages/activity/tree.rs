@@ -90,13 +90,13 @@ pub fn build_tree(events: &[Categorized<'_>]) -> Vec<CatNode> {
 }
 
 fn checkbox(checked: bool, t: AwTheme) -> El {
-    let box_el = el().size(11.0, 11.0).radius(2.0).border(1.0, t.border);
+    let box_el = el().size(14.0, 14.0).radius(2.0).border(1.0, t.border);
     if checked {
         box_el.fill(t.primary).child(
             text("✓")
                 .font(type_::LABEL)
                 .color(Color::WHITE)
-                .absolute(1.0, -3.0),
+                .absolute(2.0, -3.0),
         )
     } else {
         box_el

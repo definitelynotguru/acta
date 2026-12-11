@@ -114,6 +114,7 @@ pub fn summary_bars(
                         .h(BAR_HEIGHT)
                         .radius(5.0)
                         .fill(color)
+                        .hover_fill(color.mix(crate::theme::rgb(0, 0, 0), 0.1))
                         .absolute(0.0, 0.0),
                 )
                 .child(
@@ -142,7 +143,7 @@ pub fn summary_bars(
     if no_visible_rows {
         list = list.child(
             el().w_full().h(100.0).child(
-                text("(no data)")
+                text("No data")
                     .font(TextStyle::new(20.0, 400.0).lh(24.0))
                     .color(crate::theme::rgb(153, 153, 153))
                     .absolute(0.0, 4.0),
