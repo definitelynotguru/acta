@@ -3,7 +3,7 @@ pub mod util;
 use std::path::PathBuf;
 
 use crate::theme::awtype as type_;
-use aw_models::Bucket;
+use aw_models::{Bucket, Event};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, ScrollSpec, Tx, col, el, hairline, icon, row, spacer, text,
 };
@@ -47,6 +47,14 @@ static EXCLAMATION_TRIANGLE: Icon = Icon::svg(
     "exclamation-triangle",
     r#"<svg viewBox="0 0 576 512"><path d="M569.5 440c18.5 32-4.7 72-41.6 72h-479.9c-36.9 0-60-40.1-41.6-72l239.9-416c18.5-32 64.7-32 83.2 0zM288 354c-25.4 0-46 20.6-46 46s20.6 46 46 46 46-20.6 46-46-20.6-46-46-46zM244.3 188.7l7.4 136c0.3 6.4 5.6 11.3 12 11.3h48.5c6.4 0 11.6-5 12-11.3l7.4-136c0.4-6.9-5.1-12.7-12-12.7h-63.4c-6.9 0-12.4 5.8-12 12.7z" fill="currentColor"/></svg>"#,
 );
+static CHECK: Icon = Icon::svg(
+    "check",
+    r#"<svg viewBox="0 0 512 512"><path d="M173.9 439.4l-166.4-166.4c-10-10-10-26.2 0-36.2l36.2-36.2c10-10 26.2-10 36.2 0l112.1 112.1 240.1-240.1c10-10 26.2-10 36.2 0l36.2 36.2c10 10 10 26.2 0 36.2l-294.4 294.4c-10 10-26.2 10-36.2 0z" fill="currentColor"/></svg>"#,
+);
+static INFO_CIRCLE: Icon = Icon::svg(
+    "info-circle",
+    r#"<svg viewBox="0 0 512 512"><path d="M256 8C119 8 8 119.1 8 256c0 137 111 248 248 248s248-111 248-248C504 119.1 393 8 256 8zm0 110c23.2 0 42 18.8 42 42s-18.8 42-42 42-42-18.8-42-42 18.8-42 42-42zm56 254c0 6.6-5.4 12-12 12h-88c-6.6 0-12-5.4-12-12v-24c0-6.6 5.4-12 12-12h12v-64h-12c-6.6 0-12-5.4-12-12v-24c0-6.6 5.4-12 12-12h64c6.6 0 12 5.4 12 12v100h12c6.6 0 12 5.4 12 12v24z" fill="currentColor"/></svg>"#,
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportKind {
@@ -87,6 +95,7 @@ pub enum DeleteRequest {
     },
     Host {
         generation: u64,
+        selection_id: u64,
         server_url: String,
         hostname: String,
         bucket_ids: Vec<String>,
@@ -99,6 +108,45 @@ impl DeleteRequest {
             Self::Bucket { generation, .. } | Self::Host { generation, .. } => *generation,
         }
     }
+}
+
+/// Completion of a destructive bucket mutation. Host deletion carries the
+/// acknowledgements that arrived before a later failure: upstream removes
+/// those rows from the retry selection instead of deleting them twice.
+pub enum DeleteAnswer {
+    Bucket(Result<(), String>),
+    Host {
+        deleted: Vec<String>,
+        error: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BucketToolPicker {
+    Validate,
+    MergeFrom,
+    MergeTo,
+}
+
+/// Identity of one bucket-events request made by the validation/merge tools.
+pub struct BucketToolEventsAnswer {
+    pub picker: BucketToolPicker,
+    pub generation: u64,
+    pub bucket_id: String,
+}
+
+pub struct MergeInsertAnswer {
+    pub generation: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ValidationAnalysis {
+    /// `(first, second)` event indices in the validated bucket's event array.
+    pub overlaps: Vec<(usize, usize)>,
+    pub duplicates: Vec<(usize, usize)>,
+    pub zero_duration: Vec<usize>,
+    pub overlap_ms: f64,
+    pub overlap_same_data_ms: f64,
 }
 
 #[derive(Default)]
@@ -128,15 +176,51 @@ pub struct State {
     /// Background write of the generated export to the path chosen in the
     /// save dialog.
     pub export_write_loader: Latest<(ExportWriteRequest, Result<(), String>)>,
-    /// Background single-bucket or host-wide delete. Host deletion preserves
-    /// upstream partial-failure semantics by attempting every selected bucket.
-    pub delete_loader: Latest<(DeleteRequest, Result<(), String>)>,
+    /// Background single-bucket or host-wide delete.
+    pub delete_loader: Latest<(DeleteRequest, DeleteAnswer)>,
     pub import_generation: u64,
     pub export_generation: u64,
     pub delete_generation: u64,
+    /// Identity of the modal selection. A deletion can outlive dismissal, so
+    /// its late answer must not close or rewrite a freshly reopened selection.
+    pub delete_host_selection_generation: u64,
+
+    // Development-only bucket validation/merge tools (upstream `aw-devonly`).
+    pub bucket_tools_hidden: bool,
+    pub validate_bucket: Option<String>,
+    pub validate_events: Option<Vec<Event>>,
+    pub validate_loaded: Option<String>,
+    pub validate_error: Option<String>,
+    pub validate_analysis: Option<ValidationAnalysis>,
+    pub validate_open_duplicates: bool,
+    pub validate_open_overlaps: bool,
+    pub validate_open_zero: bool,
+    pub validate_events_loader: Latest<(BucketToolEventsAnswer, Result<Vec<Event>, String>)>,
+    pub validate_events_generation: u64,
+    pub merge_from: Option<String>,
+    pub merge_to: Option<String>,
+    pub merge_events_from: Option<Vec<Event>>,
+    pub merge_events_to: Option<Vec<Event>>,
+    pub merge_loaded_from: Option<String>,
+    pub merge_loaded_to: Option<String>,
+    pub merge_error_from: Option<String>,
+    pub merge_error_to: Option<String>,
+    /// `(from index, to index)` pairs, computed only when both selections are
+    /// fully loaded, as upstream's `inputsLoaded` gate requires.
+    pub merge_overlaps: Option<Vec<(usize, usize)>>,
+    pub merge_from_events_loader: Latest<(BucketToolEventsAnswer, Result<Vec<Event>, String>)>,
+    pub merge_to_events_loader: Latest<(BucketToolEventsAnswer, Result<Vec<Event>, String>)>,
+    pub merge_from_generation: u64,
+    pub merge_to_generation: u64,
+    pub merge_insert_loader: Latest<(MergeInsertAnswer, Result<(), String>)>,
+    pub merge_insert_generation: u64,
+    pub merge_insert_busy: bool,
+    /// Local mutation error stand-in for upstream's global ErrorBoundary.
+    pub merge_insert_error: Option<String>,
 }
 
 pub struct DeleteHost {
+    pub selection_id: u64,
     pub hostname: String,
     pub bucket_ids: Vec<String>,
     pub error: Option<String>,
@@ -345,12 +429,14 @@ fn group_devices(core: &crate::model::CoreData) -> Vec<DeviceGroup> {
     // missing timestamps before dated devices in descending order. Dated
     // devices still sort newest first, and Rust's stable sort preserves the
     // id-ordered first-seen device order for exact ties.
-    devices.sort_by(|left, right| match (left.last_updated, right.last_updated) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Less,
-        (Some(_), None) => std::cmp::Ordering::Greater,
-        (Some(left), Some(right)) => right.cmp(&left),
-    });
+    devices.sort_by(
+        |left, right| match (left.last_updated, right.last_updated) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (Some(left), Some(right)) => right.cmp(&left),
+        },
+    );
     if let Some(pos) = devices.iter().position(|d| d.group_key == core.hostname) {
         let current = devices.remove(pos);
         devices.insert(0, current);
@@ -364,6 +450,459 @@ fn upstream_android_bucket(bucket: &Bucket) -> bool {
     // Buckets.vue uses that same availability value to choose the mobile icon.
     (bucket._type == "currentwindow" && bucket.id.starts_with("aw-watcher-android"))
         || (bucket._type == "app" && bucket.id.starts_with("aw-import-screentime"))
+}
+
+// ---------- BucketValidate/BucketMerge event analysis ----------
+
+fn event_start_ms(event: &Event) -> f64 {
+    event.timestamp.timestamp_millis() as f64
+}
+
+fn event_duration_ms(event: &Event) -> f64 {
+    event
+        .duration
+        .num_nanoseconds()
+        .map(|nanos| nanos as f64 / 1_000_000.0)
+        .unwrap_or_else(|| event.duration.num_milliseconds() as f64)
+}
+
+fn event_end_ms(event: &Event) -> f64 {
+    event_start_ms(event) + event_duration_ms(event)
+}
+
+#[derive(Clone, Copy)]
+struct EventBound {
+    start_ms: f64,
+    end_ms: f64,
+    index: usize,
+}
+
+fn event_bound(index: usize, event: &Event) -> Option<EventBound> {
+    let start_ms = event_start_ms(event);
+    let end_ms = event_end_ms(event);
+    // Upstream drops empty and reversed intervals before the sweep.
+    (start_ms < end_ms).then_some(EventBound {
+        start_ms,
+        end_ms,
+        index,
+    })
+}
+
+fn sorted_bounds(events: &[Event]) -> Vec<EventBound> {
+    let mut bounds: Vec<EventBound> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| event_bound(index, event))
+        .collect();
+    bounds.sort_by(|left, right| {
+        left.start_ms
+            .partial_cmp(&right.start_ms)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    bounds
+}
+
+fn bounds_intersect(left: EventBound, right: EventBound) -> bool {
+    left.start_ms < left.end_ms
+        && right.start_ms < right.end_ms
+        && left.start_ms < right.end_ms
+        && right.start_ms < left.end_ms
+}
+
+fn drop_ended(active: &mut Vec<EventBound>, now_ms: f64) {
+    active.retain(|bound| bound.end_ms > now_ms);
+}
+
+/// Port of upstream `overlappingEvents`, returning original event indices in
+/// the same pair order as the JavaScript sweep. `same_list` selects the
+/// self-comparison mode that never pairs an event with itself.
+fn overlapping_event_indices(
+    events1: &[Event],
+    events2: &[Event],
+    same_list: bool,
+) -> Vec<(usize, usize)> {
+    let sorted1 = sorted_bounds(events1);
+    let mut overlapping = Vec::new();
+    let mut active1: Vec<EventBound> = Vec::new();
+
+    if same_list {
+        for current in sorted1 {
+            drop_ended(&mut active1, current.start_ms);
+            for other in active1.iter().copied() {
+                if bounds_intersect(other, current) {
+                    overlapping.push((other.index, current.index));
+                }
+            }
+            active1.push(current);
+        }
+        return overlapping;
+    }
+
+    let sorted2 = sorted_bounds(events2);
+    let mut active2: Vec<EventBound> = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    while i < sorted1.len() || j < sorted2.len() {
+        let take_first =
+            j >= sorted2.len() || (i < sorted1.len() && sorted1[i].start_ms <= sorted2[j].start_ms);
+        let current = if take_first {
+            let current = sorted1[i];
+            i += 1;
+            current
+        } else {
+            let current = sorted2[j];
+            j += 1;
+            current
+        };
+
+        if take_first {
+            drop_ended(&mut active2, current.start_ms);
+            for other in active2.iter().copied() {
+                if bounds_intersect(current, other) {
+                    overlapping.push((current.index, other.index));
+                }
+            }
+            active1.push(current);
+        } else {
+            drop_ended(&mut active1, current.start_ms);
+            for other in active1.iter().copied() {
+                if bounds_intersect(current, other) {
+                    overlapping.push((other.index, current.index));
+                }
+            }
+            active2.push(current);
+        }
+    }
+    overlapping
+}
+
+fn overlap_width_ms(first: &Event, second: &Event) -> f64 {
+    let start = event_start_ms(first).max(event_start_ms(second));
+    let end = event_end_ms(first).min(event_end_ms(second));
+    end - start
+}
+
+/// Deep equality with JavaScript's single number type. JSON parsing in the
+/// upstream browser has already collapsed integral and floating spellings
+/// (`1` and `1.0`) and rounded large integers to IEEE-754 doubles; Rust's
+/// serde representation still distinguishes those spellings, so numeric
+/// leaves must compare as doubles for lodash-equivalent validation results.
+fn json_js_equal(left: &serde_json::Value, right: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(left, right)| json_js_equal(left, right))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left.iter().all(|(key, left_value)| {
+                    right
+                        .get(key)
+                        .is_some_and(|right_value| json_js_equal(left_value, right_value))
+                })
+        }
+        _ => left == right,
+    }
+}
+
+fn event_data_js_equal(left: &Event, right: &Event) -> bool {
+    let left = serde_json::Value::Object(left.data.clone());
+    let right = serde_json::Value::Object(right.data.clone());
+    json_js_equal(&left, &right)
+}
+
+fn analyze_validation_events(events: &[Event]) -> ValidationAnalysis {
+    let overlaps = overlapping_event_indices(events, events, true);
+    let mut analysis = ValidationAnalysis {
+        overlaps,
+        ..ValidationAnalysis::default()
+    };
+    analysis.duplicates = analysis
+        .overlaps
+        .iter()
+        .copied()
+        .filter(|(first, second)| {
+            let first = &events[*first];
+            let second = &events[*second];
+            first.timestamp == second.timestamp
+                && event_end_ms(first) == event_end_ms(second)
+                && event_data_js_equal(first, second)
+        })
+        .collect();
+    analysis.overlap_ms = analysis
+        .overlaps
+        .iter()
+        .map(|(first, second)| overlap_width_ms(&events[*first], &events[*second]))
+        .sum();
+    analysis.overlap_same_data_ms = analysis
+        .overlaps
+        .iter()
+        .filter(|(first, second)| event_data_js_equal(&events[*first], &events[*second]))
+        .map(|(first, second)| overlap_width_ms(&events[*first], &events[*second]))
+        .sum();
+    analysis.zero_duration = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| (event.duration == chrono::Duration::zero()).then_some(index))
+        .collect();
+    analysis
+}
+
+fn all_bucket_events(server_url: &str, bucket_id: &str) -> Result<Vec<Event>, String> {
+    crate::api::client_for(server_url)?
+        .get_events(bucket_id, None, None, None)
+        .map_err(|err| err.to_string())
+}
+
+fn merge_inputs_loaded(state: &State) -> bool {
+    state.merge_from.is_some()
+        && state.merge_to.is_some()
+        && state.loaded_merge_from_matches()
+        && state.loaded_merge_to_matches()
+        && state.merge_events_from.is_some()
+        && state.merge_events_to.is_some()
+}
+
+impl State {
+    fn loaded_merge_from_matches(&self) -> bool {
+        self.merge_from.is_some() && self.loaded_merge_from_matches_selection()
+    }
+
+    fn loaded_merge_from_matches_selection(&self) -> bool {
+        self.loaded_from() == self.merge_from.as_deref()
+    }
+
+    fn loaded_from(&self) -> Option<&str> {
+        self.merge_loaded_from.as_deref()
+    }
+
+    fn loaded_merge_to_matches(&self) -> bool {
+        self.merge_to.is_some() && self.merge_loaded_to.as_deref() == self.merge_to.as_deref()
+    }
+}
+
+fn recompute_merge_overlaps(state: &mut State) {
+    let overlaps = if merge_inputs_loaded(state) {
+        let events_from = state.merge_events_from.as_ref().expect("loaded events");
+        let events_to = state.merge_events_to.as_ref().expect("loaded events");
+        // The two upstream arrays are distinct request results even when both
+        // selections name the same bucket, so this is always cross-list mode.
+        Some(overlapping_event_indices(events_from, events_to, false))
+    } else {
+        None
+    };
+    state.merge_overlaps = overlaps;
+}
+
+fn merge_selection_valid(state: &State) -> bool {
+    state.merge_from.is_some()
+        && state.merge_to.is_some()
+        && state.merge_from != state.merge_to
+        && merge_inputs_loaded(state)
+        && state
+            .merge_overlaps
+            .as_ref()
+            .is_some_and(|overlaps| overlaps.is_empty())
+}
+
+fn start_tool_events_load(s: &mut AppState, picker: BucketToolPicker, bucket_id: String) {
+    let (generation, server_url) = {
+        let state = &mut s.pages.buckets;
+        let generation = match picker {
+            BucketToolPicker::Validate => {
+                let generation = next_generation(&mut state.validate_events_generation);
+                state.validate_events = None;
+                state.validate_loaded = None;
+                state.validate_error = None;
+                state.validate_analysis = None;
+                generation
+            }
+            BucketToolPicker::MergeFrom => {
+                let generation = next_generation(&mut state.merge_from_generation);
+                state.merge_events_from = None;
+                state.merge_loaded_from = None;
+                state.merge_error_from = None;
+                state.merge_overlaps = None;
+                generation
+            }
+            BucketToolPicker::MergeTo => {
+                let generation = next_generation(&mut state.merge_to_generation);
+                state.merge_events_to = None;
+                state.merge_loaded_to = None;
+                state.merge_error_to = None;
+                state.merge_overlaps = None;
+                generation
+            }
+        };
+        (generation, s.server_url.clone())
+    };
+    let loader = match picker {
+        BucketToolPicker::Validate => &s.pages.buckets.validate_events_loader,
+        BucketToolPicker::MergeFrom => &s.pages.buckets.merge_from_events_loader,
+        BucketToolPicker::MergeTo => &s.pages.buckets.merge_to_events_loader,
+    };
+    loader.request(
+        (picker, generation, server_url, bucket_id),
+        |(picker, generation, server_url, bucket_id)| {
+            let result = all_bucket_events(&server_url, &bucket_id);
+            (
+                BucketToolEventsAnswer {
+                    picker,
+                    generation,
+                    bucket_id,
+                },
+                result,
+            )
+        },
+    );
+}
+
+fn choose_tool_bucket(s: &mut AppState, picker: BucketToolPicker, bucket_id: String) {
+    s.pages.buckets.open_menu = None;
+    let unchanged = {
+        let state = &s.pages.buckets;
+        match picker {
+            BucketToolPicker::Validate => {
+                state.validate_bucket.as_deref() == Some(bucket_id.as_str())
+            }
+            BucketToolPicker::MergeFrom => state.merge_from.as_deref() == Some(bucket_id.as_str()),
+            BucketToolPicker::MergeTo => state.merge_to.as_deref() == Some(bucket_id.as_str()),
+        }
+    };
+    if unchanged {
+        return;
+    }
+    match picker {
+        BucketToolPicker::Validate => s.pages.buckets.validate_bucket = Some(bucket_id.clone()),
+        BucketToolPicker::MergeFrom => s.pages.buckets.merge_from = Some(bucket_id.clone()),
+        BucketToolPicker::MergeTo => s.pages.buckets.merge_to = Some(bucket_id.clone()),
+    }
+    start_tool_events_load(s, picker, bucket_id);
+}
+
+/// Applies one tool events answer. Central polling owns the `Latest::take`
+/// side; keeping generation checks here makes late answers testable and safe.
+pub(crate) fn apply_tool_events_answer(
+    s: &mut AppState,
+    answer: BucketToolEventsAnswer,
+    result: Result<Vec<Event>, String>,
+) {
+    let state = &mut s.pages.buckets;
+    match answer.picker {
+        BucketToolPicker::Validate => {
+            if answer.generation != state.validate_events_generation {
+                return;
+            }
+            match result {
+                Ok(events) => {
+                    state.validate_analysis = Some(analyze_validation_events(&events));
+                    state.validate_events = Some(events);
+                    state.validate_loaded = Some(answer.bucket_id);
+                    state.validate_error = None;
+                }
+                Err(error) => {
+                    state.validate_events = None;
+                    state.validate_loaded = None;
+                    state.validate_analysis = None;
+                    state.validate_error = Some(error);
+                }
+            }
+        }
+        BucketToolPicker::MergeFrom => {
+            if answer.generation != state.merge_from_generation {
+                return;
+            }
+            match result {
+                Ok(events) => {
+                    state.merge_events_from = Some(events);
+                    state.merge_loaded_from = Some(answer.bucket_id);
+                    state.merge_error_from = None;
+                }
+                Err(error) => {
+                    state.merge_events_from = None;
+                    state.merge_loaded_from = None;
+                    state.merge_error_from = Some(error);
+                }
+            }
+            recompute_merge_overlaps(state);
+        }
+        BucketToolPicker::MergeTo => {
+            if answer.generation != state.merge_to_generation {
+                return;
+            }
+            match result {
+                Ok(events) => {
+                    state.merge_events_to = Some(events);
+                    state.merge_loaded_to = Some(answer.bucket_id);
+                    state.merge_error_to = None;
+                }
+                Err(error) => {
+                    state.merge_events_to = None;
+                    state.merge_loaded_to = None;
+                    state.merge_error_to = Some(error);
+                }
+            }
+            recompute_merge_overlaps(state);
+        }
+    }
+}
+
+fn begin_merge_insert(s: &mut AppState) {
+    // BucketMerge.vue has no busy/loading state: every click whose selections
+    // currently validate starts an insertion request. `Latest` can only make
+    // the newest response authoritative; truly parallel response accounting is
+    // the same central scheduler limitation as concurrent imports/exports.
+    let ready = merge_selection_valid(&s.pages.buckets);
+    if !ready {
+        return;
+    }
+    let (generation, server_url, bucket_to, events) = {
+        let state = &mut s.pages.buckets;
+        let generation = next_generation(&mut state.merge_insert_generation);
+        state.merge_insert_busy = true;
+        state.merge_insert_error = None;
+        (
+            generation,
+            s.server_url.clone(),
+            state.merge_to.clone().expect("validated merge target"),
+            state
+                .merge_events_from
+                .clone()
+                .expect("validated merge events"),
+        )
+    };
+    s.pages.buckets.merge_insert_loader.request(
+        (generation, server_url, bucket_to, events),
+        |(generation, server_url, bucket_to, events)| {
+            let result = crate::api::client_for(&server_url).and_then(|client| {
+                client
+                    .insert_events(&bucket_to, events)
+                    .map_err(|err| err.to_string())
+            });
+            (MergeInsertAnswer { generation }, result)
+        },
+    );
+}
+
+pub(crate) fn apply_merge_insert_answer(
+    s: &mut AppState,
+    answer: MergeInsertAnswer,
+    result: Result<(), String>,
+) {
+    if answer.generation != s.pages.buckets.merge_insert_generation {
+        return;
+    }
+    let state = &mut s.pages.buckets;
+    state.merge_insert_busy = false;
+    // Upstream reports insertion failures through its global ErrorBoundary and
+    // leaves the tool selections untouched on success. Acta has no page-local
+    // boundary seam, so the error is kept beside the destructive action.
+    state.merge_insert_error = result.err();
 }
 
 fn run_checks(device: &DeviceGroup) -> Vec<String> {
@@ -552,7 +1091,10 @@ fn device_card(
                     t,
                     move |s: &mut AppState, _tx: &mut Tx| {
                         s.pages.buckets.open_menu = None;
+                        let selection_id =
+                            next_generation(&mut s.pages.buckets.delete_host_selection_generation);
                         s.pages.buckets.confirm_delete_host = Some(DeleteHost {
+                            selection_id,
                             hostname: host.clone(),
                             bucket_ids: ids.clone(),
                             error: None,
@@ -746,10 +1288,9 @@ fn next_generation(value: &mut u64) -> u64 {
 
 fn start_export(s: &mut AppState, filename: String, kind: ExportKind) {
     let state = &mut s.pages.buckets;
-    if state.exporting || state.export_loader.is_pending() || state.export_write_loader.is_pending()
-    {
-        return;
-    }
+    // Upstream counts overlapping exports rather than disabling per-bucket
+    // menu actions. `Latest` still makes the newest UI flow authoritative;
+    // true parallel response tracking is a central scheduler seam.
     let generation = next_generation(&mut state.export_generation);
     state.exporting = true;
     state.export_error = None;
@@ -856,9 +1397,9 @@ pub(crate) fn apply_export_write_answer(
 
 fn import_file(s: &mut AppState, path: &std::path::Path) {
     let state = &mut s.pages.buckets;
-    if state.importing || state.import_loader.is_pending() {
-        return;
-    }
+    // Upstream's file input stays live while a prior import is in flight. A
+    // newer pick supersedes the UI generation; the server remains the
+    // authority for malformed content rather than any local pre-validation.
     let generation = next_generation(&mut state.import_generation);
     state.importing = true;
     state.import_success = false;
@@ -907,21 +1448,43 @@ pub(crate) fn apply_import_answer(
     }
 }
 
+fn delete_host_sequential(server_url: &str, bucket_ids: &[String]) -> DeleteAnswer {
+    let mut deleted = Vec::new();
+    for bucket_id in bucket_ids {
+        match util::delete_bucket(server_url, bucket_id) {
+            Ok(()) => deleted.push(bucket_id.clone()),
+            // Upstream's awaited loop rejects at the first failed DELETE: later
+            // buckets are not attempted, while prior acknowledgements remain
+            // removed from the retry selection.
+            Err(error) => {
+                return DeleteAnswer::Host {
+                    deleted,
+                    error: Some(error),
+                };
+            }
+        }
+    }
+    DeleteAnswer::Host {
+        deleted,
+        error: None,
+    }
+}
+
 fn start_delete_mutation(s: &mut AppState, request: DeleteRequest) {
     s.pages.buckets.delete_loader.request(request, |request| {
-        let result = match &request {
+        let answer = match &request {
             DeleteRequest::Bucket {
                 server_url,
                 bucket_id,
                 ..
-            } => util::delete_bucket(server_url, bucket_id),
+            } => DeleteAnswer::Bucket(util::delete_bucket(server_url, bucket_id)),
             DeleteRequest::Host {
                 server_url,
                 bucket_ids,
                 ..
-            } => util::delete_buckets(server_url, bucket_ids),
+            } => delete_host_sequential(server_url, bucket_ids),
         };
-        (request, result)
+        (request, answer)
     });
 }
 
@@ -945,19 +1508,24 @@ fn begin_delete_host(s: &mut AppState) {
     if s.pages.buckets.delete_loader.is_pending() {
         return;
     }
-    let (hostname, bucket_ids) = {
+    let (selection_id, hostname, bucket_ids) = {
         let Some(selection) = s.pages.buckets.confirm_delete_host.as_mut() else {
             return;
         };
         selection.deleting = true;
         selection.error = None;
-        (selection.hostname.clone(), selection.bucket_ids.clone())
+        (
+            selection.selection_id,
+            selection.hostname.clone(),
+            selection.bucket_ids.clone(),
+        )
     };
     let generation = next_generation(&mut s.pages.buckets.delete_generation);
     start_delete_mutation(
         s,
         DeleteRequest::Host {
             generation,
+            selection_id,
             server_url: s.server_url.clone(),
             hostname,
             bucket_ids,
@@ -965,19 +1533,15 @@ fn begin_delete_host(s: &mut AppState) {
     );
 }
 
-pub(crate) fn apply_delete_answer(
-    s: &mut AppState,
-    request: DeleteRequest,
-    result: Result<(), String>,
-) {
+pub(crate) fn apply_delete_answer(s: &mut AppState, request: DeleteRequest, answer: DeleteAnswer) {
     // A delete that was superseded may already have reached the server. Its UI
     // answer is stale, but refreshing the catalogue is not a rollback.
     s.force_refresh = true;
     if request.generation() != s.pages.buckets.delete_generation {
         return;
     }
-    match request {
-        DeleteRequest::Bucket { .. } => match result {
+    match (request, answer) {
+        (DeleteRequest::Bucket { .. }, DeleteAnswer::Bucket(result)) => match result {
             Ok(()) => {
                 s.pages.buckets.delete_bucket_error = None;
                 s.pages.buckets.confirm_delete_bucket = None;
@@ -989,17 +1553,32 @@ pub(crate) fn apply_delete_answer(
                 s.pages.buckets.delete_bucket_error = Some(err);
             }
         },
-        DeleteRequest::Host { .. } => match result {
-            Ok(()) => {
-                s.pages.buckets.confirm_delete_host = None;
+        (DeleteRequest::Host { selection_id, .. }, DeleteAnswer::Host { deleted, error }) => {
+            let Some(selection) = s.pages.buckets.confirm_delete_host.as_mut() else {
+                return;
+            };
+            if selection.selection_id != selection_id {
+                return;
             }
-            Err(error) => {
-                if let Some(selection) = s.pages.buckets.confirm_delete_host.as_mut() {
+            if !deleted.is_empty() {
+                selection
+                    .bucket_ids
+                    .retain(|bucket_id| !deleted.contains(bucket_id));
+            }
+            match error {
+                None => {
+                    s.pages.buckets.confirm_delete_host = None;
+                }
+                Some(error) => {
+                    let Some(selection) = s.pages.buckets.confirm_delete_host.as_mut() else {
+                        return;
+                    };
                     selection.deleting = false;
                     selection.error = Some(error);
                 }
             }
-        },
+        }
+        _ => {}
     }
 }
 
@@ -1144,6 +1723,625 @@ fn rgb_hex(_t: AwTheme, r: u8, g: u8, b: u8) -> Color {
     crate::theme::rgb(r, g, b)
 }
 
+// ---------- Development-only bucket tool UI ----------
+
+fn tool_bucket_select(
+    picker: BucketToolPicker,
+    label: &'static str,
+    selected: Option<&str>,
+    options: &[String],
+    open_menu: Option<&str>,
+    t: AwTheme,
+) -> El {
+    let menu_id = match picker {
+        BucketToolPicker::Validate => "tool-select-validate",
+        BucketToolPicker::MergeFrom => "tool-select-merge-from",
+        BucketToolPicker::MergeTo => "tool-select-merge-to",
+    };
+    let enabled = !options.is_empty();
+    let shown = selected.unwrap_or("");
+    let open = open_menu == Some(menu_id);
+    let mut button = el()
+        .key(format!("{menu_id}-button"))
+        .role("combobox")
+        .label(label)
+        .focusable(enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .w_full()
+        .h(31.0)
+        .center_y()
+        .px(8.0)
+        .radius(4.0)
+        .fill(if enabled {
+            t.surface
+        } else {
+            rgb_hex(t, 233, 236, 239)
+        })
+        .border(1.0, rgb_hex(t, 206, 212, 218))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(shown.to_string())
+                        .font(type_::SMALL)
+                        .color(if enabled { t.text } else { t.text_muted })
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(text("▾").font(type_::SMALL).color(t.text_muted)),
+        );
+    if enabled {
+        button = button.focus_on_press().press_on_return().on_press(
+            move |s: &mut AppState, _tx: &mut Tx| {
+                let state = &mut s.pages.buckets;
+                state.open_menu = if state.open_menu.as_deref() == Some(menu_id) {
+                    None
+                } else {
+                    Some(menu_id.to_string())
+                };
+            },
+        );
+    }
+
+    let mut wrapper = el().key(menu_id).w_full().h(31.0).child(button);
+    if open {
+        let height = (options.len() as f32 * 25.0).min(200.0).max(25.0);
+        let mut panel = col()
+            .key(format!("{menu_id}-popup"))
+            .role("listbox")
+            .label(label)
+            .pin(Some(0.0), Some(31.0), Some(0.0), None)
+            .h(height)
+            .py(3.0)
+            .radius(4.0)
+            .fill(t.surface)
+            .border(1.0, rgb_hex(t, 173, 181, 189));
+        if options.len() as f32 * 25.0 > 200.0 {
+            panel = panel.scroll(ScrollSpec::default());
+        }
+        for option in options {
+            let option_id = option.clone();
+            let selected_option = selected == Some(option.as_str());
+            panel = panel.child(
+                el().key(format!("{menu_id}-option-{option}"))
+                    .role("option")
+                    .label(option.clone())
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .h(25.0)
+                    .center_y()
+                    .px(12.0)
+                    .fill(if selected_option {
+                        rgb_hex(t, 226, 230, 234)
+                    } else {
+                        t.surface
+                    })
+                    .hover_fill(rgb_hex(t, 240, 241, 243))
+                    .child(
+                        text(option.clone())
+                            .font(type_::SMALL)
+                            .color(t.text)
+                            .truncate(),
+                    )
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        choose_tool_bucket(s, picker, option_id.clone());
+                    }),
+            );
+        }
+        wrapper = wrapper.child(panel);
+    }
+    wrapper
+}
+
+fn tool_error(key: &'static str, error: &str, t: AwTheme) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .mt(8.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(4.0)
+        .fill(rgb_hex(t, 248, 215, 218))
+        .border(1.0, rgb_hex(t, 245, 198, 203))
+        .child(
+            text(error.to_string())
+                .font(type_::SMALL)
+                .color(rgb_hex(t, 114, 28, 36))
+                .w_full()
+                .wrap(),
+        )
+}
+
+fn iso_millis_z(timestamp: chrono::DateTime<chrono::Utc>) -> String {
+    timestamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+/// Browser `Date#toString()` shape used by BucketMerge's interpolation.
+/// ICU's parenthesized full timezone display name is not available from
+/// chrono's `Local`, but the weekday/date/time/GMT-offset portion is exact.
+fn js_date_to_string(timestamp: chrono::DateTime<chrono::Utc>) -> String {
+    timestamp
+        .with_timezone(&chrono::Local)
+        .format("%a %b %d %Y %H:%M:%S GMT%z")
+        .to_string()
+}
+
+fn js_event_id(id: Option<i64>) -> String {
+    // Vue renders an undefined event id as an empty interpolation.
+    id.map(|id| id.to_string()).unwrap_or_default()
+}
+
+fn json_compact(value: &serde_json::Map<String, serde_json::Value>) -> String {
+    serde_json::Value::Object(value.clone()).to_string()
+}
+
+#[derive(Clone, Copy)]
+enum ValidateSection {
+    Duplicates,
+    Overlaps,
+    Zero,
+}
+
+fn validation_disclosure(
+    key: &'static str,
+    section: ValidateSection,
+    open: bool,
+    status_icon: &'static Icon,
+    status_color: Color,
+    summary: String,
+    details: Vec<El>,
+    t: AwTheme,
+) -> El {
+    let mut summary_button = row()
+        .key(key)
+        .role("button")
+        .label(summary.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .py(3.0)
+        .child(
+            text(if open { "▾" } else { "▸" })
+                .font(type_::SMALL)
+                .color(t.text),
+        )
+        .child(icon(status_icon, 13.0).color(status_color))
+        .child(text(summary).font(type_::BODY).color(t.text));
+    summary_button = summary_button.on_press(move |s: &mut AppState, _tx: &mut Tx| {
+        let state = &mut s.pages.buckets;
+        match section {
+            ValidateSection::Duplicates => {
+                state.validate_open_duplicates = !state.validate_open_duplicates;
+            }
+            ValidateSection::Overlaps => {
+                state.validate_open_overlaps = !state.validate_open_overlaps;
+            }
+            ValidateSection::Zero => {
+                state.validate_open_zero = !state.validate_open_zero;
+            }
+        }
+    });
+    let mut disclosure = col().w_full().child(summary_button);
+    if open {
+        disclosure = disclosure.child(col().w_full().pl(20.0).pr(8.0).pb(6.0).children(details));
+    }
+    disclosure
+}
+
+fn detail_text(body: String, t: AwTheme) -> El {
+    text(body).font(type_::SMALL).color(t.text).w_full().wrap()
+}
+
+fn validation_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
+    let mut tool = col()
+        .key("bucket-validate")
+        .w_full()
+        .px(8.0)
+        .py(8.0)
+        .child(text("Validate buckets").font(type_::H4).color(t.text))
+        .child(
+            text("This is a small tool to check the validity of your buckets and their events.")
+                .font(type_::SMALL)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .mt(4.0),
+        )
+        .child(text("Bucket").font(type_::H5).color(t.text).mt(8.0))
+        .child(el().w_full().mt(4.0).child(tool_bucket_select(
+            BucketToolPicker::Validate,
+            "Bucket",
+            state.validate_bucket.as_deref(),
+            bucket_ids,
+            state.open_menu.as_deref(),
+            t,
+        )))
+        .child(
+            text("Select the bucket to validate.")
+                .font(type_::SMALL)
+                .color(t.text)
+                .mt(6.0),
+        );
+    if let Some(events) = &state.validate_events {
+        tool = tool.child(
+            text(format!("Events: {}", events.len()))
+                .font(type_::SMALL)
+                .color(t.text)
+                .mt(4.0),
+        );
+    }
+    if let Some(error) = &state.validate_error {
+        tool = tool.child(tool_error("validate-error", error, t));
+    }
+
+    let Some(analysis) = &state.validate_analysis else {
+        return tool;
+    };
+    let Some(events) = &state.validate_events else {
+        return tool;
+    };
+
+    // Duplicate check. Upstream's detail line accidentally asks for
+    // `overlap[0].data` rather than `overlap[0].event.data`; because the
+    // overlap part has no such property, JSON.stringify returns undefined and
+    // Vue interpolates it as the empty string. Keep that observable behavior.
+    let duplicate_count = analysis.duplicates.len();
+    let mut duplicate_details = Vec::new();
+    if duplicate_count == 0 {
+        duplicate_details.push(detail_text("No duplicate events found.".into(), t));
+    } else {
+        duplicate_details.push(detail_text(
+            format!("The following {duplicate_count} duplicates were found."),
+            t,
+        ));
+        for (first, second) in &analysis.duplicates {
+            let first = &events[*first];
+            let second = &events[*second];
+            duplicate_details.push(detail_text(
+                format!(
+                    "{} - (id: {} & {}): ",
+                    iso_millis_z(first.timestamp),
+                    js_event_id(first.id),
+                    js_event_id(second.id)
+                ),
+                t,
+            ));
+        }
+    }
+    tool = tool.child(validation_disclosure(
+        "validate-duplicates",
+        ValidateSection::Duplicates,
+        state.validate_open_duplicates,
+        if duplicate_count == 0 {
+            &CHECK
+        } else {
+            &EXCLAMATION_TRIANGLE
+        },
+        if duplicate_count == 0 {
+            rgb_hex(t, 0, 204, 0)
+        } else {
+            rgb_hex(t, 204, 204, 0)
+        },
+        format!("Duplicates: {duplicate_count}"),
+        duplicate_details,
+        t,
+    ));
+
+    let overlap_count = analysis.overlaps.len();
+    let overlap_seconds = analysis.overlap_ms / 1000.0;
+    let mut overlap_details = Vec::new();
+    if overlap_count == 0 {
+        overlap_details.push(detail_text("No overlapping events found.".into(), t));
+    } else {
+        overlap_details.push(detail_text(
+            format!("The following {overlap_count} overlaps were found."),
+            t,
+        ));
+        if analysis.overlap_same_data_ms > 0.0 {
+            overlap_details.push(detail_text(
+                format!(
+                    "Of these, {} are overlaps where the data is the same. These events could potentially be merged.",
+                    util::friendly_duration(analysis.overlap_same_data_ms / 1000.0)
+                ),
+                t,
+            ));
+        }
+        for (first_index, second_index) in &analysis.overlaps {
+            let first = &events[*first_index];
+            let second = &events[*second_index];
+            for event in [first, second] {
+                overlap_details.push(detail_text(
+                    format!(
+                        "{}/{} - (id: {}): {}",
+                        iso_millis_z(event.timestamp),
+                        iso_millis_z(event.timestamp + event.duration),
+                        js_event_id(event.id),
+                        json_compact(&event.data)
+                    ),
+                    t,
+                ));
+            }
+        }
+    }
+    tool = tool.child(validation_disclosure(
+        "validate-overlaps",
+        ValidateSection::Overlaps,
+        state.validate_open_overlaps,
+        if overlap_count == 0 {
+            &CHECK
+        } else {
+            &EXCLAMATION_TRIANGLE
+        },
+        if overlap_count == 0 {
+            rgb_hex(t, 0, 204, 0)
+        } else {
+            rgb_hex(t, 204, 204, 0)
+        },
+        format!(
+            "Overlaps: {overlap_count}x with a total duration of {}",
+            util::friendly_duration(overlap_seconds)
+        ),
+        overlap_details,
+        t,
+    ));
+
+    let zero_count = analysis.zero_duration.len();
+    let mut zero_details = Vec::new();
+    if zero_count == 0 {
+        zero_details.push(detail_text("No zero-duration events found.".into(), t));
+    } else {
+        zero_details.push(detail_text(
+            format!("The following {zero_count} zero-duration events were found:"),
+            t,
+        ));
+        for index in &analysis.zero_duration {
+            let event = &events[*index];
+            zero_details.push(detail_text(
+                format!(
+                    "{}/{} - (id: {}): {}",
+                    iso_millis_z(event.timestamp),
+                    iso_millis_z(event.timestamp + event.duration),
+                    js_event_id(event.id),
+                    json_compact(&event.data)
+                ),
+                t,
+            ));
+        }
+    }
+    tool = tool.child(validation_disclosure(
+        "validate-zero-duration",
+        ValidateSection::Zero,
+        state.validate_open_zero,
+        if zero_count == 0 {
+            &CHECK
+        } else {
+            &INFO_CIRCLE
+        },
+        if zero_count == 0 {
+            rgb_hex(t, 0, 204, 0)
+        } else {
+            rgb_hex(t, 0, 153, 255)
+        },
+        format!("Zero-duration events: {zero_count}"),
+        zero_details,
+        t,
+    ));
+    tool
+}
+
+fn merge_column(
+    picker: BucketToolPicker,
+    title: &'static str,
+    help: &'static str,
+    selected: Option<&str>,
+    events: Option<&Vec<Event>>,
+    error: Option<&str>,
+    bucket_ids: &[String],
+    open_menu: Option<&str>,
+    t: AwTheme,
+) -> El {
+    let mut column = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(text(title).font(type_::H5).color(t.text))
+        .child(el().w_full().mt(4.0).child(tool_bucket_select(
+            picker, title, selected, bucket_ids, open_menu, t,
+        )))
+        .child(
+            text(help)
+                .font(type_::SMALL)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .mt(6.0),
+        );
+    if let Some(events) = events {
+        column = column.child(
+            text(format!("Events: {}", events.len()))
+                .font(type_::SMALL)
+                .color(t.text)
+                .mt(4.0),
+        );
+    }
+    if let Some(error) = error {
+        let key = if picker == BucketToolPicker::MergeFrom {
+            "merge-from-error"
+        } else {
+            "merge-to-error"
+        };
+        column = column.child(tool_error(key, error, t));
+    }
+    column
+}
+
+fn merge_tool(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
+    let mut tool = col()
+        .key("bucket-merge")
+        .w_full()
+        .px(8.0)
+        .py(8.0)
+        .child(text("Merge buckets").font(type_::H4).color(t.text))
+        .child(
+            text("Sometimes, you might want to merge the events of two buckets together into one. This is commonly useful when your hostname changed and created two buckets for the same watcher and host.")
+                .font(type_::SMALL)
+                .color(t.text)
+                .w_full()
+                .wrap()
+                .mt(4.0),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(16.0)
+                .mt(8.0)
+                .child(merge_column(
+                    BucketToolPicker::MergeFrom,
+                    "Bucket from",
+                    "Select the bucket from which to merge events. This bucket will be deleted after the merge.",
+                    state.merge_from.as_deref(),
+                    state.merge_events_from.as_ref(),
+                    state.merge_error_from.as_deref(),
+                    bucket_ids,
+                    state.open_menu.as_deref(),
+                    t,
+                ))
+                .child(merge_column(
+                    BucketToolPicker::MergeTo,
+                    "Bucket to",
+                    "Select the bucket to which to merge events. This bucket will remain after the merge.",
+                    state.merge_to.as_deref(),
+                    state.merge_events_to.as_ref(),
+                    state.merge_error_to.as_deref(),
+                    bucket_ids,
+                    state.open_menu.as_deref(),
+                    t,
+                )),
+        );
+
+    if let Some(overlaps) = &state.merge_overlaps
+        && !overlaps.is_empty()
+    {
+        let mut overlap_list = col()
+            .w_full()
+            .mt(8.0)
+            .child(text("Overlapping events").font(type_::H4).color(t.text))
+            .child(
+                text(format!(
+                    "The following {} events are overlapping:",
+                    overlaps.len()
+                ))
+                .font(type_::BODY)
+                .color(t.text)
+                .mt(4.0),
+            );
+        if let (Some(events_from), Some(events_to)) =
+            (&state.merge_events_from, &state.merge_events_to)
+        {
+            for (first_index, second_index) in overlaps {
+                let first = &events_from[*first_index];
+                let second = &events_to[*second_index];
+                overlap_list = overlap_list.child(
+                    text(format!(
+                        "• {} - {} ({}) overlaps with {} - {} ({})",
+                        js_date_to_string(first.timestamp),
+                        js_date_to_string(first.timestamp + first.duration),
+                        js_event_id(first.id),
+                        js_date_to_string(second.timestamp),
+                        js_date_to_string(second.timestamp + second.duration),
+                        js_event_id(second.id)
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.text)
+                    .w_full()
+                    .wrap()
+                    .pl(16.0),
+                );
+            }
+        }
+        tool = tool.child(overlap_list);
+    }
+
+    if let Some(error) = &state.merge_insert_error {
+        tool = tool.child(tool_error("merge-insert-error", error, t));
+    }
+    let valid = merge_selection_valid(state);
+    tool.child(el().mt(8.0).child(modal_button(
+        "merge-submit",
+        "Merge".into(),
+        Some(rgb_hex(t, 40, 167, 69)),
+        valid,
+        t,
+        |s, _tx| begin_merge_insert(s),
+    )))
+}
+
+fn bucket_tools(state: &State, bucket_ids: &[String], t: AwTheme) -> El {
+    let mut warning = row()
+        .w_full()
+        .center_y()
+        .px(12.0)
+        .py(8.0)
+        .fill(rgb_hex(t, 255, 243, 205))
+        .border(1.0, rgb_hex(t, 255, 238, 186))
+        .child(
+            text("This will not appear in the production build (This section is still under development) .")
+                .font(type_::BODY)
+                .color(rgb_hex(t, 133, 100, 4))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(
+            el().key("hide-bucket-tools")
+                .role("button")
+                .label("Hide")
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .px(8.0)
+                .py(3.0)
+                .radius(4.0)
+                .border(1.0, rgb_hex(t, 108, 117, 125))
+                .child(text("Hide").font(type_::SMALL).color(rgb_hex(t, 108, 117, 125)))
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.buckets.bucket_tools_hidden = true;
+                }),
+        )
+        .child(text(".").font(type_::BODY).color(rgb_hex(t, 133, 100, 4)));
+    warning = warning.radius(4.0);
+
+    col()
+        .key("bucket-dev-tools")
+        .w_full()
+        .mt(16.0)
+        .radius(5.0)
+        .border(1.0, rgb_hex(t, 170, 170, 170))
+        .child(el().w_full().padding(4.0).child(warning))
+        .child(text("Tools").font(type_::H4).color(t.text).px(8.0).py(8.0))
+        .child(hairline(t.border_light).w_full())
+        .child(validation_tool(state, bucket_ids, t))
+        .child(hairline(t.border_light).w_full())
+        .child(merge_tool(state, bucket_ids, t))
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let state = &s.pages.buckets;
     let kit = Kit::neutral(false);
@@ -1165,6 +2363,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
 
     let devices = group_devices(core);
+    let bucket_ids: Vec<String> = sorted_buckets(core.buckets.values())
+        .into_iter()
+        .map(|bucket| bucket.id.clone())
+        .collect();
     let mut page = page_card("page-buckets", t)
         .gap(0.0)
         .child(page_title("Buckets", t).mb(12.0));
@@ -1236,14 +2438,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .border(1.0, rgb_hex(t, 206, 212, 218))
                 .fill(t.surface)
                 .center_y()
-                .cursor(if state.importing {
-                    Cursor::Default
-                } else {
-                    Cursor::Pointer
-                })
+                .cursor(Cursor::Pointer)
                 .role("button")
                 .label("Choose or drop a file here...")
-                .focusable(!state.importing)
+                .focusable(true)
                 .focus_on_press()
                 .press_on_return()
                 .child(
@@ -1270,10 +2468,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 ),
                         ),
                 )
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    if s.pages.buckets.importing {
-                        return;
-                    }
+                .on_press(|_s: &mut AppState, tx: &mut Tx| {
                     // Upstream does not set an `accept` filter on this file
                     // input: any chosen file is posted so aw-server's parse
                     // error remains the authoritative validation copy.
@@ -1469,6 +2664,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ),
     );
 
+    // Upstream wraps these tools in `aw-devonly`: they exist only in a
+    // non-production build and the warning can be dismissed for the session.
+    // Rust's closest production boundary is the debug-assertions build profile.
+    if cfg!(debug_assertions) && !state.bucket_tools_hidden {
+        page = page.child(bucket_tools(state, &bucket_ids, t));
+    }
+
     // Delete bucket confirmation modal
     if let Some(bucket_id) = state.confirm_delete_bucket.clone() {
         let mut body = col()
@@ -1604,7 +2806,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ),
             );
         }
-        let deleting = selection.deleting;
+        // Upstream's single-flight `deleting_host` remains true across modal
+        // dismissal/reopening while the operation is still in flight.
+        let deleting = selection.deleting || state.delete_loader.is_pending();
         let buttons = row()
             .w_full()
             .justify_end()
@@ -1684,6 +2888,21 @@ mod tests {
             core.buckets.insert(bucket.id.clone(), bucket);
         }
         core
+    }
+
+    fn tool_event(
+        id: i64,
+        start_seconds: i64,
+        duration_seconds: i64,
+        data: serde_json::Value,
+    ) -> Event {
+        let timestamp = chrono::DateTime::from_timestamp(start_seconds, 0).expect("timestamp");
+        Event {
+            id: Some(id),
+            timestamp,
+            duration: chrono::Duration::seconds(duration_seconds),
+            data: data.as_object().cloned().unwrap_or_default(),
+        }
     }
 
     #[test]
@@ -1824,7 +3043,11 @@ mod tests {
             bucket_id: "bucket".into(),
         };
 
-        apply_delete_answer(&mut s, request, Err("Network Error".into()));
+        apply_delete_answer(
+            &mut s,
+            request,
+            DeleteAnswer::Bucket(Err("Network Error".into())),
+        );
 
         assert_eq!(
             s.pages.buckets.confirm_delete_bucket.as_deref(),
@@ -1850,40 +3073,46 @@ mod tests {
             bucket_id: "bucket".into(),
         };
 
-        apply_delete_answer(&mut s, request, Ok(()));
+        apply_delete_answer(&mut s, request, DeleteAnswer::Bucket(Ok(())));
 
         assert!(s.pages.buckets.confirm_delete_bucket.is_none());
         assert!(s.pages.buckets.delete_bucket_error.is_none());
     }
 
     #[test]
-    fn host_delete_failure_keeps_modal_with_partial_failure_error() {
+    fn host_delete_failure_removes_acknowledged_ids_and_keeps_error() {
         let mut s = AppState::default();
         s.pages.buckets.delete_generation = 3;
         s.pages.buckets.confirm_delete_host = Some(DeleteHost {
+            selection_id: 9,
             hostname: "host".into(),
-            bucket_ids: vec!["a".into(), "b".into()],
+            bucket_ids: vec!["a".into(), "b".into(), "c".into()],
             error: None,
             deleting: true,
         });
         let request = DeleteRequest::Host {
             generation: 3,
+            selection_id: 9,
             server_url: s.server_url.clone(),
             hostname: "host".into(),
-            bucket_ids: vec!["a".into(), "b".into()],
+            bucket_ids: vec!["a".into(), "b".into(), "c".into()],
         };
 
         apply_delete_answer(
             &mut s,
             request,
-            Err("Deletion failed. Some buckets may not have been deleted.".into()),
+            DeleteAnswer::Host {
+                deleted: vec!["a".into()],
+                error: Some("Request failed with status code 500".into()),
+            },
         );
 
         let selection = s.pages.buckets.confirm_delete_host.as_ref().unwrap();
         assert!(!selection.deleting);
+        assert_eq!(selection.bucket_ids, vec!["b".to_string(), "c".to_string()]);
         assert_eq!(
             selection.error.as_deref(),
-            Some("Deletion failed. Some buckets may not have been deleted.")
+            Some("Request failed with status code 500")
         );
         assert!(s.force_refresh);
     }
@@ -1893,6 +3122,7 @@ mod tests {
         let mut s = AppState::default();
         s.pages.buckets.delete_generation = 3;
         s.pages.buckets.confirm_delete_host = Some(DeleteHost {
+            selection_id: 9,
             hostname: "host".into(),
             bucket_ids: vec!["a".into()],
             error: None,
@@ -1900,15 +3130,174 @@ mod tests {
         });
         let request = DeleteRequest::Host {
             generation: 3,
+            selection_id: 9,
             server_url: s.server_url.clone(),
             hostname: "host".into(),
             bucket_ids: vec!["a".into()],
         };
 
-        apply_delete_answer(&mut s, request, Ok(()));
+        apply_delete_answer(
+            &mut s,
+            request,
+            DeleteAnswer::Host {
+                deleted: vec!["a".into()],
+                error: None,
+            },
+        );
 
         assert!(s.pages.buckets.confirm_delete_host.is_none());
         assert!(s.force_refresh);
+    }
+
+    #[test]
+    fn stale_host_delete_answer_cannot_close_a_reopened_selection() {
+        let mut s = AppState::default();
+        s.pages.buckets.delete_generation = 3;
+        s.pages.buckets.confirm_delete_host = Some(DeleteHost {
+            selection_id: 10,
+            hostname: "host".into(),
+            bucket_ids: vec!["replacement".into()],
+            error: None,
+            deleting: false,
+        });
+        let request = DeleteRequest::Host {
+            generation: 3,
+            selection_id: 9,
+            server_url: s.server_url.clone(),
+            hostname: "host".into(),
+            bucket_ids: vec!["old".into()],
+        };
+
+        apply_delete_answer(
+            &mut s,
+            request,
+            DeleteAnswer::Host {
+                deleted: vec!["old".into()],
+                error: None,
+            },
+        );
+
+        let selection = s.pages.buckets.confirm_delete_host.as_ref().unwrap();
+        assert_eq!(selection.selection_id, 10);
+        assert_eq!(selection.bucket_ids, vec!["replacement".to_string()]);
+        assert!(s.force_refresh);
+    }
+
+    #[test]
+    fn validation_overlap_sweep_matches_upstream_self_pair_semantics() {
+        let events = vec![
+            tool_event(1, 0, 10, serde_json::json!({})),
+            tool_event(2, 5, 10, serde_json::json!({})),
+            tool_event(3, 10, 10, serde_json::json!({})),
+            // Zero-duration events span no time and never produce pairs.
+            tool_event(4, 12, 0, serde_json::json!({})),
+        ];
+
+        assert_eq!(
+            overlapping_event_indices(&events, &events, true),
+            vec![(0, 1), (1, 2)]
+        );
+    }
+
+    #[test]
+    fn merge_cross_mode_compares_same_bucket_requests_as_distinct_lists() {
+        let left = vec![tool_event(1, 0, 10, serde_json::json!({}))];
+        let right = vec![tool_event(1, 0, 10, serde_json::json!({}))];
+
+        assert_eq!(
+            overlapping_event_indices(&left, &right, false),
+            vec![(0, 0)]
+        );
+    }
+
+    #[test]
+    fn validation_json_equality_uses_the_browser_number_type() {
+        assert!(json_js_equal(
+            &serde_json::json!({"n": 1, "nested": [2.0]}),
+            &serde_json::json!({"n": 1.0, "nested": [2]})
+        ));
+        assert!(json_js_equal(
+            &serde_json::json!(9007199254740992_u64),
+            &serde_json::json!(9007199254740993_u64)
+        ));
+        assert!(!json_js_equal(
+            &serde_json::json!({"n": 1}),
+            &serde_json::json!({"n": 2})
+        ));
+    }
+
+    #[test]
+    fn validation_analysis_counts_duplicates_overlap_duration_and_zero_events() {
+        let data = serde_json::json!({"app": "Code"});
+        let events = vec![
+            tool_event(1, 0, 10, data.clone()),
+            tool_event(2, 0, 10, data.clone()),
+            tool_event(3, 5, 2, data.clone()),
+            tool_event(4, 20, 0, serde_json::json!({})),
+        ];
+
+        let analysis = analyze_validation_events(&events);
+
+        assert_eq!(analysis.overlaps.len(), 3);
+        assert_eq!(analysis.duplicates, vec![(0, 1)]);
+        assert_eq!(analysis.zero_duration, vec![3]);
+        assert_eq!(analysis.overlap_ms, 14_000.0);
+        assert_eq!(analysis.overlap_same_data_ms, 14_000.0);
+    }
+
+    #[test]
+    fn merge_validation_requires_loaded_distinct_nonoverlapping_inputs() {
+        let mut state = State::default();
+        state.merge_from = Some("from".into());
+        state.merge_to = Some("to".into());
+        state.merge_loaded_from = Some("from".into());
+        state.merge_loaded_to = Some("to".into());
+        state.merge_events_from = Some(vec![tool_event(1, 0, 10, serde_json::json!({}))]);
+        state.merge_events_to = Some(vec![tool_event(2, 10, 10, serde_json::json!({}))]);
+        recompute_merge_overlaps(&mut state);
+        assert!(merge_selection_valid(&state));
+
+        state.merge_to = Some("from".into());
+        state.merge_loaded_to = Some("from".into());
+        recompute_merge_overlaps(&mut state);
+        assert!(!merge_selection_valid(&state));
+    }
+
+    #[test]
+    fn tool_events_answers_are_generation_scoped() {
+        let mut s = AppState::default();
+        s.pages.buckets.validate_events_generation = 2;
+        let stale = BucketToolEventsAnswer {
+            picker: BucketToolPicker::Validate,
+            generation: 1,
+            bucket_id: "bucket".into(),
+        };
+        apply_tool_events_answer(
+            &mut s,
+            stale,
+            Ok(vec![tool_event(1, 0, 1, serde_json::json!({}))]),
+        );
+        assert!(s.pages.buckets.validate_events.is_none());
+
+        let current = BucketToolEventsAnswer {
+            picker: BucketToolPicker::Validate,
+            generation: 2,
+            bucket_id: "bucket".into(),
+        };
+        apply_tool_events_answer(
+            &mut s,
+            current,
+            Ok(vec![tool_event(1, 0, 0, serde_json::json!({}))]),
+        );
+        assert_eq!(s.pages.buckets.validate_loaded.as_deref(), Some("bucket"));
+        assert_eq!(
+            s.pages
+                .buckets
+                .validate_analysis
+                .as_ref()
+                .map(|analysis| analysis.zero_duration.len()),
+            Some(1)
+        );
     }
 
     #[test]

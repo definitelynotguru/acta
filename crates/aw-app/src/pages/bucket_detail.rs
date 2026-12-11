@@ -665,11 +665,10 @@ fn event_row(event: &Event, index: usize, editable: bool, is_last: bool, t: AwTh
     // Upstream keeps desktop rows on one nowrap line; horizontal overflow is
     // preferable to a title pushing later fields onto a second visual row.
     let mut chips = row().w_full().gap(5.0).px(7.0).py(7.0);
-    chips = chips.child(field_chip(
-        &CALENDAR,
-        upstream_friendly_time(event.timestamp),
-        t,
-    ));
+    chips = chips.child(
+        field_chip(&CALENDAR, upstream_friendly_time(event.timestamp), t)
+            .help(event.timestamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+    );
     chips = chips.child(field_chip(&CLOCK, util::event_friendly_duration(event), t));
     for (key, value) in &event.data {
         let rendered = match value {
@@ -685,7 +684,7 @@ fn event_row(event: &Event, index: usize, editable: bool, is_last: bool, t: AwTh
         chips = chips.child(
             el().key(format!("edit-event-{}", event.id.unwrap_or(index as i64)))
                 .role("button")
-                .label("Edit event")
+                .label("Edit")
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -1596,32 +1595,90 @@ fn editor_modal(
         .child(dialog)
 }
 
+/// JavaScript `parseFloat`, as used by Vue's `.number` input modifier: it
+/// consumes the longest valid numeric prefix rather than requiring the whole
+/// input to parse. The caller keeps the original string when there is no
+/// numeric prefix, matching Vue's fallback.
+fn js_parse_float_prefix(text: &str) -> Option<f64> {
+    let input = text.trim_start();
+    let bytes = input.as_bytes();
+    let mut index = 0;
+    if matches!(bytes.get(index), Some(b'+') | Some(b'-')) {
+        index += 1;
+    }
+    if input[index..].starts_with("Infinity") {
+        let sign = if input.starts_with('-') { -1.0 } else { 1.0 };
+        return Some(sign * f64::INFINITY);
+    }
+
+    let digits_start = index;
+    while matches!(bytes.get(index), Some(byte) if byte.is_ascii_digit()) {
+        index += 1;
+    }
+    let before_digits = index - digits_start;
+    let mut after_digits = 0;
+    if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let fraction_start = index;
+        while matches!(bytes.get(index), Some(byte) if byte.is_ascii_digit()) {
+            index += 1;
+        }
+        after_digits = index - fraction_start;
+    }
+    if before_digits + after_digits == 0 {
+        return None;
+    }
+
+    let mut end = index;
+    if matches!(bytes.get(index), Some(b'e') | Some(b'E')) {
+        let exponent_marker = index;
+        index += 1;
+        if matches!(bytes.get(index), Some(b'+') | Some(b'-')) {
+            index += 1;
+        }
+        let exponent_start = index;
+        while matches!(bytes.get(index), Some(byte) if byte.is_ascii_digit()) {
+            index += 1;
+        }
+        if index > exponent_start {
+            end = index;
+        } else {
+            // parseFloat('1e') is 1: an incomplete exponent is not consumed.
+            end = exponent_marker;
+        }
+    }
+    input[..end].parse::<f64>().ok()
+}
+
+fn vue_number_input_value(text: &str) -> serde_json::Value {
+    match js_parse_float_prefix(text) {
+        Some(value) if value.is_finite() => serde_json::json!(value),
+        // Browser JSON serialization turns Infinity into null. NaN cannot be
+        // produced by parseFloat text that passes its numeric-prefix grammar.
+        Some(_) => serde_json::Value::Null,
+        None => serde_json::Value::String(text.to_string()),
+    }
+}
+
 fn build_event(draft: &EditDraft) -> Result<Event, String> {
     let start =
         parse_dt(&draft.start.text).map_err(|_| "Start must be a valid datetime.".to_string())?;
     let end = parse_dt(&draft.end.text).map_err(|_| "End must be a valid datetime.".to_string())?;
-    if end <= start {
-        return Err("End must be after start.".to_string());
-    }
+    // EventEditor.vue performs no start/end ordering validation: its computed
+    // setter simply writes the resulting (possibly negative) duration and the
+    // server response is the authority. Keep that behavior rather than adding
+    // a client-side rejection upstream does not have.
     let duration = end - start;
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
         let text = value_edit.text.clone();
         let value = match original {
             serde_json::Value::Bool(_) => serde_json::Value::Bool(text.trim() == "true"),
-            serde_json::Value::Number(n) => {
-                if n.is_f64() {
-                    text.trim()
-                        .parse::<f64>()
-                        .map(|v| serde_json::json!(v))
-                        .map_err(|_| format!("Invalid number for {key}"))?
-                } else {
-                    text.trim()
-                        .parse::<i64>()
-                        .map(|v| serde_json::json!(v))
-                        .map_err(|_| format!("Invalid number for {key}"))?
-                }
-            }
+            // JavaScript has one number type. Vue's `.number` modifier can
+            // change an originally integral field to a fractional number, and
+            // unparsable input falls back to a string instead of producing a
+            // local validation error.
+            serde_json::Value::Number(_) => vue_number_input_value(&text),
             serde_json::Value::String(_) => serde_json::Value::String(text),
             // Non-scalar values have no upstream editor control; keep the
             // authoritative server's value byte-for-byte instead of coercing
@@ -2486,7 +2543,10 @@ mod tests {
         assert_eq!(event.id, Some(7));
         assert_eq!(event.duration, Duration::seconds(2));
         assert_eq!(event.data.get("running"), Some(&serde_json::json!(true)));
-        assert_eq!(event.data.get("count"), Some(&serde_json::json!(3)));
+        assert_eq!(
+            event.data.get("count").and_then(serde_json::Value::as_f64),
+            Some(3.0)
+        );
         assert_eq!(event.data.get("label"), Some(&serde_json::json!("work")));
     }
 
@@ -2506,7 +2566,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_validation_rejects_bad_and_nonpositive_ranges() {
+    fn editor_validation_rejects_bad_datetime_but_allows_upstream_negative_duration() {
         let mut draft = EditDraft {
             event_id: 9,
             start: TextEdit::new("not a datetime"),
@@ -2521,7 +2581,27 @@ mod tests {
         );
 
         draft.start.replace_text("2024-01-01T00:00:02+00:00");
-        assert_eq!(build_event(&draft).unwrap_err(), "End must be after start.");
+        let event = build_event(&draft).expect("upstream permits reversed datetimes");
+        assert_eq!(event.duration, Duration::zero());
+        draft.end.replace_text("2024-01-01T00:00:00+00:00");
+        let event = build_event(&draft).expect("upstream permits negative durations");
+        assert_eq!(event.duration, Duration::seconds(-2));
+    }
+
+    #[test]
+    fn editor_number_input_matches_vue_number_modifier_type_behavior() {
+        assert_eq!(vue_number_input_value("3.5"), serde_json::json!(3.5));
+        assert_eq!(vue_number_input_value("3abc"), serde_json::json!(3.0));
+        assert_eq!(vue_number_input_value("1e"), serde_json::json!(1.0));
+        assert_eq!(
+            vue_number_input_value("abc"),
+            serde_json::Value::String("abc".into())
+        );
+        assert_eq!(
+            vue_number_input_value(""),
+            serde_json::Value::String(String::new())
+        );
+        assert_eq!(vue_number_input_value("Infinity"), serde_json::Value::Null);
     }
 
     #[test]
