@@ -1,13 +1,21 @@
 use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
-use chrono::TimeZone;
-use rune::{Cursor, Cx, El, TextEdit, Tx, col, el, row, spacer, text, text_input};
+use rune::{Cursor, Cx, El, Latest, TextEdit, Tx, col, el, row, spacer, text, text_input};
+use rune_kit::{
+    ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
+    SelectState, Spinner,
+};
 use serde_json::json;
 
 use crate::AppState;
 use crate::api::client_for;
-use crate::model::{data_string, event_seconds};
+use crate::canonical_queries::{
+    AndroidQueryParams, BaseQueryParams, CanonicalQueryParams, Categories, DesktopQueryParams,
+    canonical_events,
+};
+use crate::model::{buckets_afk, buckets_android, buckets_window, data_string, event_seconds};
+use crate::pages::query::{date_value, naive_date};
 use crate::pages::settings::categories::{
     EditorState, default_classes, effective, parse_classes, regex_is_broad, save_classes,
     valid_rule_regex, write_setting,
@@ -32,10 +40,26 @@ pub struct State {
     /// Word currently being edited in the New rule modal.
     pub creating_word: Option<String>,
     pub show_options: bool,
+    /// Upstream QueryOptions state. Dates are local date-picker values, then
+    /// parsed as date-only JavaScript strings (UTC midnight) when queried.
+    pub hostname: String,
+    pub host_select_state: SelectState,
+    pub startdate: DateFieldState,
+    pub stopdate: DateFieldState,
+    pub filter_afk: bool,
+    /// Latest canonical uncategorized-event request. `requested_key` is the
+    /// newest input fingerprint; `words_key` is the newest settled answer.
+    pub words_loader: Latest<WordsAnswer>,
+    pub requested_key: Option<String>,
+    pub words_key: Option<String>,
+    pub events: Vec<aw_models::Event>,
+    pub load_error: Option<String>,
+    pub no_activity_buckets: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
+        let today = chrono::Local::now().date_naive();
         Self {
             editor: EditorState::default(),
             visible_count: 10,
@@ -46,8 +70,35 @@ impl Default for State {
             append_category: None,
             creating_word: None,
             show_options: false,
+            hostname: String::new(),
+            host_select_state: SelectState::default(),
+            startdate: DateFieldState::new(date_value(today - chrono::Duration::days(1))),
+            stopdate: DateFieldState::new(date_value(today + chrono::Duration::days(1))),
+            filter_afk: true,
+            words_loader: Latest::default(),
+            requested_key: None,
+            words_key: None,
+            events: Vec::new(),
+            load_error: None,
+            no_activity_buckets: false,
         }
     }
+}
+
+pub type WordsAnswer = (String, Result<Vec<aw_models::Event>, String>);
+
+#[derive(Clone)]
+struct WordsRequest {
+    key: String,
+    server_url: String,
+    query: String,
+    start: chrono::DateTime<chrono::Utc>,
+    stop: chrono::DateTime<chrono::Utc>,
+}
+
+enum WordsPlan {
+    Query(WordsRequest),
+    NoActivityBuckets,
 }
 
 struct WordEntry {
@@ -65,114 +116,246 @@ fn effective_classes(s: &AppState) -> Vec<crate::pages::settings::categories::Ca
     }
 }
 
-fn classes_for_query(s: &AppState) -> serde_json::Value {
-    serde_json::Value::Array(
-        effective_classes(s)
-            .into_iter()
-            .map(|class| {
-                let value = class.to_json();
-                json!([
-                    value
-                        .get("name")
-                        .cloned()
-                        .unwrap_or_else(|| json!(["Uncategorized"])),
-                    value
-                        .get("rule")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type":"none"}))
-                ])
-            })
-            .collect(),
-    )
+fn classes_for_query(s: &AppState) -> Categories {
+    effective_classes(s)
+        .into_iter()
+        .map(|class| {
+            let value = class.to_json();
+            let name = value
+                .get("name")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| vec!["Uncategorized".to_string()]);
+            let rule = value
+                .get("rule")
+                .cloned()
+                .unwrap_or_else(|| json!({"type":"none"}));
+            (name, rule)
+        })
+        .collect()
 }
 
-/// Fetch the same canonical uncategorized events upstream queries: the selected
-/// host's window events, AFK-filtered, categorized with the saved rules, and
-/// restricted to Uncategorized over the yesterday-through-tomorrow date window.
-fn canonical_uncategorized_events(s: &AppState) -> Option<Vec<aw_models::Event>> {
-    let core = s.core_ready()?;
-    let host = core
-        .buckets
-        .values()
-        .map(|bucket| bucket.hostname.as_str())
-        .find(|hostname| !hostname.is_empty() && *hostname != "unknown")?;
-    let mut window = None;
-    let mut afk = None;
-    for bucket in core
-        .buckets
-        .values()
-        .filter(|bucket| bucket.hostname == host)
-    {
-        if bucket._type == "currentwindow"
-            && !bucket.id.starts_with("aw-watcher-android")
-            && window.is_none()
-        {
-            window = Some(bucket.id.clone());
-        }
-        if bucket._type == "afkstatus" && afk.is_none() {
-            afk = Some(bucket.id.clone());
+fn prefer_known_hostnames(hosts: &[String]) -> Vec<String> {
+    let known = hosts
+        .iter()
+        .filter(|host| host.as_str() != "unknown")
+        .cloned()
+        .collect::<Vec<_>>();
+    if known.is_empty() {
+        hosts.to_vec()
+    } else {
+        known
+            .into_iter()
+            .chain(
+                hosts
+                    .iter()
+                    .filter(|host| host.as_str() == "unknown")
+                    .cloned(),
+            )
+            .collect()
+    }
+}
+
+fn sole_or_only_hostname(hosts: &[String]) -> Option<String> {
+    let known = hosts
+        .iter()
+        .filter(|host| !host.is_empty() && host.as_str() != "unknown")
+        .collect::<Vec<_>>();
+    if known.len() == 1 {
+        return Some((*known[0]).clone());
+    }
+    if hosts.len() == 1 {
+        hosts.first().cloned()
+    } else {
+        None
+    }
+}
+
+/// HTML date inputs produce `YYYY-MM-DD` strings upstream, and `new Date(str)`
+/// parses that date-only form as UTC midnight rather than local midnight.
+fn utc_date_field(value: Option<rune_kit::DateValue>) -> Option<chrono::DateTime<chrono::Utc>> {
+    naive_date(value?)
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc())
+}
+
+fn words_plan(
+    core: &crate::model::CoreData,
+    state: &State,
+    server_url: &str,
+    categories: Categories,
+) -> Option<WordsPlan> {
+    let start = utc_date_field(state.startdate.value())?;
+    let stop = utc_date_field(state.stopdate.value())?;
+    let host = state.hostname.as_str();
+    let window_ids = buckets_window(&core.buckets, host);
+    let afk_ids = buckets_afk(&core.buckets, host);
+    let android_ids = buckets_android(&core.buckets, host);
+    let base = BaseQueryParams {
+        categories: Some(categories),
+        filter_categories: vec![vec!["Uncategorized".to_string()]],
+        bid_browsers_omitted: true,
+        ..BaseQueryParams::default()
+    };
+    let canonical = if !window_ids.is_empty() && !afk_ids.is_empty() {
+        let params = DesktopQueryParams {
+            bid_window: window_ids[0].clone(),
+            bid_afk: afk_ids[0].clone(),
+            filter_afk: state.filter_afk,
+            always_active_pattern: None,
+            base,
+        };
+        canonical_events(CanonicalQueryParams::Desktop(&params))
+    } else if !android_ids.is_empty() {
+        let screentime = android_ids
+            .iter()
+            .find(|id| id.starts_with("aw-import-screentime"));
+        let params = AndroidQueryParams {
+            bid_android: screentime.unwrap_or(&android_ids[0]).clone(),
+            is_ios: screentime.is_some(),
+            keep_event_timestamps: false,
+            base,
+        };
+        canonical_events(CanonicalQueryParams::Android(&params))
+    } else {
+        return Some(WordsPlan::NoActivityBuckets);
+    };
+    let query = format!(
+        "{canonical}
+RETURN = limit_events(sort_by_duration(events), 1000);"
+    );
+    let key = format!(
+        "{server_url}|{}|{}|{query}",
+        start.timestamp_millis(),
+        stop.timestamp_millis()
+    );
+    Some(WordsPlan::Query(WordsRequest {
+        key,
+        server_url: server_url.to_string(),
+        query,
+        start,
+        stop,
+    }))
+}
+
+fn clear_words_request(state: &mut State, no_activity_buckets: bool) {
+    state.words_loader.cancel();
+    state.requested_key = None;
+    state.words_key = None;
+    state.events.clear();
+    state.load_error = None;
+    state.no_activity_buckets = no_activity_buckets;
+}
+
+/// Keep the canonical CategoryBuilder query on a worker. Inputs are part of
+/// the request key, so control edits naturally invalidate the prior answer in
+/// the same deep-watch manner as upstream's `queryOptions` watcher.
+pub fn ensure_words(s: &mut AppState) {
+    if !matches!(s.route, crate::routes::Route::CategoryBuilder) {
+        return;
+    }
+    if s.pages.category_builder.hostname.is_empty() {
+        let sole = s
+            .core_ready()
+            .map(|core| sole_or_only_hostname(&core.hostnames()))
+            .flatten();
+        if let Some(sole) = sole {
+            s.pages.category_builder.hostname = sole;
         }
     }
-    let window = window?;
-    let afk = afk?;
-    let today = chrono::Local::now().date_naive();
-    let local_start = |date: chrono::NaiveDate| {
-        date.and_hms_opt(0, 0, 0)
-            .and_then(|naive| chrono::Local.from_local_datetime(&naive).single())
-            .map(|dt| dt.with_timezone(&chrono::Utc))
+    let Some(core) = s.core_ready() else {
+        return;
     };
-    let start = local_start(today - chrono::Duration::days(1))?;
-    let stop = local_start(today + chrono::Duration::days(1))?;
-    let categories = classes_for_query(s).to_string().replace("\\\\", "\\");
-    let query = format!(
-        "events = flood(query_bucket({window:?}));\nnot_afk = flood(query_bucket({afk:?}));\nnot_afk = filter_keyvals(not_afk, \"status\", [\"not-afk\"]);\nevents = filter_period_intersect(events, not_afk);\nevents = categorize(events, {categories});\nevents = filter_keyvals(events, \"$category\", [[\"Uncategorized\"]]);\nRETURN = events;"
-    );
-    let mut results = client_for(&s.server_url)
-        .ok()?
-        .query(&query, vec![(start, stop)])
-        .ok()?;
-    let value = results.pop()?;
-    serde_json::from_value::<Vec<aw_models::Event>>(value).ok()
+    if s.pages.category_builder.hostname.is_empty() {
+        clear_words_request(&mut s.pages.category_builder, false);
+        return;
+    }
+    let categories = classes_for_query(s);
+    let Some(plan) = words_plan(core, &s.pages.category_builder, &s.server_url, categories) else {
+        clear_words_request(&mut s.pages.category_builder, false);
+        return;
+    };
+    let request = match plan {
+        WordsPlan::NoActivityBuckets => {
+            clear_words_request(&mut s.pages.category_builder, true);
+            return;
+        }
+        WordsPlan::Query(request) => request,
+    };
+    if s.pages.category_builder.requested_key.as_deref() == Some(request.key.as_str()) {
+        return;
+    }
+    let state = &mut s.pages.category_builder;
+    state.no_activity_buckets = false;
+    state.load_error = None;
+    state.visible_count = 10;
+    state.showing_word = None;
+    state.requested_key = Some(request.key.clone());
+    state.words_loader.request(request, |request| {
+        let key = request.key.clone();
+        let result = client_for(&request.server_url)
+            .map_err(|err| err.to_string())
+            .and_then(|client| {
+                client
+                    .query(&request.query, vec![(request.start, request.stop)])
+                    .map_err(|err| err.to_string())
+            })
+            .and_then(|mut results| {
+                results
+                    .pop()
+                    .ok_or_else(|| "query returned no timeperiods".to_string())
+            })
+            .and_then(|value| {
+                serde_json::from_value::<Vec<aw_models::Event>>(value)
+                    .map_err(|err| err.to_string())
+            });
+        (key, result)
+    });
+}
+
+pub fn apply_words_answer(
+    s: &mut AppState,
+    key: String,
+    result: Result<Vec<aw_models::Event>, String>,
+) {
+    let state = &mut s.pages.category_builder;
+    if state.requested_key.as_deref() != Some(key.as_str()) {
+        return;
+    }
+    state.words_key = Some(key);
+    match result {
+        Ok(events) => {
+            state.events = events;
+            state.load_error = None;
+        }
+        Err(error) => {
+            state.events.clear();
+            state.load_error = Some(error);
+        }
+    }
+}
+
+pub fn retry_words(s: &mut AppState) {
+    let state = &mut s.pages.category_builder;
+    state.requested_key = None;
+    state.words_key = None;
+    ensure_words(s);
 }
 
 /// Port of `util/categorization.ts` `findCommonPhrases`: words and dominant
 /// bigrams in uncategorized event titles, weighted by duration.
-fn find_common_phrases(s: &AppState, ignored: &[String]) -> Vec<WordEntry> {
-    let classes = effective_classes(s);
-    let matchers: Vec<(Vec<String>, regex::Regex)> = classes
-        .iter()
-        .filter(|cat| !cat.rule_none && !cat.regex.is_empty() && cat.name[0] != "Uncategorized")
-        .filter_map(|cat| {
-            let pattern = if cat.ignore_case {
-                format!("(?i){}", cat.regex)
-            } else {
-                cat.regex.clone()
-            };
-            regex::Regex::new(&pattern)
-                .ok()
-                .map(|re| (cat.name.clone(), re))
-        })
-        .collect();
-
-    let Some(core) = s.core_ready() else {
-        return Vec::new();
-    };
-    let mut events = canonical_uncategorized_events(s).unwrap_or_else(|| core.window_events());
+fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<WordEntry> {
+    let mut events = events.to_vec();
     // Android-style events have an app but no title; upstream falls back to
     // the app field there, which data_string handles per event below.
     events.sort_by_key(|event| event.timestamp);
-
-    // Only uncategorized events: nothing matching any category rule.
-    let uncategorized: Vec<_> = events
-        .into_iter()
-        .filter(|event| {
-            let app = data_string(event, "app").unwrap_or("");
-            let title = data_string(event, "title").unwrap_or("");
-            !matchers
-                .iter()
-                .any(|(_, re)| re.is_match(app) || re.is_match(title))
-        })
-        .collect();
+    let uncategorized: Vec<_> = events;
 
     let split = regex::Regex::new(r"[\s\-,()\[\]/:]").unwrap();
     let mut words: HashMap<String, (f64, Vec<(String, String, f64)>, usize)> = HashMap::new();
@@ -396,24 +579,48 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .collect()
         })
         .unwrap_or_default();
-    let entries = find_common_phrases(s, &ignored);
+    let entries = find_common_phrases(&st.events, &ignored);
     let visible = entries.iter().take(st.visible_count).collect::<Vec<_>>();
     let has_more = entries.len() > st.visible_count;
 
-    let hostname = s
+    let hosts = s
         .core_ready()
-        .and_then(|core| {
-            core.buckets
-                .values()
-                .map(|bucket| bucket.hostname.as_str())
-                .filter(|hostname| !hostname.is_empty() && *hostname != "unknown")
-                .next()
+        .map(|core| prefer_known_hostnames(&core.hostnames()))
+        .unwrap_or_default();
+    let hostname = if st.hostname.is_empty() {
+        tr("ui.categoryBuilder.notSelected").to_string()
+    } else {
+        st.hostname.clone()
+    };
+    let date_label = |value: Option<rune_kit::DateValue>| {
+        value
+            .and_then(naive_date)
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
+    };
+    let start_label = date_label(st.startdate.value());
+    let stop_label = date_label(st.stopdate.value());
+    let loading = st.words_loader.is_pending()
+        || (st.requested_key.is_some() && st.requested_key != st.words_key);
+    let kit = Kit::neutral(false);
+    let mut overlays = Vec::new();
+    let host_options = hosts
+        .iter()
+        .map(|host| SelectOption::new(host.clone(), host.clone()))
+        .collect::<Vec<_>>();
+    let host_select = Select::options("category-builder-host-select", host_options)
+        .current((!st.hostname.is_empty()).then_some(st.hostname.as_str()))
+        .label(tr("ui.queryOptions.hostname"))
+        .appearance(SelectAppearance::Field)
+        .control_size(ControlSize::ExtraLarge)
+        .width(330.0)
+        .open_state(&st.host_select_state, |s: &mut AppState| {
+            &mut s.pages.category_builder.host_select_state
         })
-        .unwrap_or(tr("ui.categoryBuilder.notSelected"))
-        .to_string();
-    let today = chrono::Utc::now().date_naive();
-    let start = today - chrono::Duration::days(1);
-    let stop = today + chrono::Duration::days(1);
+        .on_choose(|s: &mut AppState, id, _tx| {
+            s.pages.category_builder.hostname = id.to_string();
+        })
+        .build(&kit, &mut overlays);
 
     let mut list = col().w_full();
     if entries.is_empty() {
@@ -645,8 +852,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             text(format!(
                                 "{}: {} - {}",
                                 tr("extraViews.categoryBuilder.range"),
-                                start.format("%Y-%m-%d"),
-                                stop.format("%Y-%m-%d")
+                                start_label,
+                                stop_label
                             ))
                             .font(type_::SMALL)
                             .color(t.text),
@@ -668,11 +875,177 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
 
     if st.show_options {
-        page = page.child(crate::shell::divider(t)).child(
-            text("Query options are fixed to the recent two-day window in this port.")
-                .font(type_::LABEL)
-                .color(t.text_muted),
+        page = page
+            .child(crate::shell::divider(t))
+            .child(text(tr("search.options")).font(type_::H5).color(t.text))
+            .child(
+                row()
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        text(tr("ui.queryOptions.hostname"))
+                            .font(type_::LABEL)
+                            .color(t.text)
+                            .w(90.0),
+                    )
+                    .child(host_select),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        text(tr("query.start"))
+                            .font(type_::LABEL)
+                            .color(t.text)
+                            .w(90.0),
+                    )
+                    .child(
+                        DateField::new(&st.startdate)
+                            .key("category-builder-start-date")
+                            .label(tr("query.start"))
+                            .date_order(DateOrder::Dmy)
+                            .width(Some(330.0))
+                            .height(38.0)
+                            .on_edit(|s: &mut AppState| &mut s.pages.category_builder.startdate)
+                            .build(&kit, &mut overlays),
+                    ),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        text(tr("query.end"))
+                            .font(type_::LABEL)
+                            .color(t.text)
+                            .w(90.0),
+                    )
+                    .child(
+                        DateField::new(&st.stopdate)
+                            .key("category-builder-stop-date")
+                            .label(tr("query.end"))
+                            .date_order(DateOrder::Dmy)
+                            .width(Some(330.0))
+                            .height(38.0)
+                            .on_edit(|s: &mut AppState| &mut s.pages.category_builder.stopdate)
+                            .build(&kit, &mut overlays),
+                    ),
+            )
+            .child(
+                row()
+                    .center_y()
+                    .gap(10.0)
+                    .child(
+                        text(tr("ui.queryOptions.toggles"))
+                            .font(type_::LABEL)
+                            .color(t.text)
+                            .w(90.0),
+                    )
+                    .child(
+                        row()
+                            .center_y()
+                            .gap(6.0)
+                            .key("category-builder-filter-afk")
+                            .role("checkbox")
+                            .focusable(true)
+                            .press_on_return()
+                            .cursor(Cursor::Pointer)
+                            .child(
+                                text(if st.filter_afk { "☑" } else { "☐" })
+                                    .font(type_::BODY)
+                                    .color(t.text),
+                            )
+                            .child(
+                                text(tr("ui.queryOptions.excludeAfkHelp"))
+                                    .font(type_::BODY)
+                                    .color(t.text),
+                            )
+                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                s.pages.category_builder.filter_afk =
+                                    !s.pages.category_builder.filter_afk;
+                            }),
+                    ),
+            );
+    }
+
+    let mut words_body = col().w_full();
+    if loading {
+        words_body = words_body.child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(Spinner::new().size(16.0).color(t.text).build(&kit))
+                .child(
+                    text(tr("common.loading"))
+                        .font(type_::BODY)
+                        .color(t.text_muted),
+                ),
         );
+    } else if let Some(error) = &st.load_error {
+        words_body = words_body
+            .child(
+                text(error.clone())
+                    .font(type_::BODY)
+                    .color(t.danger)
+                    .w_full()
+                    .wrap(),
+            )
+            .child(outline_button(
+                "category-builder-retry".into(),
+                tr("extraViews.categoryBuilder.retry"),
+                t,
+                |s: &mut AppState, _tx: &mut Tx| retry_words(s),
+            ));
+    } else if st.no_activity_buckets {
+        words_body = words_body.child(
+            text(tr("extraViews.categoryBuilder.noActivityBuckets"))
+                .font(type_::BODY)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        );
+    } else if st.hostname.is_empty() {
+        if hosts.iter().all(|host| host.is_empty()) {
+            words_body = words_body.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(4.0)
+                    .child(
+                        text(tr("extraViews.categoryBuilder.noHostPrefix"))
+                            .font(type_::BODY)
+                            .color(t.text_muted),
+                    )
+                    .child(
+                        text(tr("extraViews.categoryBuilder.watcher"))
+                            .font(type_::BODY)
+                            .color(t.primary)
+                            .cursor(Cursor::Pointer)
+                            .key("category-builder-watcher-link")
+                            .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                                let _ = tx.open_url(
+                                    "https://docs.activitywatch.net/en/latest/watchers.html",
+                                );
+                            }),
+                    )
+                    .child(
+                        text(tr("extraViews.categoryBuilder.noHostSuffix"))
+                            .font(type_::BODY)
+                            .color(t.text_muted),
+                    ),
+            );
+        } else {
+            words_body = words_body.child(
+                text(tr("ui.categoryBuilder.selectHost"))
+                    .font(type_::BODY)
+                    .color(t.text_muted)
+                    .w_full()
+                    .wrap(),
+            );
+        }
+    } else {
+        words_body = words_body.child(list);
     }
 
     page = page
@@ -685,7 +1058,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .font(type_::H5)
             .color(t.text),
         )
-        .child(list);
+        .child(words_body);
 
     // Upstream only shows the ignored-words controls once at least one word
     // has been ignored; the empty state has no extra chrome.
@@ -858,7 +1231,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         return;
                     }
                     if !valid_rule_regex(&editor.edit_regex.text) {
-                        editor.status = crate::i18n::tr(&locale, "settings.activePattern.invalid").into();
+                        editor.status =
+                            crate::i18n::tr(&locale, "settings.activePattern.invalid").into();
                         return;
                     }
                     editor.ensure_loaded(server);
@@ -1040,5 +1414,129 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ));
     }
 
+    for overlay in overlays {
+        page = page.child(overlay);
+    }
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_builder_date_inputs_are_utc_midnight_like_upstream_date_strings() {
+        let value = date_value(chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
+        let parsed = utc_date_field(value).unwrap();
+        assert_eq!(
+            parsed.to_rfc3339(),
+            "2026-12-10T00:00:00+00:00",
+            "JavaScript parses date-only input strings as UTC midnight"
+        );
+    }
+
+    #[test]
+    fn category_builder_desktop_plan_matches_upstream_canonical_query() {
+        let core = crate::fixtures::core_fixture();
+        let mut state = State::default();
+        state.hostname = "oracle-host".into();
+        state.startdate.set_value(date_value(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
+        ));
+        state.stopdate.set_value(date_value(
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
+        ));
+        let categories = vec![(
+            vec!["Work".to_string()],
+            json!({"type":"regex","regex":"code","ignore_case":true}),
+        )];
+        let Some(WordsPlan::Query(request)) =
+            words_plan(&core, &state, "http://server", categories)
+        else {
+            panic!("fixture desktop buckets should produce a query plan");
+        };
+        assert!(
+            request
+                .query
+                .contains("events = flood(query_bucket(\"aw-watcher-window_oracle-host\"));")
+        );
+        assert!(
+            request
+                .query
+                .contains("not_afk = flood(query_bucket(\"aw-watcher-afk_oracle-host\"));")
+        );
+        assert!(
+            request
+                .query
+                .contains("events = filter_period_intersect(events, not_afk);")
+        );
+        assert!(request.query.contains("events = categorize(events,"));
+        assert!(
+            request
+                .query
+                .contains("events = filter_keyvals(events, \"$category\", [[\"Uncategorized\"]]);")
+        );
+        assert!(
+            request
+                .query
+                .ends_with("RETURN = limit_events(sort_by_duration(events), 1000);")
+        );
+        assert_eq!(request.start.to_rfc3339(), "2026-12-09T00:00:00+00:00");
+        assert_eq!(request.stop.to_rfc3339(), "2026-12-11T00:00:00+00:00");
+    }
+
+    #[test]
+    fn category_builder_without_activity_buckets_uses_upstream_empty_state() {
+        let mut core = crate::fixtures::core_fixture();
+        core.buckets.clear();
+        let mut state = State::default();
+        state.hostname = "oracle-host".into();
+        assert!(matches!(
+            words_plan(&core, &state, "http://server", Vec::new()),
+            Some(WordsPlan::NoActivityBuckets)
+        ));
+    }
+
+    #[test]
+    fn category_builder_android_fallback_uses_screentime_and_title_merge() {
+        let mut core = crate::fixtures::core_fixture();
+        core.buckets.clear();
+        for (id, kind) in [
+            ("aw-watcher-android_oracle-host", "currentwindow"),
+            ("aw-import-screentime_oracle-host", "app"),
+        ] {
+            core.buckets.insert(
+                id.into(),
+                aw_models::Bucket {
+                    bid: None,
+                    id: id.into(),
+                    _type: kind.into(),
+                    client: "test".into(),
+                    hostname: "oracle-host".into(),
+                    created: None,
+                    data: serde_json::Map::new(),
+                    metadata: aw_models::BucketMetadata::default(),
+                    events: None,
+                    last_updated: None,
+                },
+            );
+        }
+        let mut state = State::default();
+        state.hostname = "oracle-host".into();
+        let Some(WordsPlan::Query(request)) =
+            words_plan(&core, &state, "http://server", Vec::new())
+        else {
+            panic!("screentime fallback should produce a query plan");
+        };
+        assert!(
+            request
+                .query
+                .contains("query_bucket(\"aw-import-screentime_oracle-host\")")
+        );
+        assert!(
+            request
+                .query
+                .contains("merge_events_by_keys(events, [\"app\", \"title\"])")
+        );
+    }
 }

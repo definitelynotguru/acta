@@ -401,6 +401,14 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if matches!(s.route, Route::CategoryBuilder) {
+        crate::pages::category_builder::ensure_words(s);
+    }
+    if let Some((key, result)) = s.pages.category_builder.words_loader.take() {
+        crate::pages::category_builder::apply_words_answer(s, key, result);
+        tx.instant();
+        changed = true;
+    }
     if let Some((key, result)) = s.pages.timeline.category_loader.take() {
         let state = &mut s.pages.timeline;
         match result {
@@ -771,7 +779,8 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 /// `--settle` capture to wait. Keep this in sync with every `Latest` wired in
 /// `AppSpec::setup`; workers themselves never block the interactive UI.
 pub fn async_work_pending(s: &AppState) -> bool {
-    s.core_loader.is_pending()
+    matches!(s.core, Load::Loading)
+        || s.core_loader.is_pending()
         || s.updater.check_loader.is_pending()
         || s.updater.install_loader.is_pending()
         || s.pages.timeline.category_loader.is_pending()
@@ -805,6 +814,8 @@ pub fn async_work_pending(s: &AppState) -> bool {
         || s.pages.buckets.merge_to_events_loader.is_pending()
         || s.pages.buckets.merge_insert_loader.is_pending()
         || s.pages.query.saved_query_mutation_loader.is_pending()
+        || s.pages.category_builder.words_loader.is_pending()
+        || s.pages.category_builder.requested_key != s.pages.category_builder.words_key
         || s.pages.notifications.startup_write_loader.is_pending()
         || s.pages
             .category_builder
@@ -1090,6 +1101,10 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages
                 .notifications
                 .startup_write_loader
+                .set_waker(waker.clone());
+            s.pages
+                .category_builder
+                .words_loader
                 .set_waker(waker.clone());
             s.pages
                 .category_builder
