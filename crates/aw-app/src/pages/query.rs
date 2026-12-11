@@ -5,21 +5,21 @@ use std::cell::{Cell, RefCell};
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
-use rune::{Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{col, el, row, text, text_input, Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, DateValue, Kit, Select, SelectAppearance,
     SelectOption, SelectState,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use crate::AppState;
 use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
+use crate::AppState;
 use controls::{
-    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, alert, button, editor_box, field_box,
-    field_box_fill, form_label, icon_button, icon_chip, rule, small_button, summary_chart,
-    timeline_chart,
+    alert, button, editor_box, field_box, field_box_fill, form_label, icon_button, icon_chip,
+    localized_summary_chart, localized_timeline_chart, rule, small_button, ButtonKind, AW_CALENDAR,
+    AW_CLOCK, AW_TAGS, AW_TRASH,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
@@ -91,6 +91,7 @@ struct SavedQueryMutationRequest {
     mutation_id: u64,
     action: SavedQueryMutationAction,
     server_url: String,
+    write_error: &'static str,
     previous_queries: Vec<SavedQuery>,
     attempted_queries: Vec<SavedQuery>,
 }
@@ -344,6 +345,7 @@ fn read_saved_queries(
     serde_json::from_value(value).map_err(|err| err.to_string())
 }
 
+#[cfg(test)]
 const SAVED_QUERY_WRITE_ERROR: &str = "Failed to save query presets.";
 
 /// Write the preset list and resolve the ambiguity of a failed write the way
@@ -352,6 +354,7 @@ const SAVED_QUERY_WRITE_ERROR: &str = "Failed to save query presets.";
 /// is never treated as proof that the server rolled back.
 fn persist_saved_queries_remote(
     server_url: &str,
+    write_error: &'static str,
     previous_queries: &[SavedQuery],
     attempted_queries: &[SavedQuery],
 ) -> (Vec<SavedQuery>, Result<(), String>) {
@@ -359,10 +362,7 @@ fn persist_saved_queries_remote(
         Ok(client) => client,
         Err(err) => {
             log::warn!("failed to save query presets: {err}");
-            return (
-                previous_queries.to_vec(),
-                Err(SAVED_QUERY_WRITE_ERROR.into()),
-            );
+            return (previous_queries.to_vec(), Err(write_error.into()));
         }
     };
     let write_result = client
@@ -387,16 +387,10 @@ fn persist_saved_queries_remote(
         Ok(confirmed) if saved_queries_json_eq(&confirmed, attempted_queries) => {
             (sort_saved_query_list(confirmed), Ok(()))
         }
-        Ok(confirmed) => (
-            sort_saved_query_list(confirmed),
-            Err(SAVED_QUERY_WRITE_ERROR.into()),
-        ),
+        Ok(confirmed) => (sort_saved_query_list(confirmed), Err(write_error.into())),
         Err(err) => {
             log::warn!("failed to read back query presets: {err}");
-            (
-                previous_queries.to_vec(),
-                Err(SAVED_QUERY_WRITE_ERROR.into()),
-            )
+            (previous_queries.to_vec(), Err(write_error.into()))
         }
     }
 }
@@ -404,6 +398,7 @@ fn persist_saved_queries_remote(
 fn perform_saved_query_mutation(request: SavedQueryMutationRequest) -> SavedQueryMutationAnswer {
     let (confirmed_queries, result) = persist_saved_queries_remote(
         &request.server_url,
+        request.write_error,
         &request.previous_queries,
         &request.attempted_queries,
     );
@@ -425,6 +420,7 @@ fn start_saved_query_mutation(
     if s.pages.query.saved_query_pending {
         return;
     }
+    let write_error = crate::i18n::tr(&crate::effective_locale(s), "ui.query.saveError");
     let previous_queries = sort_saved_query_list(s.pages.query.saved_queries.borrow().clone());
     let attempted_queries = sort_saved_query_list(attempted_queries);
     s.pages.query.saved_query_error.clear();
@@ -439,6 +435,7 @@ fn start_saved_query_mutation(
             mutation_id,
             action,
             server_url: s.server_url.clone(),
+            write_error,
             previous_queries,
             attempted_queries,
         },
@@ -595,6 +592,7 @@ fn build_saved_query_id(name: &str, existing: &[String]) -> String {
 }
 
 pub fn execute_query(s: &mut AppState) {
+    let locale = crate::effective_locale(s);
     let mut query = s.pages.query.query_code.text.clone();
     if query.contains("__CATEGORIES__") {
         let categories = s
@@ -609,8 +607,7 @@ pub fn execute_query(s: &mut AppState) {
             .unwrap_or_default();
         if categories.is_empty() {
             s.pages.query.query_loader.cancel();
-            s.pages.query.error =
-                "__CATEGORIES__ was used in query but no categories have been defined yet.".into();
+            s.pages.query.error = crate::i18n::tr(&locale, "ui.query.noCategories").into();
             return;
         }
         query = query.replace(
@@ -642,9 +639,10 @@ pub fn execute_query(s: &mut AppState) {
     s.pages.query.events = None;
     s.pages.query.error.clear();
     let server_url = s.server_url.clone();
+    let request_error = crate::i18n::tr(&locale, "ui.query.requestError");
     s.pages.query.query_loader.request(
-        (server_url, statements, start, end),
-        |(server_url, statements, start, end)| match crate::api::query(
+        (server_url, statements, start, end, request_error),
+        |(server_url, statements, start, end, request_error)| match crate::api::query(
             &server_url,
             &statements,
             vec![(start, end)],
@@ -660,7 +658,7 @@ pub fn execute_query(s: &mut AppState) {
             Err(err) => (
                 None,
                 if err.is_empty() {
-                    "The query request failed.".into()
+                    request_error.into()
                 } else {
                     err
                 },
@@ -848,7 +846,7 @@ fn data_string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get("data")?.get(key)?.as_str()
 }
 
-fn event_list(events: &[Value], state: &State, t: AwTheme) -> El {
+fn event_list(events: &[Value], state: &State, locale: &str, t: AwTheme) -> El {
     let total = events.len();
     let shown = total.min(state.event_list_limit);
     let mut list = col().role("list").w_full().gap(0.0);
@@ -882,9 +880,14 @@ fn event_list(events: &[Value], state: &State, t: AwTheme) -> El {
     }
     let mut body = col().w_full().child(list_viewport.child(list));
     if total > shown {
+        let count = (total - shown).min(100).to_string();
+        let show_more = crate::i18n::interpolate(
+            crate::i18n::tr(locale, "ui.eventList.showMore"),
+            &[("count", &count)],
+        );
         body = body.child(row().w_full().center().py(7.0).child(small_button(
             "query-show-more",
-            format!("Show {} more", (total - shown).min(100)),
+            show_more,
             t,
             |s, _| s.pages.query.event_list_limit += 100,
         )));
@@ -901,20 +904,30 @@ fn event_list(events: &[Value], state: &State, t: AwTheme) -> El {
                 .center_y()
                 .gap(16.0)
                 .fill(t.surface_muted)
-                .child(text("Events").font(type_::H4).color(t.text))
                 .child(
-                    text(format!("Showing {shown} events (out of {total})"))
-                        .font(type_::BODY)
-                        .color(t.text_muted),
+                    text(crate::i18n::tr(locale, "ui.eventList.title"))
+                        .font(type_::H4)
+                        .color(t.text),
+                )
+                .child(
+                    text(crate::i18n::interpolate(
+                        crate::i18n::tr(locale, "ui.eventList.showing"),
+                        &[("shown", &shown.to_string()), ("total", &total.to_string())],
+                    ))
+                    .font(type_::BODY)
+                    .color(t.text_muted),
                 )
                 .child(rune::spacer())
                 .child(small_button(
                     "query-expand-events",
-                    if state.event_list_expanded {
-                        "Condense list"
-                    } else {
-                        "Expand list"
-                    },
+                    crate::i18n::tr(
+                        locale,
+                        if state.event_list_expanded {
+                            "ui.eventList.condense"
+                        } else {
+                            "ui.eventList.expand"
+                        },
+                    ),
                     t,
                     |s, _| s.pages.query.event_list_expanded = !s.pages.query.event_list_expanded,
                 )),
@@ -1721,7 +1734,13 @@ pub fn summary_event_color(event: &Value, key: &str, settings: Option<&Value>) -
     summary_fallback_color(&subject, &cats, use_fallback)
 }
 
-fn summary_view(events: &[Value], state: &State, settings: Option<&Value>, t: AwTheme) -> El {
+fn summary_view(
+    events: &[Value],
+    state: &State,
+    settings: Option<&Value>,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     let key = state.summary_key.text.trim().to_string();
     let entries = events
         .iter()
@@ -1744,16 +1763,24 @@ fn summary_view(events: &[Value], state: &State, settings: Option<&Value>, t: Aw
             t,
             text_input(&state.summary_key, type_::BODY)
                 .key("query-summary-key")
-                .label("data key")
-                .placeholder("data key", t.text_muted)
+                .label(crate::i18n::tr(locale, "ui.eventView.dataKey"))
+                .placeholder(
+                    crate::i18n::tr(locale, "ui.eventView.dataKey"),
+                    t.text_muted,
+                )
                 .single_line()
                 .color(t.text)
                 .on_edit(|s: &mut AppState| &mut s.pages.query.summary_key),
         ))
-        .child(summary_chart("query-summary-chart", entries, t))
+        .child(localized_summary_chart(
+            "query-summary-chart",
+            entries,
+            crate::i18n::tr(locale, "visualizations.noData"),
+            t,
+        ))
 }
 
-fn timeline_view(events: &[Value], t: AwTheme) -> El {
+fn timeline_view(events: &[Value], locale: &str, t: AwTheme) -> El {
     let mut parsed = events
         .iter()
         .filter_map(|event| {
@@ -1801,11 +1828,12 @@ fn timeline_view(events: &[Value], t: AwTheme) -> El {
         .w_full()
         .h(300.0)
         .scroll(ScrollSpec::default())
-        .child(timeline_chart(
+        .child(localized_timeline_chart(
             "query-timeline-chart",
             start_label,
             end_label,
             entries,
+            crate::i18n::tr(locale, "visualizations.noData"),
             t,
         ))
 }
@@ -1814,15 +1842,19 @@ fn result_view(
     state: &State,
     settings: Option<&Value>,
     value: Option<&Value>,
+    locale: &str,
     t: AwTheme,
     kit: &Kit,
     overlays: &mut Vec<El>,
 ) -> El {
     let vis_options = vec![
-        SelectOption::new("eventlist", "Event List"),
-        SelectOption::new("timeline", "Timeline"),
-        SelectOption::new("summary", "Summary"),
-        SelectOption::new("raw", "Raw JSON"),
+        SelectOption::new(
+            "eventlist",
+            crate::i18n::tr(locale, "ui.eventView.eventList"),
+        ),
+        SelectOption::new("timeline", crate::i18n::tr(locale, "ui.eventView.timeline")),
+        SelectOption::new("summary", crate::i18n::tr(locale, "ui.eventView.summary")),
+        SelectOption::new("raw", crate::i18n::tr(locale, "ui.eventView.rawJson")),
     ];
     let vis_select = Select::options("query-vis-select", vis_options)
         .current(Some(state.vis_method.as_str()))
@@ -1841,10 +1873,10 @@ fn result_view(
     if let Some(value) = value {
         if let Some(events) = event_array(value) {
             out = out.child(match state.vis_method.as_str() {
-                "timeline" => timeline_view(events, t),
-                "summary" => summary_view(events, state, settings, t),
+                "timeline" => timeline_view(events, locale, t),
+                "summary" => summary_view(events, state, settings, locale, t),
                 "raw" => raw_result(value, t),
-                _ => event_list(events, state, t),
+                _ => event_list(events, state, locale, t),
             });
         } else {
             out = out.child(raw_result(value, t));
@@ -1902,6 +1934,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // The oracle captures Chromium's day-first `<input type=date>` presentation.
     let date_order = DateOrder::Dmy;
     let _ = cx;
+    let locale = crate::effective_locale(s);
     load_saved_queries_if_needed(s);
     let state = &s.pages.query;
     let saved_queries = sorted_saved_queries(state);
@@ -1909,7 +1942,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .iter()
         .find(|q| q.id == state.selected_saved_query_id)
         .cloned();
-    let mut options = vec![SelectOption::new("", "Select saved query...")];
+    let mut options = vec![SelectOption::new(
+        "",
+        crate::i18n::tr(&locale, "ui.query.selectSaved"),
+    )];
     options.extend(
         saved_queries
             .iter()
@@ -1927,8 +1963,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut overlays = Vec::new();
     let saved_select = Select::options("query-saved-select", options)
         .current(Some(state.selected_saved_query_id.as_str()))
-        .placeholder("Select saved query...")
-        .label("Saved Queries")
+        .placeholder(crate::i18n::tr(&locale, "ui.query.selectSaved"))
+        .label(crate::i18n::tr(&locale, "ui.query.savedQueries"))
         .appearance(SelectAppearance::Field)
         .control_size(ControlSize::ExtraLarge)
         .width(540.0)
@@ -1945,16 +1981,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mut root = page_card("page-query", t)
         .gap(10.0)
-        .child(page_title("Query Explorer", t))
+        .child(page_title(crate::i18n::tr(&locale, "query.title"), t))
         .child(
             row().flex_wrap().items_baseline().gap(3.0)
-                .child(text("See ").font(type_::BODY).color(t.text))
-                .child(text("the documentation").font(type_::BODY).color(t.primary).cursor(rune::Cursor::Pointer)
-                    .role("link").label("the documentation").focusable(true).press_on_return()
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpPrefix")).font(type_::BODY).color(t.text))
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpLink")).font(type_::BODY).color(t.primary).cursor(rune::Cursor::Pointer)
+                    .role("link").label(crate::i18n::tr(&locale, "query.docsHelpLink")).focusable(true).press_on_return()
                     .on_press(|_s: &mut AppState, tx: &mut Tx| {
                         let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
                     }))
-                .child(text(" for help on how to write queries.").font(type_::BODY).color(t.text)),
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpSuffix")).font(type_::BODY).color(t.text)),
         )
         .child(divider(t).mt(6.0).mb(6.0));
 
@@ -1975,7 +2011,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 col()
                     .w(540.0)
                     .gap(4.0)
-                    .child(form_label("Saved Queries", t))
+                    .child(form_label(
+                        crate::i18n::tr(&locale, "ui.query.savedQueries"),
+                        t,
+                    ))
                     .child(saved_select),
             )
             .child(
@@ -1984,7 +2023,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .pb(1.0)
                     .child(button(
                         "query-save-current",
-                        "Save Current",
+                        crate::i18n::tr(&locale, "ui.query.saveCurrent"),
                         ButtonKind::Success,
                         saved_query_pending,
                         t,
@@ -2022,7 +2061,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ))
                     .child(button(
                         "query-rename",
-                        "Rename",
+                        crate::i18n::tr(&locale, "ui.query.rename"),
                         ButtonKind::Secondary,
                         !selected_exists || saved_query_pending,
                         t,
@@ -2054,7 +2093,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ))
                     .child(icon_button(
                         "query-delete",
-                        "Delete",
+                        crate::i18n::tr(&locale, "common.delete"),
                         &AW_TRASH,
                         ButtonKind::Danger,
                         !selected_exists || saved_query_pending,
@@ -2092,7 +2131,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-update",
-                "Cancel",
+                crate::i18n::tr(&locale, "common.cancel"),
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2137,11 +2176,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ));
         root = root.child(panel(
             "Update Query",
-            text(format!("Update saved query \"{selected_name}\"?"))
-                .font(type_::BODY)
-                .color(t.text)
-                .wrap()
-                .w_full(),
+            "Update Query",
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "ui.query.updateConfirm"),
+                &[("name", &selected_name)],
+            ))
+            .font(type_::BODY)
+            .color(t.text)
+            .wrap()
+            .w_full(),
             actions,
             t,
             true,
@@ -2154,7 +2197,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-save",
-                "Cancel",
+                crate::i18n::tr(&locale, "common.cancel"),
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2166,7 +2209,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(button(
                 "query-confirm-save",
-                "Save",
+                crate::i18n::tr(&locale, "common.save"),
                 ButtonKind::Primary,
                 saved_query_pending,
                 t,
@@ -2176,8 +2219,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     }
                     let trimmed = s.pages.query.save_query_name.text.trim().to_string();
                     if trimmed.is_empty() {
+                        let error_locale = crate::effective_locale(s);
                         s.pages.query.saved_query_error =
-                            "Saved query name cannot be empty.".into();
+                            crate::i18n::tr(&error_locale, "ui.query.emptyName").into();
                         return;
                     }
                     let Some(draft) = s.pages.query.save_query_draft.clone() else {
@@ -2211,7 +2255,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .gap(6.0)
             .child(
-                text("Name for the saved query:")
+                text(crate::i18n::tr(&locale, "ui.query.savedNameLabel"))
                     .font(type_::BODY)
                     .color(t.text),
             )
@@ -2219,10 +2263,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "query-save-name",
                 &state.save_query_name,
                 330.0,
-                "Query name",
+                crate::i18n::tr(&locale, "ui.query.namePlaceholder"),
                 t,
             ));
-        root = root.child(panel("Save Query", content, actions, t, false));
+        root = root.child(panel(
+            "Save Query",
+            crate::i18n::tr(&locale, "ui.query.saveTitle"),
+            content,
+            actions,
+            t,
+            false,
+        ));
     }
     if state.show_rename_panel {
         let rename_id = state
@@ -2236,7 +2287,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-rename",
-                "Cancel",
+                crate::i18n::tr(&locale, "common.cancel"),
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2248,7 +2299,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(button(
                 "query-confirm-rename",
-                "Rename",
+                crate::i18n::tr(&locale, "ui.query.rename"),
                 ButtonKind::Primary,
                 saved_query_pending,
                 t,
@@ -2258,8 +2309,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     }
                     let trimmed = s.pages.query.rename_query_name.text.trim().to_string();
                     if trimmed.is_empty() {
+                        let error_locale = crate::effective_locale(s);
                         s.pages.query.saved_query_error =
-                            "Saved query name cannot be empty.".into();
+                            crate::i18n::tr(&error_locale, "ui.query.emptyName").into();
                         return;
                     }
                     let target = rename_id.clone();
@@ -2286,7 +2338,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .gap(6.0)
             .child(
-                text("New name for saved query:")
+                text(crate::i18n::tr(&locale, "ui.query.newNameLabel"))
                     .font(type_::BODY)
                     .color(t.text),
             )
@@ -2294,10 +2346,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "query-rename-name",
                 &state.rename_query_name,
                 330.0,
-                "Query name",
+                crate::i18n::tr(&locale, "ui.query.namePlaceholder"),
                 t,
             ));
-        root = root.child(panel("Rename Query", content, actions, t, false));
+        root = root.child(panel(
+            "Rename Query",
+            crate::i18n::tr(&locale, "ui.query.renameTitle"),
+            content,
+            actions,
+            t,
+            false,
+        ));
     }
     if state.confirm_delete {
         let delete_target = state.delete_query_target.clone();
@@ -2315,7 +2374,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-delete",
-                "Cancel",
+                crate::i18n::tr(&locale, "common.cancel"),
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2327,7 +2386,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(button(
                 "query-confirm-delete",
-                "Delete",
+                crate::i18n::tr(&locale, "common.delete"),
                 ButtonKind::Danger,
                 saved_query_pending,
                 t,
@@ -2354,8 +2413,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ));
         root = root.child(panel(
             "Delete Query",
-            text(format!(
-                "Delete saved query \"{delete_name}\"? This cannot be undone."
+            "Delete Query",
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "ui.query.deleteConfirm"),
+                &[("name", &delete_name)],
             ))
             .font(type_::BODY)
             .color(t.text)
@@ -2376,30 +2437,38 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(10.0)
             .pb(6.0)
             .child(
-                col().w(540.0).gap(4.0).child(form_label("Start", t)).child(
-                    DateField::new(&state.startdate)
-                        .key("query-start-date")
-                        .label("Start")
-                        .date_order(date_order)
-                        .width(Some(540.0))
-                        .height(38.0)
-                        .max(today)
-                        .on_edit(|s: &mut AppState| &mut s.pages.query.startdate)
-                        .build(&kit, &mut overlays),
-                ),
+                col()
+                    .w(540.0)
+                    .gap(4.0)
+                    .child(form_label(crate::i18n::tr(&locale, "query.start"), t))
+                    .child(
+                        DateField::new(&state.startdate)
+                            .key("query-start-date")
+                            .label(crate::i18n::tr(&locale, "query.start"))
+                            .date_order(date_order)
+                            .width(Some(540.0))
+                            .height(38.0)
+                            .max(today)
+                            .on_edit(|s: &mut AppState| &mut s.pages.query.startdate)
+                            .build(&kit, &mut overlays),
+                    ),
             )
             .child(
-                col().w(540.0).gap(4.0).child(form_label("End", t)).child(
-                    DateField::new(&state.enddate)
-                        .key("query-end-date")
-                        .label("End")
-                        .date_order(date_order)
-                        .width(Some(540.0))
-                        .height(38.0)
-                        .max(tomorrow)
-                        .on_edit(|s: &mut AppState| &mut s.pages.query.enddate)
-                        .build(&kit, &mut overlays),
-                ),
+                col()
+                    .w(540.0)
+                    .gap(4.0)
+                    .child(form_label(crate::i18n::tr(&locale, "query.end"), t))
+                    .child(
+                        DateField::new(&state.enddate)
+                            .key("query-end-date")
+                            .label(crate::i18n::tr(&locale, "query.end"))
+                            .date_order(date_order)
+                            .width(Some(540.0))
+                            .height(38.0)
+                            .max(tomorrow)
+                            .on_edit(|s: &mut AppState| &mut s.pages.query.enddate)
+                            .build(&kit, &mut overlays),
+                    ),
             ),
     );
 
@@ -2409,7 +2478,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             t,
             text_input(&state.query_code, type_::MONO)
                 .key("query-editor")
-                .label("Query")
+                .label(crate::i18n::tr(&locale, "ui.query.run"))
                 .color(t.text)
                 .w_full()
                 .min_h(240.0)
@@ -2437,7 +2506,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(14.0)
             .child(button(
                 "query-run",
-                "Query",
+                crate::i18n::tr(&locale, "ui.query.run"),
                 ButtonKind::Success,
                 false,
                 t,
@@ -2448,7 +2517,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             } else {
                 text(
                     count
-                        .map(|n| format!("Number of events: {n}"))
+                        .map(|n| {
+                            crate::i18n::interpolate(
+                                crate::i18n::tr(&locale, "ui.query.eventCount"),
+                                &[("count", &n.to_string())],
+                            )
+                        })
                         .unwrap_or_default(),
                 )
                 .font(type_::BODY)
@@ -2460,6 +2534,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         state,
         s.core_ready().map(|core| &core.settings),
         state.events.as_ref(),
+        &locale,
         t,
         &kit,
         &mut overlays,
@@ -2470,8 +2545,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     root
 }
 
-fn panel(title: &'static str, content: El, actions: El, t: AwTheme, centered: bool) -> El {
-    el().key(format!("{title}-scrim"))
+fn panel(
+    key: &'static str,
+    title: &'static str,
+    content: El,
+    actions: El,
+    t: AwTheme,
+    centered: bool,
+) -> El {
+    el().key(format!("{key}-scrim"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rune::Color {
             r: 0.0,
@@ -2494,7 +2576,7 @@ fn panel(title: &'static str, content: El, actions: El, t: AwTheme, centered: bo
             }
             .child(
                 col()
-                    .key(format!("{title}-dialog"))
+                    .key(format!("{key}-dialog"))
                     .role("dialog")
                     .label(title)
                     .focusable(true)
@@ -2518,7 +2600,7 @@ fn panel(title: &'static str, content: El, actions: El, t: AwTheme, centered: bo
                                 text("×")
                                     .font(TextStyle::new(20.0, 400.0))
                                     .color(t.text_muted)
-                                    .key(format!("{title}-close"))
+                                    .key(format!("{key}-close"))
                                     .role("button")
                                     .label("Close")
                                     .focusable(true)
@@ -2654,6 +2736,81 @@ mod tests {
         assert_color_close(
             summary_event_color(&json!({"data": {}}), "missing", Some(&settings)),
             red,
+        );
+    }
+
+    #[test]
+    fn query_search_and_dev_upstream_i18n_keys_are_present() {
+        for key in [
+            "query.title",
+            "query.docsHelpPrefix",
+            "query.docsHelpLink",
+            "query.docsHelpSuffix",
+            "query.start",
+            "query.end",
+            "ui.query.savedQueries",
+            "ui.query.selectSaved",
+            "ui.query.saveCurrent",
+            "ui.query.rename",
+            "ui.query.run",
+            "ui.query.saveTitle",
+            "ui.query.savedNameLabel",
+            "ui.query.namePlaceholder",
+            "ui.query.renameTitle",
+            "ui.query.newNameLabel",
+            "ui.query.eventCount",
+            "ui.query.saveError",
+            "ui.query.updateConfirm",
+            "ui.query.emptyName",
+            "ui.query.deleteConfirm",
+            "ui.query.noCategories",
+            "ui.query.requestError",
+            "ui.eventView.eventList",
+            "ui.eventView.timeline",
+            "ui.eventView.summary",
+            "ui.eventView.rawJson",
+            "ui.eventView.dataKey",
+            "ui.eventList.title",
+            "ui.eventList.showing",
+            "ui.eventList.expand",
+            "ui.eventList.condense",
+            "ui.eventList.showMore",
+            "visualizations.noData",
+            "search.title",
+            "search.searchBtn",
+            "search.options",
+            "search.notFound",
+            "search.addWeek",
+            "search.addWeekBtn",
+            "ui.search.regexPlaceholder",
+            "ui.search.hostname",
+            "ui.search.showOptions",
+            "ui.search.hideOptions",
+            "ui.search.searching",
+            "ui.queryOptions.hostname",
+            "ui.queryOptions.toggles",
+            "ui.queryOptions.excludeAfkHelp",
+            "extraViews.search.windowEvents",
+            "extraViews.search.browserEvents",
+            "extraViews.search.timestamp",
+            "extraViews.search.duration",
+            "extraViews.search.title",
+            "extraViews.search.noResults",
+            "ui.dev.title",
+            "ui.dev.intro",
+            "ui.dev.empty",
+            "common.cancel",
+            "common.save",
+            "common.delete",
+        ] {
+            assert_ne!(crate::i18n::tr("en", key), key, "missing catalog key {key}");
+        }
+        assert_eq!(
+            crate::i18n::interpolate(
+                crate::i18n::tr("en", "ui.eventList.showMore"),
+                &[("count", "42")],
+            ),
+            "Show 42 more"
         );
     }
 

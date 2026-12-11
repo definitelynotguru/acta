@@ -1,22 +1,21 @@
 use crate::theme::awtype as type_;
 use chrono::Local;
 use rune::tok::TextStyle;
-use rune::{Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, hairline, row, text, text_input};
+use rune::{col, hairline, row, text, text_input, Cx, El, Latest, ScrollSpec, TextEdit, Tx};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use crate::AppState;
 use crate::canonical_queries::{
-    BaseQueryParams, CanonicalQueryParams, DesktopQueryParams, browser_search_query,
-    canonical_events,
+    browser_search_query, canonical_events, BaseQueryParams, CanonicalQueryParams,
+    DesktopQueryParams,
 };
 use crate::pages::query::controls::{
+    alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
+    localized_summary_chart, localized_timeline_chart, small_button, ButtonKind,
     AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP, AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
-    ButtonKind, alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
-    small_button, summary_chart, timeline_chart,
 };
 use crate::pages::query::{
     date_value, event_friendly_duration, friendly_event_time, naive_date, parse_date_field,
@@ -25,6 +24,7 @@ use crate::pages::query::{
 };
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
+use crate::AppState;
 
 pub struct State {
     pub pattern: TextEdit,
@@ -260,7 +260,7 @@ fn event_duration(value: &Value) -> String {
     )
 }
 
-fn timeline_events_view(events: &[Value], t: AwTheme) -> El {
+fn timeline_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
     let mut parsed = events
         .iter()
         .filter_map(|event| {
@@ -308,11 +308,12 @@ fn timeline_events_view(events: &[Value], t: AwTheme) -> El {
         .w_full()
         .h(300.0)
         .scroll(ScrollSpec::default())
-        .child(timeline_chart(
+        .child(localized_timeline_chart(
             "search-timeline-chart",
             start_label,
             end_label,
             entries,
+            crate::i18n::tr(locale, "visualizations.noData"),
             t,
         ))
 }
@@ -321,6 +322,7 @@ fn summary_events_view(
     events: &[Value],
     state: &State,
     settings: Option<&Value>,
+    locale: &str,
     t: AwTheme,
 ) -> El {
     let key = state.summary_key.text.trim().to_string();
@@ -346,8 +348,11 @@ fn summary_events_view(
         t,
         text_input(&state.summary_key, type_::BODY)
             .key("search-summary-key")
-            .label("data key")
-            .placeholder("data key", t.text_muted)
+            .label(crate::i18n::tr(locale, "ui.eventView.dataKey"))
+            .placeholder(
+                crate::i18n::tr(locale, "ui.eventView.dataKey"),
+                t.text_muted,
+            )
             .single_line()
             .color(t.text)
             .on_edit(|s: &mut AppState| &mut s.pages.search.summary_key),
@@ -356,7 +361,12 @@ fn summary_events_view(
         .w_full()
         .gap(8.0)
         .child(input)
-        .child(summary_chart("search-summary-chart", entries, t))
+        .child(localized_summary_chart(
+            "search-summary-chart",
+            entries,
+            crate::i18n::tr(locale, "visualizations.noData"),
+            t,
+        ))
 }
 
 fn raw_events_view(events: &[Value], t: AwTheme) -> El {
@@ -373,15 +383,19 @@ fn selectable_window_events(
     events: &[Value],
     state: &State,
     settings: Option<&Value>,
+    locale: &str,
     t: AwTheme,
     kit: &Kit,
     overlays: &mut Vec<El>,
 ) -> El {
     let options = vec![
-        SelectOption::new("eventlist", "Event List"),
-        SelectOption::new("timeline", "Timeline"),
-        SelectOption::new("summary", "Summary"),
-        SelectOption::new("raw", "Raw JSON"),
+        SelectOption::new(
+            "eventlist",
+            crate::i18n::tr(locale, "ui.eventView.eventList"),
+        ),
+        SelectOption::new("timeline", crate::i18n::tr(locale, "ui.eventView.timeline")),
+        SelectOption::new("summary", crate::i18n::tr(locale, "ui.eventView.summary")),
+        SelectOption::new("raw", crate::i18n::tr(locale, "ui.eventView.rawJson")),
     ];
     let select = Select::options("search-vis-select", options)
         .current(Some(state.vis_method.as_str()))
@@ -395,15 +409,15 @@ fn selectable_window_events(
         .on_choose(|s: &mut AppState, id, _tx| s.pages.search.vis_method = id.to_string())
         .build(kit, overlays);
     let body = match state.vis_method.as_str() {
-        "timeline" => timeline_events_view(events, t),
-        "summary" => summary_events_view(events, state, settings, t),
+        "timeline" => timeline_events_view(events, locale, t),
+        "summary" => summary_events_view(events, state, settings, locale, t),
         "raw" => raw_events_view(events, t),
-        _ => window_events_view(events, state, t),
+        _ => window_events_view(events, state, locale, t),
     };
     col().w_full().gap(10.0).child(select).child(body)
 }
 
-fn window_events_view(events: &[Value], state: &State, t: AwTheme) -> El {
+fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme) -> El {
     let total = events.len();
     let shown = total.min(state.event_list_limit);
     let mut rows = col().role("list").w_full();
@@ -438,9 +452,14 @@ fn window_events_view(events: &[Value], state: &State, t: AwTheme) -> El {
         body = body.child(col().w_full().h(400.0).scroll_xy().child(rows));
     }
     if total > shown {
+        let count = (total - shown).min(100).to_string();
+        let show_more = crate::i18n::interpolate(
+            crate::i18n::tr(locale, "ui.eventList.showMore"),
+            &[("count", &count)],
+        );
         body = body.child(row().center().child(small_button(
             "search-show-more",
-            format!("Show {} more", (total - shown).min(100)),
+            show_more,
             t,
             |s, _| s.pages.search.event_list_limit += 100,
         )));
@@ -457,20 +476,30 @@ fn window_events_view(events: &[Value], state: &State, t: AwTheme) -> El {
                 .center_y()
                 .gap(16.0)
                 .fill(t.surface_muted)
-                .child(text("Events").font(type_::H4).color(t.text))
                 .child(
-                    text(format!("Showing {shown} events (out of {total})"))
-                        .font(type_::BODY)
-                        .color(t.text_muted),
+                    text(crate::i18n::tr(locale, "ui.eventList.title"))
+                        .font(type_::H4)
+                        .color(t.text),
+                )
+                .child(
+                    text(crate::i18n::interpolate(
+                        crate::i18n::tr(locale, "ui.eventList.showing"),
+                        &[("shown", &shown.to_string()), ("total", &total.to_string())],
+                    ))
+                    .font(type_::BODY)
+                    .color(t.text_muted),
                 )
                 .child(rune::spacer())
                 .child(small_button(
                     "search-expand-events",
-                    if state.event_list_expanded {
-                        "Condense list"
-                    } else {
-                        "Expand list"
-                    },
+                    crate::i18n::tr(
+                        locale,
+                        if state.event_list_expanded {
+                            "ui.eventList.condense"
+                        } else {
+                            "ui.eventList.expand"
+                        },
+                    ),
                     t,
                     |s, _| s.pages.search.event_list_expanded = !s.pages.search.event_list_expanded,
                 )),
@@ -478,8 +507,11 @@ fn window_events_view(events: &[Value], state: &State, t: AwTheme) -> El {
         .child(body)
 }
 
-fn browser_events_view(events: &[Value], t: AwTheme) -> El {
-    let mut table = col().role("table").label("Browser events").w_full();
+fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
+    let mut table = col()
+        .role("table")
+        .label(crate::i18n::tr(locale, "extraViews.search.browserEvents"))
+        .w_full();
     table = table.child(
         row()
             .role("row")
@@ -488,14 +520,14 @@ fn browser_events_view(events: &[Value], t: AwTheme) -> El {
             .px(4.0)
             .border_sides([0.0, 0.0, 2.0, 0.0], t.border)
             .child(
-                text("Timestamp")
+                text(crate::i18n::tr(locale, "extraViews.search.timestamp"))
                     .font(TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
                     .role("columnheader")
                     .w(150.0),
             )
             .child(
-                text("Duration")
+                text(crate::i18n::tr(locale, "extraViews.search.duration"))
                     .font(TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
                     .role("columnheader")
@@ -509,7 +541,7 @@ fn browser_events_view(events: &[Value], t: AwTheme) -> El {
                     .w(430.0),
             )
             .child(
-                text("Title")
+                text(crate::i18n::tr(locale, "extraViews.search.title"))
                     .font(TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
                     .role("columnheader"),
@@ -603,6 +635,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // The oracle captures Chromium's day-first `<input type=date>` presentation.
     let date_order = DateOrder::Dmy;
     let _ = cx;
+    let locale = crate::effective_locale(s);
     let state = &s.pages.search;
     let mut hosts = s.core_ready().map(ordered_hostnames).unwrap_or_default();
     if hosts.is_empty() {
@@ -626,7 +659,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut overlays = Vec::new();
     let host_select = Select::options("search-host-select", host_options)
         .current(Some(hostname.as_str()))
-        .label("Hostname")
+        .label(crate::i18n::tr(&locale, "ui.queryOptions.hostname"))
         .appearance(SelectAppearance::Field)
         .control_size(ControlSize::ExtraLarge)
         .width(330.0)
@@ -640,7 +673,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mut root = page_card("page-search", t)
         .gap(9.0)
-        .child(page_title("Search", t));
+        .child(page_title(crate::i18n::tr(&locale, "search.title"), t));
     if !state.error.is_empty() {
         root = root.child(alert(state.error.clone(), t));
     }
@@ -651,8 +684,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(
                 text_input(&state.pattern, TextStyle::new(20.0, 400.0).lh(30.0))
                     .key("search-pattern")
-                    .label("Regex pattern to search for")
-                    .placeholder("Regex pattern to search for", t.text_muted)
+                    .label(crate::i18n::tr(&locale, "ui.search.regexPlaceholder"))
+                    .placeholder(
+                        crate::i18n::tr(&locale, "ui.search.regexPlaceholder"),
+                        t.text_muted,
+                    )
                     .single_line()
                     .color(t.text)
                     .grow(1.0)
@@ -667,7 +703,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(
                 large_icon_button(
                     "search-run",
-                    "Search",
+                    crate::i18n::tr(&locale, "search.searchBtn"),
                     &AW_SEARCH,
                     ButtonKind::Success,
                     false,
@@ -684,20 +720,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .mt(-5.0)
             .child(
-                text(format!("Hostname: {hostname}"))
-                    .font(type_::SMALL)
-                    .color(t.text_muted),
+                text(format!(
+                    "{}: {hostname}",
+                    crate::i18n::tr(&locale, "ui.search.hostname")
+                ))
+                .font(type_::SMALL)
+                .color(t.text_muted),
             )
             .child(rune::spacer())
             .child(
                 row()
                     .key("search-toggle-options")
                     .role("button")
-                    .label(if state.show_options {
-                        "Hide options"
-                    } else {
-                        "Show options"
-                    })
+                    .label(crate::i18n::tr(
+                        &locale,
+                        if state.show_options {
+                            "ui.search.hideOptions"
+                        } else {
+                            "ui.search.showOptions"
+                        },
+                    ))
                     .focusable(true)
                     .press_on_return()
                     .cursor(rune::Cursor::Pointer)
@@ -717,11 +759,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .color(t.text),
                     )
                     .child(
-                        text(if state.show_options {
-                            "Hide options"
-                        } else {
-                            "Show options"
-                        })
+                        text(crate::i18n::tr(
+                            &locale,
+                            if state.show_options {
+                                "ui.search.hideOptions"
+                            } else {
+                                "ui.search.showOptions"
+                            },
+                        ))
                         .font(type_::LABEL)
                         .color(t.text),
                     )
@@ -737,23 +782,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .w_full()
                 .gap(9.0)
                 .pt(5.0)
-                .child(section_title("Options", t))
+                .child(section_title(crate::i18n::tr(&locale, "search.options"), t))
                 .child(
                     row()
                         .center_y()
                         .gap(10.0)
-                        .child(form_label("Hostname", t).w(90.0))
+                        .child(
+                            form_label(crate::i18n::tr(&locale, "ui.queryOptions.hostname"), t)
+                                .w(90.0),
+                        )
                         .child(host_select),
                 )
                 .child(
                     row()
                         .center_y()
                         .gap(10.0)
-                        .child(form_label("Start", t).w(90.0))
+                        .child(form_label(crate::i18n::tr(&locale, "query.start"), t).w(90.0))
                         .child(
                             DateField::new(&state.startdate)
                                 .key("search-start-date")
-                                .label("Start")
+                                .label(crate::i18n::tr(&locale, "query.start"))
                                 .date_order(date_order)
                                 .width(Some(330.0))
                                 .height(38.0)
@@ -765,11 +813,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     row()
                         .center_y()
                         .gap(10.0)
-                        .child(form_label("End", t).w(90.0))
+                        .child(form_label(crate::i18n::tr(&locale, "query.end"), t).w(90.0))
                         .child(
                             DateField::new(&state.enddate)
                                 .key("search-end-date")
-                                .label("End")
+                                .label(crate::i18n::tr(&locale, "query.end"))
                                 .date_order(date_order)
                                 .width(Some(330.0))
                                 .height(38.0)
@@ -781,10 +829,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     row()
                         .center_y()
                         .gap(10.0)
-                        .child(form_label("Toggles", t).w(90.0))
+                        .child(
+                            form_label(crate::i18n::tr(&locale, "ui.queryOptions.toggles"), t)
+                                .w(90.0),
+                        )
                         .child(checkbox(
                             "search-filter-afk",
-                            "Exclude time away from computer",
+                            crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp"),
                             state.filter_afk,
                             t,
                             |s, _| s.pages.search.filter_afk = !s.pages.search.filter_afk,
@@ -799,7 +850,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(Spinner::new().size(16.0).color(t.text).build(&kit))
-                .child(text("Searching...").font(type_::BODY).color(t.text)),
+                .child(
+                    text(crate::i18n::tr(&locale, "ui.search.searching"))
+                        .font(type_::BODY)
+                        .color(t.text),
+                ),
         );
     }
     if state.events.is_some() || state.browser_events.is_some() {
@@ -807,14 +862,19 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if let Some(events) = &state.events {
             if !events.is_empty() {
                 root = root.child(
-                    text(format!("Window events ({})", events.len()))
-                        .font(type_::H5)
-                        .color(t.text),
+                    text(format!(
+                        "{} ({})",
+                        crate::i18n::tr(&locale, "extraViews.search.windowEvents"),
+                        events.len()
+                    ))
+                    .font(type_::H5)
+                    .color(t.text),
                 );
                 root = root.child(selectable_window_events(
                     events,
                     state,
                     s.core_ready().map(|core| &core.settings),
+                    &locale,
                     t,
                     &kit,
                     &mut overlays,
@@ -824,19 +884,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if let Some(events) = &state.browser_events {
             if !events.is_empty() {
                 root = root.child(
-                    text(format!("Browser events ({})", events.len()))
-                        .font(type_::H5)
-                        .color(t.text)
-                        .mt(8.0),
+                    text(format!(
+                        "{} ({})",
+                        crate::i18n::tr(&locale, "extraViews.search.browserEvents"),
+                        events.len()
+                    ))
+                    .font(type_::H5)
+                    .color(t.text)
+                    .mt(8.0),
                 );
-                root = root.child(browser_events_view(events, t));
+                root = root.child(browser_events_view(events, &locale, t));
             }
         }
         let no_window = state.events.as_ref().is_some_and(Vec::is_empty);
         let no_browser = state.browser_events.as_ref().is_none_or(Vec::is_empty);
         if !state.searching && no_window && no_browser {
             root = root.child(
-                text("No results found.")
+                text(crate::i18n::tr(&locale, "extraViews.search.noResults"))
                     .font(type_::BODY)
                     .color(t.text_muted),
             );
@@ -846,7 +910,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(3.0)
                 .pt(8.0)
                 .child(
-                    text("Didn't find what you were looking for?")
+                    text(crate::i18n::tr(&locale, "search.notFound"))
                         .font(type_::BODY)
                         .color(t.text),
                 )
@@ -855,21 +919,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .center_y()
                         .gap(7.0)
                         .child(
-                            text("Add a week to the search:")
+                            text(crate::i18n::tr(&locale, "search.addWeek"))
                                 .font(type_::BODY)
                                 .color(t.text),
                         )
-                        .child(small_button("search-add-week", "+1 week", t, |s, _| {
-                            if let Some(date) =
-                                s.pages.search.startdate.value().and_then(naive_date)
-                            {
-                                s.pages
-                                    .search
-                                    .startdate
-                                    .set_value(date_value(date - chrono::Duration::days(7)));
-                            }
-                            execute_search(s);
-                        })),
+                        .child(small_button(
+                            "search-add-week",
+                            crate::i18n::tr(&locale, "search.addWeekBtn"),
+                            t,
+                            |s, _| {
+                                if let Some(date) =
+                                    s.pages.search.startdate.value().and_then(naive_date)
+                                {
+                                    s.pages
+                                        .search
+                                        .startdate
+                                        .set_value(date_value(date - chrono::Duration::days(7)));
+                                }
+                                execute_search(s);
+                            },
+                        )),
                 ),
         );
     }
@@ -925,11 +994,9 @@ mod tests {
         assert!(joined.contains("split_url_events(events_b0);"));
         assert!(joined.contains("filter_keyvals_regex(events_b0, \"url\", \"(?i)foo\\d\")"));
         assert!(joined.contains("filter_keyvals_regex(events_b0, \"title\", \"(?i)foo\\d\")"));
-        assert!(
-            statements
-                .last()
-                .is_some_and(|last| last == "RETURN = browser_results;")
-        );
+        assert!(statements
+            .last()
+            .is_some_and(|last| last == "RETURN = browser_results;"));
     }
 
     #[test]

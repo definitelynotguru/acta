@@ -1,9 +1,9 @@
 use crate::theme::awtype as type_;
 use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Icon, Tx, el, hairline, row, text};
+use rune::{el, hairline, row, text, Color, Cursor, El, Icon, Tx};
 
-use crate::AppState;
 use crate::theme::AwTheme;
+use crate::AppState;
 
 pub static AW_TRASH: Icon = Icon::svg(
     "aw-trash",
@@ -380,6 +380,28 @@ pub fn timeline_chart(
     entries: Vec<(String, String, f32, f32, Color)>,
     t: AwTheme,
 ) -> El {
+    timeline_chart_impl(key, start_label, end_label, entries, "No data", t)
+}
+
+pub fn localized_timeline_chart(
+    key: impl Into<String>,
+    start_label: String,
+    end_label: String,
+    entries: Vec<(String, String, f32, f32, Color)>,
+    no_data_label: &'static str,
+    t: AwTheme,
+) -> El {
+    timeline_chart_impl(key, start_label, end_label, entries, no_data_label, t)
+}
+
+fn timeline_chart_impl(
+    key: impl Into<String>,
+    start_label: String,
+    end_label: String,
+    entries: Vec<(String, String, f32, f32, Color)>,
+    no_data_label: &'static str,
+    t: AwTheme,
+) -> El {
     let key = key.into();
     let mut out = rune::col().key(key).w_full().gap(4.0).child(
         row()
@@ -390,7 +412,7 @@ pub fn timeline_chart(
     );
     if entries.is_empty() {
         return out.child(
-            text("No data")
+            text(no_data_label)
                 .font(TextStyle::new(20.0, 400.0))
                 .color(t.text_muted),
         );
@@ -425,6 +447,24 @@ pub fn timeline_chart(
 /// `entries` is `(label, seconds, color)` in input order, matching upstream's
 /// `aw-summary` behavior for already-summed query events.
 pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>, t: AwTheme) -> El {
+    summary_chart_impl(key, entries, "No data", t)
+}
+
+pub fn localized_summary_chart(
+    key: impl Into<String>,
+    entries: Vec<(String, f64, Color)>,
+    no_data_label: &'static str,
+    t: AwTheme,
+) -> El {
+    summary_chart_impl(key, entries, no_data_label, t)
+}
+
+fn summary_chart_impl(
+    key: impl Into<String>,
+    entries: Vec<(String, f64, Color)>,
+    no_data_label: &'static str,
+    t: AwTheme,
+) -> El {
     let key = key.into();
     // Upstream slices the first `limit` entries before filtering zero-duration
     // rows. A positive duration after the first five therefore does not affect
@@ -442,7 +482,7 @@ pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>,
         .border(1.0, rgb_custom(153, 153, 153));
     let Some(longest) = rows.first().map(|(_, duration, _)| *duration) else {
         return out.child(
-            text("No data")
+            text(no_data_label)
                 .font(TextStyle::new(20.0, 400.0))
                 .color(t.text_muted),
         );
