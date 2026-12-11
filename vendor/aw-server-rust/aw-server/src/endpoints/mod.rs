@@ -468,6 +468,15 @@ fn if_modified_since_matches(header: &str, mtime_seconds: i64) -> bool {
         .unwrap_or(false)
 }
 
+fn if_range_matches(header: &str, etag: &str, mtime_seconds: i64) -> bool {
+    let trimmed = header.trim();
+    if trimmed.starts_with('"') || trimmed.starts_with("W/") {
+        etag_matches(trimmed, etag)
+    } else {
+        if_modified_since_matches(trimmed, mtime_seconds)
+    }
+}
+
 fn parse_single_range(header: &str, size: usize) -> Option<(usize, usize)> {
     let spec = header.strip_prefix("bytes=")?.trim();
     if spec.is_empty() || spec.contains(',') {
@@ -573,10 +582,14 @@ impl<'r> Responder<'r, 'static> for FlaskFile {
             return response.ok();
         }
 
-        let range = req
-            .headers()
-            .get_one("Range")
-            .map(|header| parse_single_range(header, size));
+        let range = req.headers().get_one("Range").and_then(|header| {
+            if let Some(if_range) = req.headers().get_one("If-Range") {
+                if !if_range_matches(if_range, &etag, mtime_seconds) {
+                    return None;
+                }
+            }
+            Some(parse_single_range(header, size))
+        });
         if matches!(range, Some(None)) {
             let body = flask_range_not_satisfiable_body();
             return Response::build()

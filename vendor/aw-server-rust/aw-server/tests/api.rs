@@ -2016,6 +2016,7 @@ mod api_tests {
             "star*.js",
             "end>.js",
             "colon:.js",
+            "é.js",
         ] {
             std::fs::write(tempdir.path().join(file), "x").unwrap();
         }
@@ -2077,7 +2078,7 @@ mod api_tests {
         let response = client
             .get("/pages/registered/app.js")
             .header(Header::new("Host", "127.0.0.1:5600"))
-            .header(Header::new("If-None-Match", etag))
+            .header(Header::new("If-None-Match", etag.clone()))
             .dispatch();
         assert_eq!(response.status(), Status::NotModified);
         assert!(response.into_bytes().map_or(true, |body| body.is_empty()));
@@ -2106,6 +2107,35 @@ mod api_tests {
             );
         }
 
+        for (if_range, status, body) in [
+            (etag.clone(), Status::PartialContent, "console"),
+            ("\"bogus\"".to_string(), Status::Ok, "console.log(1)\n"),
+        ] {
+            let response = client
+                .get("/pages/registered/app.js")
+                .header(Header::new("Host", "127.0.0.1:5600"))
+                .header(Header::new("Range", "bytes=0-6"))
+                .header(Header::new("If-Range", if_range.clone()))
+                .dispatch();
+            assert_eq!(response.status(), status, "{if_range}");
+            assert_eq!(response.into_string().unwrap(), body, "{if_range}");
+        }
+
+        let response = client
+            .get("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .header(Header::new("Range", "bytes=0-0,2-3"))
+            .dispatch();
+        assert_eq!(response.status(), Status::RangeNotSatisfiable);
+        assert_eq!(
+            response.headers().get_one("Content-Range"),
+            Some("bytes */15")
+        );
+        assert_eq!(
+            response.into_string().unwrap(),
+            "<!doctype html>\n<html lang=en>\n<title>416 Requested Range Not Satisfiable</title>\n<h1>Requested Range Not Satisfiable</h1>\n<p>The server cannot provide the requested range.</p>\n"
+        );
+
         for (url, status, disposition) in [
             (
                 "/pages/registered/star%2A.js",
@@ -2121,6 +2151,11 @@ mod api_tests {
                 "/pages/registered/colon%3A.js",
                 Status::Ok,
                 Some("inline; filename=\"colon:.js\""),
+            ),
+            (
+                "/pages/registered/%C3%A9.js",
+                Status::Ok,
+                Some("inline; filename=e.js; filename*=UTF-8''%C3%A9.js"),
             ),
             ("/pages/registered/../app.js", Status::NotFound, None),
             (
