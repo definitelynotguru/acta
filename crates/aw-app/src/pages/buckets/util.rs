@@ -2,7 +2,7 @@
 //! upstream `util/time.ts` / `util/filters.ts` output, and blocking server
 //! actions mirroring the upstream aw-client calls.
 
-use aw_models::{Bucket, BucketsExport, Event};
+use aw_models::{Bucket, Event};
 use chrono::{DateTime, Utc};
 
 use crate::api::client_for;
@@ -128,69 +128,169 @@ pub fn delete_buckets(server_url: &str, bucket_ids: &[String]) -> Result<(), Str
     }
 }
 
-pub fn export_all_json(server_url: &str) -> Result<String, String> {
-    let export = client_for(server_url)?
-        .export_all()
-        .map_err(|err| err.to_string())?;
-    serde_json::to_string_pretty(&export).map_err(|err| err.to_string())
+const IMPORT_FAILED_GENERIC: &str = "Import failed, see aw-server logs for more info";
+const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const IMPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn api_url(baseurl: &reqwest::Url, segments: &[&str]) -> reqwest::Url {
+    let mut url = baseurl.clone();
+    // Match aw-client-rust: every segment is percent-encoded separately, so a
+    // bucket id containing `/`, `?` or `#` cannot rewrite the endpoint path.
+    if let Ok(mut path) = url.path_segments_mut() {
+        path.pop_if_empty().extend(["api", "0"]).extend(segments);
+    }
+    url
 }
 
-pub fn export_bucket_json(server_url: &str, bucket_id: &str) -> Result<String, String> {
-    let export = client_for(server_url)?
-        .export_bucket(bucket_id)
+fn direct_client(
+    server_url: &str,
+    timeout: std::time::Duration,
+) -> Result<(reqwest::blocking::Client, reqwest::Url), String> {
+    // `client_for` remains the single parser/normalizer for Acta's server URL
+    // form. The raw download below needs only its normalized base URL; using
+    // the endpoint bytes directly is what upstream's blob downloads do.
+    let aw_client = client_for(server_url)?;
+    let token = url::Url::parse(server_url)
+        .ok()
+        .and_then(|url| {
+            url.query_pairs()
+                .find(|(key, _)| key == "token")
+                .map(|(_, value)| value.into_owned())
+        })
+        .filter(|value| !value.is_empty());
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(token) = token {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|err| format!("invalid API token: {err}"))?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .default_headers(headers)
+        .build()
         .map_err(|err| err.to_string())?;
-    serde_json::to_string_pretty(&export).map_err(|err| err.to_string())
+    Ok((client, aw_client.baseurl))
 }
 
-/// CSV export of a bucket's events, mirroring the upstream `export_csv`
-/// (papaparse output: header row, one row per event, formula neutralization).
-pub fn export_bucket_csv(server_url: &str, bucket_id: &str) -> Result<String, String> {
-    let client = client_for(server_url)?;
-    let events = client
-        .get_events(bucket_id, None, None, None)
-        .map_err(|err| err.to_string())?;
-    let mut out = String::from("timestamp,duration,data\n");
-    for event in events {
-        let data = serde_json::to_string(&event.data).unwrap_or_default();
-        out.push_str(&format!(
-            "{},{},{}\n",
-            csv_cell(&event.timestamp.to_rfc3339()),
-            event_seconds(&event),
-            csv_cell(&data),
+fn export_transport_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        "timeout of 300000ms exceeded".to_string()
+    } else if err.is_connect() {
+        // Axios' browser-facing copy for a connection failure. reqwest's error
+        // is much more verbose and includes implementation details upstream
+        // does not surface in the export alert.
+        "Network Error".to_string()
+    } else {
+        err.to_string()
+    }
+}
+
+fn download_export(server_url: &str, segments: &[&str]) -> Result<String, String> {
+    let (client, baseurl) = direct_client(server_url, EXPORT_TIMEOUT)?;
+    let response = client
+        .get(api_url(&baseurl, segments))
+        .send()
+        .map_err(|err| export_transport_error(&err))?;
+    let status = response.status();
+    if !status.is_success() {
+        // This is axios' `Error.message` for a non-2xx export response. The
+        // response body is intentionally not folded into the upstream copy.
+        return Err(format!(
+            "Request failed with status code {}",
+            status.as_u16()
         ));
     }
-    Ok(out)
+    response.text().map_err(|err| err.to_string())
 }
 
-fn csv_cell(value: &str) -> String {
-    // Neutralize spreadsheet formulas, matching upstream neutralizeCsvFormula.
-    let value = if value.trim_start().starts_with(['=', '+', '-', '@']) {
-        format!("'{value}")
-    } else {
-        value.to_string()
-    };
-    if value.contains([',', '"', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value
-    }
+/// Raw JSON export of every bucket. Upstream downloads the endpoint body as a
+/// blob; it does not parse and pretty-print the JSON in the UI process.
+pub fn export_all_json(server_url: &str) -> Result<String, String> {
+    download_export(server_url, &["export"])
 }
 
-/// Import a buckets JSON export (single or multiple buckets), mirroring the
-/// upstream multipart POST to `/0/import` through `import_bucket` per bucket.
-pub fn import_json(server_url: &str, text: &str) -> Result<(), String> {
-    let export: BucketsExport =
-        serde_json::from_str(text).map_err(|err| format!("Invalid import file: {err}"))?;
-    if export.buckets.is_empty() {
-        return Err("Invalid import file: no buckets found".to_string());
+/// Raw JSON export of one bucket, byte-for-byte the server endpoint's body.
+pub fn export_bucket_json(server_url: &str, bucket_id: &str) -> Result<String, String> {
+    download_export(server_url, &["buckets", bucket_id, "export"])
+}
+
+/// CSV export of a bucket's events from the server's dedicated endpoint,
+/// matching upstream `export_csv`. The server owns field ordering, quoting and
+/// spreadsheet-formula neutralization.
+pub fn export_bucket_csv(server_url: &str, bucket_id: &str) -> Result<String, String> {
+    download_export(server_url, &["buckets", bucket_id, "export", "csv"])
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn multipart_boundary(contents: &[u8]) -> String {
+    for index in 0..100 {
+        let boundary = format!("----acta-import-boundary-{index}");
+        if !contains_subslice(contents, boundary.as_bytes()) {
+            return boundary;
+        }
     }
-    let client = client_for(server_url)?;
-    for bucket in export.buckets.values() {
-        client
-            .import_bucket(bucket)
-            .map_err(|err| format!("Import failed, see aw-server logs for more info ({err})"))?;
+    // A pathological file can contain every generated candidate. Keep the
+    // request standards-compliant even then; the server validates JSON anyway.
+    "----acta-import-boundary-final".to_string()
+}
+
+fn multipart_filename(filename: &str) -> String {
+    filename.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn multipart_import_body(filename: &str, contents: &[u8], boundary: &str) -> Vec<u8> {
+    // FormData.append('buckets.json', importFile) in upstream Buckets.vue.
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"buckets.json\"; filename=\"{}\"\r\nContent-Type: application/json\r\n\r\n",
+        multipart_filename(filename)
+    );
+    let mut body = head.into_bytes();
+    body.extend_from_slice(contents);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+fn import_server_message(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(|message| message.as_str())
+                .map(str::to_string)
+        })
+        .filter(|message| !message.is_empty())
+}
+
+/// Import a buckets JSON export (single or multiple buckets) with the same
+/// multipart POST to `/api/0/import` as upstream. In particular, the file is
+/// not pre-validated in the UI: aw-server's response is the authority, and its
+/// JSON `message` field is the exact alert copy when one is provided.
+pub fn import_json(server_url: &str, filename: &str, contents: &[u8]) -> Result<(), String> {
+    let (client, baseurl) = direct_client(server_url, IMPORT_TIMEOUT)?;
+    let boundary = multipart_boundary(contents);
+    let body = multipart_import_body(filename, contents, &boundary);
+    let response = client
+        .post(api_url(&baseurl, &["import"]))
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .map_err(|_| IMPORT_FAILED_GENERIC.to_string())?;
+    if response.status().is_success() {
+        return Ok(());
     }
-    Ok(())
+    let body = response.text().unwrap_or_default();
+    Err(import_server_message(&body).unwrap_or_else(|| IMPORT_FAILED_GENERIC.to_string()))
 }
 
 /// The bucket's most recent events, newest first (upstream recent-events fallback).
@@ -247,28 +347,217 @@ pub fn write_file(path: &std::path::Path, contents: &str) -> Result<(), String> 
     std::fs::write(path, contents).map_err(|err| err.to_string())
 }
 
-/// Bucket rows are sorted by id, upstream `sortedBuckets`.
+/// ASCII-primary ordering approximating Chromium's default English
+/// `localeCompare`, which upstream `sortedBuckets` uses. Bucket ids are almost
+/// always ASCII watcher names, where punctuation ordering is user-visible:
+/// upstream orders `_` before `-`, both before digits, and digits before
+/// letters. Rust's byte ordering places `-` before digits before uppercase
+/// before `_` before lowercase, a visibly different ordering.
+fn primary_collation_rank(c: char) -> u32 {
+    const PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    if let Some(index) = PUNCTUATION.find(c) {
+        return index as u32;
+    }
+    if c.is_ascii_digit() {
+        return 40 + c as u32 - '0' as u32;
+    }
+    if c.is_ascii_alphabetic() {
+        return 50 + c.to_ascii_lowercase() as u32 - 'a' as u32;
+    }
+    // Non-ASCII bucket ids are rare. Ordering lowercase scalar values after
+    // ASCII is deterministic and keeps the comparator total; full UCA/ICU
+    // collation is a central-platform dependency rather than a page-local one.
+    1000 + c.to_lowercase().next().unwrap_or(c) as u32
+}
+
+fn collation_keys(s: &str) -> (Vec<u32>, Vec<u32>) {
+    let mut primary = Vec::new();
+    let mut case = Vec::new();
+    for c in s.chars() {
+        primary.push(primary_collation_rank(c));
+        case.push(u32::from(c.is_uppercase()));
+    }
+    (primary, case)
+}
+
+pub fn upstream_id_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a_primary, a_case) = collation_keys(a);
+    let (b_primary, b_case) = collation_keys(b);
+    a_primary
+        .cmp(&b_primary)
+        .then_with(|| a_case.cmp(&b_case))
+        .then_with(|| a.cmp(b))
+}
+
+/// Bucket rows are sorted by id with upstream `sortedBuckets`' `localeCompare`
+/// ordering rather than Rust byte ordering.
 pub fn sorted_buckets<'a>(buckets: impl Iterator<Item = &'a Bucket>) -> Vec<&'a Bucket> {
     let mut rows: Vec<&Bucket> = buckets.collect();
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows.sort_by(|a, b| upstream_id_cmp(&a.id, &b.id));
     rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
 
-    #[test]
-    fn csv_cells_quote_and_neutralize_like_upstream() {
-        assert_eq!(csv_cell("plain"), "plain");
-        assert_eq!(csv_cell("a,b"), "\"a,b\"");
-        assert_eq!(csv_cell("=1+1"), "'=1+1");
-        assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
+    fn serve_once(
+        status: &'static str,
+        content_type: &'static str,
+        response_body: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let (header_len, content_length) = loop {
+                let read = stream.read(&mut chunk).unwrap();
+                assert!(read > 0, "client closed before finishing request");
+                bytes.extend_from_slice(&chunk[..read]);
+                if let Some(header_end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header_len = header_end + 4;
+                    let headers = String::from_utf8_lossy(&bytes[..header_len]);
+                    let content_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length:")
+                                .or_else(|| line.strip_prefix("Content-Length:"))
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= header_len + content_length {
+                        break (header_len, content_length);
+                    }
+                }
+            };
+            bytes.truncate(header_len + content_length);
+            tx.send(String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            )
+            .unwrap();
+        });
+        (format!("http://{addr}"), rx)
     }
 
     #[test]
-    fn import_validation_rejects_empty_bucket_exports_before_network() {
-        let err = import_json("not a server", "{\"buckets\":{}}").unwrap_err();
-        assert_eq!(err, "Invalid import file: no buckets found");
+    fn multipart_import_uses_upstream_field_filename_and_content_type() {
+        let boundary = "boundary";
+        let body = multipart_import_body("my export.json", b"{\"buckets\":{}}", boundary);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.starts_with(
+            "--boundary\r\nContent-Disposition: form-data; name=\"buckets.json\"; filename=\"my export.json\"\r\nContent-Type: application/json\r\n\r\n"
+        ));
+        assert!(body.ends_with("{\"buckets\":{}}\r\n--boundary--\r\n"));
+    }
+
+    #[test]
+    fn multipart_filename_escapes_quoted_names() {
+        assert_eq!(multipart_filename("a\"b\\c.json"), "a\\\"b\\\\c.json");
+    }
+
+    #[test]
+    fn import_error_uses_only_nonempty_server_message() {
+        assert_eq!(
+            import_server_message("{\"message\":\"Failed to import bucket\"}").as_deref(),
+            Some("Failed to import bucket")
+        );
+        assert_eq!(import_server_message("{\"message\":\"\"}"), None);
+        assert_eq!(import_server_message("not json"), None);
+    }
+
+    #[test]
+    fn api_url_keeps_bucket_id_one_encoded_segment() {
+        let base = reqwest::Url::parse("http://127.0.0.1:5600").unwrap();
+        let url = api_url(&base, &["buckets", "a/b?c#d", "export", "csv"]);
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:5600/api/0/buckets/a%2Fb%3Fc%23d/export/csv"
+        );
+    }
+
+    #[test]
+    fn bucket_id_sort_matches_upstream_locale_order_for_ascii_ids() {
+        let mut ids = vec![
+            "aw-watcher-window_b",
+            "aw-watcher-afk_b",
+            "aw-watcher-window-a",
+            "aw-watcher-window_a",
+            "a2",
+            "a10",
+            "a-",
+            "a_",
+            "A",
+            "a",
+        ];
+        ids.sort_by(|a, b| upstream_id_cmp(a, b));
+        assert_eq!(
+            ids,
+            vec![
+                "a",
+                "A",
+                "a_",
+                "a-",
+                "a10",
+                "a2",
+                "aw-watcher-afk_b",
+                "aw-watcher-window_a",
+                "aw-watcher-window_b",
+                "aw-watcher-window-a",
+            ]
+        );
+    }
+
+    #[test]
+    fn csv_export_uses_server_endpoint_raw_body_and_bearer_token() {
+        let (base, rx) = serve_once("200 OK", "text/csv", "timestamp,duration,data\nraw\n");
+        let server_url = format!("{base}/?token=secret");
+
+        let body = export_bucket_csv(&server_url, "a/b").unwrap();
+
+        assert_eq!(body, "timestamp,duration,data\nraw\n");
+        let request = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with("GET /api/0/buckets/a%2Fb/export/csv HTTP/1.1\r\n"));
+        assert!(request.contains("authorization: Bearer secret\r\n"));
+    }
+
+    #[test]
+    fn json_export_failure_uses_axios_status_copy() {
+        let (base, _rx) = serve_once(
+            "500 Internal Server Error",
+            "application/json",
+            "{\"message\":\"server detail\"}",
+        );
+
+        let err = export_all_json(&base).unwrap_err();
+
+        assert_eq!(err, "Request failed with status code 500");
+    }
+
+    #[test]
+    fn import_posts_one_multipart_request_and_surfaces_server_message() {
+        let (base, rx) = serve_once(
+            "422 Unprocessable Entity",
+            "application/json",
+            "{\"message\":\"Failed to import bucket: duplicate\"}",
+        );
+        let server_url = format!("{base}/?token=secret");
+
+        let err = import_json(&server_url, "export.json", b"{\"buckets\":{}}").unwrap_err();
+
+        assert_eq!(err, "Failed to import bucket: duplicate");
+        let request = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(request.starts_with("POST /api/0/import HTTP/1.1\r\n"));
+        assert!(request.contains("content-type: multipart/form-data; boundary="));
+        assert!(request.contains("name=\"buckets.json\"; filename=\"export.json\""));
+        assert!(request.contains("\r\n\r\n{\"buckets\":{}}\r\n"));
+        assert_eq!(request.matches("name=\"buckets.json\"").count(), 1);
     }
 }
