@@ -225,6 +225,13 @@ pub fn cached_landing_route() -> Route {
     landing_route_for_local_path(path.as_deref())
 }
 
+pub(crate) fn server_locale_for_local_cache(settings: &serde_json::Value) -> Option<&str> {
+    settings
+        .get("locale")
+        .and_then(serde_json::Value::as_str)
+        .filter(|locale| crate::i18n::is_supported_locale(locale))
+}
+
 fn visible_clock_slot(now: f64) -> i64 {
     now.max(0.0).floor() as i64
 }
@@ -336,6 +343,12 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 // Upstream's landing redirect is resolved from localStorage
                 // before settings load; a later server response never navigates
                 // the user away from the route they started on.
+                if let Some(locale) = server_locale_for_local_cache(&core.settings) {
+                    crate::pages::settings::categories::write_local_setting(
+                        "locale",
+                        &serde_json::Value::String(locale.to_string()),
+                    );
+                }
                 s.core = Load::Ready(core);
                 crate::pages::settings::sync_clean_inputs(s);
             }
@@ -982,7 +995,7 @@ pub fn spec() -> AppSpec<AppState> {
 mod tests {
     use super::{
         AppState, category_navigation_guard_needed, landing_route_for_local_path,
-        next_visible_clock_wake, resolve_locale, resolved_content_width, resolved_theme_dark,
+        next_visible_clock_wake, server_locale_for_local_cache, resolve_locale, resolved_content_width, resolved_theme_dark,
         unsaved_category_close_response, visible_clock_slot,
     };
     use crate::routes::Route;
@@ -1124,6 +1137,19 @@ mod tests {
             state.pages.bucket_detail.loaded_for.as_deref(),
             Some("aw-watcher-window_host")
         );
+    }
+
+    #[test]
+    fn only_valid_server_locales_seed_the_immediate_locale_cache() {
+        assert_eq!(
+            server_locale_for_local_cache(&serde_json::json!({"locale": "ar"})),
+            Some("ar")
+        );
+        assert_eq!(
+            server_locale_for_local_cache(&serde_json::json!({"locale": "not-a-locale"})),
+            None
+        );
+        assert_eq!(server_locale_for_local_cache(&serde_json::json!({})), None);
     }
 
     #[test]

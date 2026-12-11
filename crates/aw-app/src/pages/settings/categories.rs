@@ -89,7 +89,7 @@ fn read_local_setting(key: &str) -> Option<Value> {
         .map(Value::String)
 }
 
-fn write_local_setting(key: &str, value: &Value) {
+pub(crate) fn write_local_setting(key: &str, value: &Value) {
     if uses_upstream_local_cache(key) {
         let _ = local_prefs()
             .write()
