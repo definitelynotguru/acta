@@ -1,0 +1,377 @@
+name: Release
+
+# Acta release packaging and updater-publication pipeline. It follows the
+# upstream ActivityWatch release shape while using Acta's Rust+Rune packaging
+# scripts. Manual dispatches are dry-run build validation only. Tag pushes publish
+# a draft release only after the edition's updater private key and compile-time
+# public key are both configured; unsigned or partially configured builds never
+# publish updater artifacts.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to package, for example 0.14.0b5 or v0.14.0b5'
+        required: true
+        type: string
+      edition:
+        description: 'Release line to package'
+        required: true
+        default: standard
+        type: choice
+        options:
+          - standard
+          - research
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acta-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-config:
+    name: Resolve release configuration
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.config.outputs.version }}
+      tag: ${{ steps.config.outputs.tag }}
+      edition: ${{ steps.config.outputs.edition }}
+      endpoints: ${{ steps.config.outputs.endpoints }}
+      public_key: ${{ steps.config.outputs.public_key }}
+      signing_configured: ${{ steps.config.outputs.signing_configured }}
+      publish_enabled: ${{ steps.config.outputs.publish_enabled }}
+      prerelease: ${{ steps.config.outputs.prerelease }}
+    steps:
+      - id: config
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_EDITION: ${{ github.event.inputs.edition }}
+          STANDARD_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RESEARCH_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_RESEARCH }}
+          STANDARD_PUBLIC_KEY: ${{ vars.ACTA_UPDATE_PUBLIC_KEY }}
+          RESEARCH_PUBLIC_KEY: ${{ vars.ACTA_UPDATE_PUBLIC_KEY_RESEARCH }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_EVENT_NAME}" == push ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+            if [[ "$version" == *-research ]]; then
+              edition=research
+              version="${version%-research}"
+            else
+              edition=standard
+            fi
+          else
+            version="${INPUT_VERSION#v}"
+            edition="${INPUT_EDITION:-standard}"
+            if [[ "$version" == *-research ]]; then
+              version="${version%-research}"
+              edition=research
+            fi
+            tag="v${version}"
+            if [[ "$edition" == research ]]; then
+              tag="${tag}-research"
+            fi
+          fi
+
+          case "$edition" in
+            standard)
+              private_key="$STANDARD_PRIVATE_KEY"
+              public_key="$STANDARD_PUBLIC_KEY"
+              endpoints="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/latest.json"
+              ;;
+            research)
+              # Upstream keeps research updates on a separate branch feed and
+              # never falls back to standard key material. Acta uses the same
+              # trust-partition contract. The branch publisher remains a central
+              # integration task; this workflow still signs the versioned asset.
+              private_key="$RESEARCH_PRIVATE_KEY"
+              public_key="$RESEARCH_PUBLIC_KEY"
+              endpoints="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/research-updates/latest-research.json"
+              ;;
+            *) echo "unsupported edition: $edition" >&2; exit 1 ;;
+          esac
+
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?(\.dev-([0-9a-f]+|unknown))?$ ]]; then
+            echo "unsupported Acta version shape: $version" >&2
+            exit 1
+          fi
+
+          signing=0
+          if [[ -n "$private_key" && -n "$public_key" ]]; then
+            signing=1
+          elif [[ -n "$private_key" || -n "$public_key" ]]; then
+            echo "::warning::only half of the $edition updater key pair is configured; building unsigned and disabling publication"
+          else
+            echo "::notice::$edition updater secrets are not configured; building unsigned and disabling publication"
+          fi
+
+          publish=0
+          if [[ "${GITHUB_EVENT_NAME}" == push && "$signing" == 1 ]]; then
+            publish=1
+          fi
+
+          prerelease=false
+          if [[ "$version" =~ (a|b|rc)[0-9]+ ]] || [[ "$version" == *dev* ]] || [[ "$edition" == research ]]; then
+            prerelease=true
+          fi
+
+          # Do not expose a public key when its private counterpart is absent:
+          # secretless builds must not present update trust they cannot fulfill.
+          output_public_key=""
+          if [[ "$signing" == 1 ]]; then
+            output_public_key="$public_key"
+          fi
+
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "edition=$edition"
+            echo "endpoints=$endpoints"
+            echo "public_key=$output_public_key"
+            echo "signing_configured=$signing"
+            echo "publish_enabled=$publish"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  validate-packaging:
+    name: Validate packaging pipeline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run fixture packaging and signing tests
+        run: packaging/scripts/validate.sh
+
+  build:
+    name: Package ${{ matrix.platform }} ${{ matrix.artifact_arch }}
+    needs: release-config
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos
+            artifact_arch: arm64
+            bundle_type: app
+          - os: macos-13
+            platform: macos
+            artifact_arch: x86_64
+            bundle_type: app
+          - os: ubuntu-22.04
+            platform: linux
+            artifact_arch: x86_64
+            bundle_type: ''
+          - os: windows-latest
+            platform: windows
+            artifact_arch: x86_64
+            bundle_type: nsis
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo build
+        uses: actions/cache@v6
+        with:
+          path: |
+            target
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ matrix.os }}-acta-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ matrix.os }}-acta-cargo-
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev
+
+      - name: Install Linux AppImage tooling
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/appimage-tools"
+          mkdir -p "$tools/bin"
+          curl -fL --retry 3 -o "$tools/linuxdeploy" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fL --retry 3 -o "$tools/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$tools/linuxdeploy" "$tools/appimagetool"
+          cat > "$tools/bin/linuxdeploy" <<EOF
+          #!/bin/sh
+          exec "$tools/linuxdeploy" --appimage-extract-and-run "\$@"
+          EOF
+          cat > "$tools/bin/appimagetool" <<EOF
+          #!/bin/sh
+          exec "$tools/appimagetool" --appimage-extract-and-run "\$@"
+          EOF
+          chmod +x "$tools/bin/linuxdeploy" "$tools/bin/appimagetool"
+          echo "$tools/bin" >> "$GITHUB_PATH"
+
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        shell: bash
+        run: choco install innosetup --yes
+
+      - name: Package platform artifacts
+        shell: bash
+        env:
+          AW_VERSION: ${{ needs.release-config.outputs.version }}
+          AW_DIST_DIR: ${{ github.workspace }}/dist
+          AW_PACKAGE_ARCHIVE: 1
+          AW_PACKAGE_ARCH: ${{ matrix.artifact_arch }}
+          AW_BUILD_APPIMAGE: ${{ runner.os == 'Linux' && '1' || '0' }}
+          AW_BUILD_INSTALLER: ${{ runner.os == 'Windows' && '1' || '0' }}
+          ACTA_UPDATE_ENDPOINTS: ${{ needs.release-config.outputs.endpoints }}
+          ACTA_UPDATE_PUBLIC_KEY: ${{ needs.release-config.outputs.public_key }}
+          ACTA_UPDATE_BUNDLE_TYPE: ${{ matrix.bundle_type }}
+        run: |
+          set -euo pipefail
+          "packaging/scripts/package-${{ matrix.platform }}.sh"
+
+      - name: Package and sign updater artifacts
+        shell: bash
+        env:
+          AW_VERSION: ${{ needs.release-config.outputs.version }}
+          AW_EDITION: ${{ needs.release-config.outputs.edition }}
+          AW_DIST_DIR: ${{ github.workspace }}/dist
+          AW_UPDATER_PLATFORM: ${{ matrix.platform }}
+          AW_PACKAGE_ARCH: ${{ matrix.artifact_arch }}
+          AW_SIGN_UPDATER: ${{ needs.release-config.outputs.signing_configured }}
+          AW_REQUIRE_LINUX_UPDATER: ${{ runner.os == 'Linux' && '1' || '0' }}
+          AW_REQUIRE_UPDATER_ARTIFACT: ${{ runner.os != 'Windows' && '1' || '0' }}
+          ACTA_UPDATE_PUBLIC_KEY: ${{ needs.release-config.outputs.public_key }}
+          # Select the secret name by edition, never research-or-standard fallback.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets[needs.release-config.outputs.edition == 'research' && 'TAURI_SIGNING_PRIVATE_KEY_RESEARCH' || 'TAURI_SIGNING_PRIVATE_KEY'] }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets[needs.release-config.outputs.edition == 'research' && 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RESEARCH' || 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'] }}
+        run: packaging/scripts/package-updater-artifacts.sh
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: acta-${{ matrix.platform }}-${{ matrix.artifact_arch }}-${{ needs.release-config.outputs.edition }}
+          path: |
+            dist/macos/*.zip
+            dist/linux/*.tar.gz
+            dist/linux/*.AppImage
+            dist/windows/*.zip
+            dist/windows/*.exe
+            dist/updater/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish signed draft release
+    needs: [release-config, validate-packaging, build]
+    if: >-
+      needs.release-config.outputs.publish_enabled == '1' &&
+      needs.validate-packaging.result == 'success' &&
+      needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Pin checkout in the contents-write job so moving a major action tag
+      # cannot alter release automation after the build matrix has run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: acta-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate updater manifest
+        shell: bash
+        env:
+          VERSION: ${{ needs.release-config.outputs.version }}
+          TAG: ${{ needs.release-config.outputs.tag }}
+          EDITION: ${{ needs.release-config.outputs.edition }}
+        run: |
+          set -euo pipefail
+          if [[ "$EDITION" == research ]]; then
+            manifest="latest-research.json"
+            notes="Acta ${TAG} (Research Edition)"
+          else
+            manifest="latest.json"
+            notes="Acta ${TAG}"
+          fi
+          python3 packaging/scripts/generate_update_manifest.py \
+            --version "$VERSION" \
+            --edition "$EDITION" \
+            --notes "$notes" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "$TAG" \
+            --dist dist \
+            --output "dist/${manifest}"
+          cat "dist/${manifest}"
+
+      - name: Validate updater manifest signatures
+        shell: bash
+        env:
+          EDITION: ${{ needs.release-config.outputs.edition }}
+          ACTA_UPDATE_PUBLIC_KEY: ${{ needs.release-config.outputs.public_key }}
+        run: |
+          set -euo pipefail
+          if [[ "$EDITION" == research ]]; then
+            manifest="dist/latest-research.json"
+          else
+            manifest="dist/latest.json"
+          fi
+          python3 packaging/scripts/updater_signing.py validate-manifest "$manifest"
+          python3 - "$manifest" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              platforms = json.load(handle)["platforms"]
+          required = {"darwin-aarch64", "darwin-x86_64", "linux-x86_64"}
+          missing = sorted(required - set(platforms))
+          if missing:
+              raise SystemExit(
+                  "updater manifest is missing required platform(s): " + ", ".join(missing)
+              )
+          # Windows intentionally remains absent until a tested NSIS/MSI-compatible
+          # installer exists. This mirrors upstream ActivityWatch's release.yml
+          # rather than publishing an Inno artifact with incompatible update flags.
+          PY
+
+      - name: Create draft GitHub release
+        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        with:
+          draft: true
+          name: Acta ${{ needs.release-config.outputs.tag }}
+          prerelease: ${{ needs.release-config.outputs.prerelease }}
+          body: |
+            Acta ${{ needs.release-config.outputs.tag }} draft release.
+
+            Updater artifacts were signed with the configured Tauri/minisign release key. Review artifact payloads, platform coverage, code signing, and notarization before publishing this draft.
+          files: |
+            dist/**/*

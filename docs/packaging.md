@@ -1,6 +1,6 @@
 # Local packaging for the Rust+Rune port
 
-This document describes the packaging scaffold in `packaging/`. It is local-only scaffolding: the scripts do not upload, publish, notarize, sign by default, or mutate git state. No root build/workspace files are required or changed; the central integration can later expose these targets however it chooses.
+This document describes the packaging scaffold in `packaging/` and the release workflow in `.github/workflows/release.yml`. The packaging scripts remain local-safe: they do not upload, publish, notarize, sign by default, or mutate git state. The workflow uses them for tag-driven packaging, signs updater artifacts only when the required GitHub secrets/variables are configured, and otherwise produces unsigned workflow artifacts without publishing them.
 
 The implementation oracle was the upstream ActivityWatch repository, especially:
 
@@ -19,7 +19,7 @@ Run from the repository root:
 ```sh
 make -C packaging validate     # static checks plus fixture layout tests; no cargo build
 make -C packaging build        # cargo release build of app/server/sync/notify/watchers
-make -C packaging macos        # build + assemble dist/macos/ActivityWatch.app on macOS
+make -C packaging macos        # build + assemble dist/macos/Acta.app on macOS
 make -C packaging linux        # build + assemble dist/linux/activitywatch on Linux
 make -C packaging windows      # build + assemble dist/windows/activitywatch on Windows/Git Bash
 ```
@@ -44,6 +44,83 @@ Useful environment variables:
 | `AW_WINDOWS_SUBSYSTEM_HELPERS` | `1` | Patches managed watcher/sync/notification helpers to the Windows GUI subsystem when they are real PE binaries. |
 
 The scripts never override `AW_WEBUI_DIR`; the repository `.cargo/config.toml` remains authoritative.
+
+## Updater release signing and publication
+
+The updater release pipeline is a close port of upstream `release.yml`, `scripts/package/generate_latest_json.py`, `configure_tauri_release.py`, and Tauri v2 signer behavior. Its Acta-specific pieces are:
+
+- `packaging/scripts/package-updater-artifacts.sh` composes updater payloads for macOS, Linux, and Windows-compatible installer inputs;
+- `packaging/scripts/updater_signing.py` invokes the official Tauri v2 signer, validates the resulting signature envelope, and validates complete manifests;
+- `packaging/scripts/generate_update_manifest.py` emits the upstream-shaped `latest.json` or `latest-research.json`;
+- `packaging/scripts/generate-updater-keypair.sh` is an operator helper that refuses to write keys inside the repository;
+- `.github/workflows/release.yml` builds the platform matrix, signs only when the edition's secrets are configured, generates the manifest, validates it, and creates a draft release on tag pushes.
+
+The pinned signer is `@tauri-apps/cli@2.13.0` through `npm exec`. The pin is deliberate: update it explicitly after reviewing Tauri's signer behavior. `ACTA_TAURI_SIGNER_BIN` can point tests at a compatible mock; production release workflow does not set that override.
+
+### Updater artifact shape
+
+Artifact names keep the existing `activitywatch-rune` release-asset namespace, with `activitywatch-rune-research` for the research line. This is an asset filename compatibility decision, not the user-facing product name. Acta remains the app name. The macOS bundle identifier and Windows installer AppId intentionally remain upstream-compatible for replacement, TCC, and upgrade continuity as documented in their platform sections.
+
+The platform keys follow Tauri/upstream lookup compatibility:
+
+- macOS: `<prefix>-<version>-darwin-<arch>.app.tar.gz`, containing the complete final `Acta.app` including `aw-modules`;
+- Linux AppImage: `<prefix>-<version>-linux-<arch>.AppImage`;
+- Linux deb/rpm, when central packaging eventually produces them: `<prefix>-<version>-linux-<arch>-deb.deb` and `<prefix>-<version>-linux-<arch>-rpm.rpm`;
+- Windows, only when a tested NSIS/MSI-compatible updater installer is supplied: `<prefix>-<version>-windows-<arch>.nsis.zip` or `.msi.zip`.
+
+Windows requires special care. Upstream deliberately does not publish a Windows updater artifact today because its user-facing installer is Inno Setup, while the Tauri updater launches NSIS installers with `/P /UPDATE /R /ARGS` semantics. Acta has the same incompatibility. `package-updater-artifacts.sh` supports a future tested `.exe`, `.msi`, `.nsis.zip`, or `.msi.zip` through `AW_WINDOWS_UPDATER_INSTALLER`, and the fixture tests exercise that path, but the release workflow does not pretend the current Inno installer satisfies the NSIS contract. This preserves upstream behavior instead of publishing a broken update.
+
+Signing behavior is fail-closed for publication:
+
+1. `tauri signer sign --app-version <semver>` signs the exact updater artifact bytes. ActivityWatch spellings such as `0.14.0b5` are converted to Tauri SemVer such as `0.14.0-beta.5`, matching upstream `generate_latest_json.py`.
+2. The `.sig` file must be Tauri's outer base64 envelope. Decoding it must yield the four-line minisign envelope: untrusted comment, 74-byte signature packet, trusted comment, and 64-byte global signature.
+3. The trusted comment must carry `version:<manifest semver>` for release manifests.
+4. The key ID inside the signature packet must match the key ID inside `ACTA_UPDATE_PUBLIC_KEY`.
+5. Manifest validation repeats these checks for every platform before release publication.
+
+The key-ID check is a release-integrity guard, not a substitute for cryptography. Clients verify the Ed25519 signature with `minisign-verify` before installing. The packaging tests use deterministic fake keys and mocked signature bytes; no real private key is committed or generated in the repository.
+
+### Key provisioning
+
+Private keys belong only in GitHub Secrets. Public keys are not secret because they are compiled into clients, so they belong in repository Variables. Never commit either generated key file as a convenience copy.
+
+| Release line | GitHub Secret | GitHub Variable | Purpose |
+| --- | --- | --- | --- |
+| standard | `TAURI_SIGNING_PRIVATE_KEY` | `ACTA_UPDATE_PUBLIC_KEY` | updater private key and compile-time public key |
+| standard | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | none | private-key password when encrypted; omit for an unencrypted key |
+| research | `TAURI_SIGNING_PRIVATE_KEY_RESEARCH` | `ACTA_UPDATE_PUBLIC_KEY_RESEARCH` | research-only updater trust |
+| research | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD_RESEARCH` | none | research key password when encrypted |
+
+Generate a real key only outside the repository, for example:
+
+```sh
+packaging/scripts/generate-updater-keypair.sh "$HOME/.secure/acta-updater-keygen"
+```
+
+The helper prints the exact secret/variable mapping. Copy the private key file contents only into the GitHub Secrets UI. Copy the `.pub` file contents exactly into the public variable. For research, generate a second unrelated keypair; the workflow intentionally never falls back from a missing research secret to the standard secret.
+
+### Workflow publication contract
+
+`.github/workflows/release.yml` has three distinct outcomes:
+
+- `workflow_dispatch`: build and package only. Signing is exercised when secrets exist, but no release is published.
+- tag push with a complete edition key pair: build, sign, validate, and create a draft GitHub release containing platform artifacts, updater artifacts, `.sig` files, and the manifest;
+- tag push with no key pair or only half of a pair: build unsigned artifacts, skip the manifest/publication job, and leave workflow artifacts for inspection.
+
+The release is a draft because Apple code signing, notarization, installer Authenticode signing, runtime update verification, and payload equivalence still require operator validation or central integration. Merging the workflow does not perform a release or upload anything.
+
+A local composition dry run, after platform packages already exist, looks like:
+
+```sh
+AW_VERSION=0.14.0b5 \
+AW_SIGN_UPDATER=1 \
+AW_UPDATER_PLATFORM=macos \
+ACTA_UPDATE_PUBLIC_KEY='<public key envelope>' \
+TAURI_SIGNING_PRIVATE_KEY='<private key from a secure local test key>' \
+packaging/scripts/package-updater-artifacts.sh
+```
+
+Do not paste real private-key values into shell history or documentation. Use a disposable test key outside the repository for local end-to-end signer checks.
 
 ## Common binary set
 
@@ -72,7 +149,7 @@ The generated notice inventory is not a full license-text aggregation. A signed/
 `packaging/scripts/package-macos.sh` creates:
 
 ```text
-dist/macos/ActivityWatch.app/
+dist/macos/Acta.app/
   Contents/
     Info.plist
     PkgInfo
@@ -232,16 +309,17 @@ That validator performs:
 - `plutil -lint` over the macOS plist templates on macOS;
 - optional `desktop-file-validate` when available;
 - optional ShellCheck when installed (it is not installed on this VM, so manual inspection plus `bash -n` was the validation);
-- fixture-based composition tests for all three platform layouts using dummy executable files, without executing those fixtures or building cargo artifacts.
+- fixture-based composition tests for all three platform layouts using dummy executable files, without executing those fixtures or building cargo artifacts;
+- fixture-based updater packaging tests for macOS, Linux AppImage, and Windows-compatible installer inputs using deterministic fake keys and a mocked Tauri signer, including signature envelope shape, signed-version, key-ID, manifest validation, and negative rejection cases.
 
-The fixture tests verify the executable locations, discovery-compatible module layout, desktop file, AppRun shell syntax, systemd unit copies, installer copy, icon copies, license notices, rendered plist identity/keys through `plistlib`, the byte-exact PE subsystem patcher, and the template renderer.
+The fixture tests verify the executable locations, discovery-compatible module layout, desktop file, AppRun shell syntax, systemd unit copies, installer copy, icon copies, license notices, rendered plist identity/keys through `plistlib`, the byte-exact PE subsystem patcher, the template renderer, updater payload composition, upstream-compatible asset/platform naming, Tauri/minisign envelope validation, and manifest generation. The updater signatures are structural fixtures only; they are not represented as valid Ed25519 signatures.
 
 ## What cannot be validated on this macOS VM
 
 - Windows process execution, PE subsystem behaviour at runtime, console-window flashing, installer wizard behaviour, uninstall/upgrade semantics, or Windows code signing.
 - Linux runtime behaviour, X11/Wayland window/idle capture, desktop-file installation, systemd user services, or AppImage runtime behaviour; `awatcher` has a Linux-target cross-compile `cargo check` but no compositor runtime matrix yet.
 - macOS TCC approval/prompt behaviour for Accessibility, Automation, and Input Monitoring, because permission state is user/machine/signature dependent and the fixture executables are not real app binaries.
-- Developer ID signing, notarization, stapling, Gatekeeper first-run behaviour, DMG creation, or universal/x86_64+arm64 packaging.
+- Developer ID signing, notarization, stapling, Gatekeeper first-run behaviour, DMG creation, Windows Authenticode signing, or runtime installer/update execution. The new release workflow signs updater artifacts with Tauri/minisign but does not yet solve these platform code-signing and runtime-validation gates.
 - Whether the real cargo release binaries fit the layout end-to-end; this validation pass used fixtures rather than running a full Rune release build. The scripts do run the real cargo build by default when invoked normally.
 - Icon visual quality above 128 px. The bundled source is the upstream 128 px awatcher logo; the referenced high-resolution upstream icon assets are absent from the incomplete local upstream submodule checkout.
 
@@ -254,3 +332,7 @@ These are packaging observations, not packaging fixes:
 3. The tray/module manager discovers modules but this checkout does not appear to implement upstream's full autostart module policy; packaging only places modules where discovery can find them.
 4. `aw-watcher-input` has real platform backends in this checkout, but its Windows hook coverage, Linux X11-only limitation, and macOS TCC approval flow have not been runtime-validated by packaging fixture tests.
 5. The macOS window/input watchers currently lack upstream's user-facing missing-permission prompt implementation; packaging documents the permissions but cannot grant them.
+6. `crates/aw-app/src/updater_ui.rs` uses `CARGO_PKG_VERSION` as the current updater version. Release automation cannot inject the tag version without a central version integration seam.
+7. The current Inno Setup installer does not implement the Tauri NSIS `/P /UPDATE /R /ARGS` updater contract. Publishing it as a Windows updater artifact would be incorrect; central installer/runtime integration must provide and validate a compatible NSIS/MSI path before Windows entries appear in `latest.json`.
+8. Research updater artifacts can be signed and partitioned, but the upstream-style `research-updates` branch feed publisher and monotonic feed-update gate are not implemented in this checkout.
+9. Linux deb/rpm updater bundles are supported by the packaging collector and client model, but the Acta packaging scripts do not yet build those bundle formats.
