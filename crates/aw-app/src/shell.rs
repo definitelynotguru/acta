@@ -2,13 +2,13 @@ use std::sync::OnceLock;
 
 use crate::theme::awtype as type_;
 use rune::{
-    col, el, hairline, icon, row, spacer, text, Cursor, Cx, El, Icon, Pixels, ScrollSpec, Tx,
+    Cursor, Cx, El, Icon, Pixels, ScrollSpec, Tx, col, el, hairline, icon, row, spacer, text,
 };
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 use crate::routes::{Route, SettingsGroup};
 use crate::theme::AwTheme;
-use crate::{activity_route, AppState};
+use crate::{AppState, activity_route};
 
 static CALENDAR_DAY: Icon = Icon::svg(
     "calendar-day",
@@ -624,7 +624,14 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .w_full()
                         .max_w(1140.0)
                         .pt(16.0)
-                        .child(col().key("content-inset").w_full().px(8.0).child(content))
+                        .child(
+                            col()
+                                .key("content-inset")
+                                .w_full()
+                                .px(8.0)
+                                .child(crate::pages::notifications::view(s, t))
+                                .child(content),
+                        )
                         .child(footer(s, t)),
                 ),
         );

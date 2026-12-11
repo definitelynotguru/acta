@@ -1,0 +1,1406 @@
+//! Native ports of aw-webui's reusable notification and banner components.
+//!
+//! The pure decision functions in this module mirror the upstream components'
+//! trigger rules exactly. The shell owns placement; settings writes use the
+//! same camelCase aw-server keys as upstream's Pinia settings store.
+
+use std::collections::{HashMap, HashSet};
+
+use aw_models::Bucket;
+use chrono::{DateTime, Duration, Utc};
+use rune::prefs::Prefs;
+use rune::tok::TextStyle;
+use rune::{Cursor, El, Link, Span, Tx, col, el, rich, row, spacer, text};
+use serde_json::Value;
+
+use crate::AppState;
+use crate::model::{Load, buckets_afk, buckets_window};
+use crate::routes::{Route, SettingsGroup};
+use crate::theme::{AwTheme, awtype as type_, rgb};
+use crate::updater::Version;
+
+pub const SHORT_BACKOFF_PERIOD_SECONDS: i64 = 24 * 60 * 60;
+pub const LONG_BACKOFF_PERIOD_SECONDS: i64 = 5 * 24 * 60 * 60;
+pub const BACKOFF_THRESHOLD: u32 = 5;
+pub const INITIAL_WAIT_PERIOD_SECONDS: i64 = 7 * 24 * 60 * 60;
+pub const USER_POLL_BACKOFF_PERIOD_SECONDS: i64 = 7 * 24 * 60 * 60;
+pub const STALE_THRESHOLD_MINUTES: i64 = 5;
+pub const WATCHER_DISMISSALS_KEY: &str = "aw-watcher-dismissals";
+const PREFS_APP_ID: &str = "net.activitywatch.rune";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PollFollowUp {
+    #[default]
+    None,
+    Positive,
+    Negative,
+}
+
+pub struct State {
+    /// Runtime-only close state. Upstream can hide these banners after having
+    /// already advanced their server-side backoff in `mounted`; Acta's central
+    /// one-shot evaluation seam is not yet wired, so these booleans keep the
+    /// close action stable for the current window session.
+    pub release_dismissed_session: bool,
+    pub release_follow_up_visible: bool,
+    pub poll_dismissed_session: bool,
+    pub poll_follow_up: PollFollowUp,
+    pub poll_rating: Option<u8>,
+    /// Native backing store for upstream's `sessionStorage` key
+    /// `aw-watcher-dismissals`.
+    pub watcher_dismissed: Vec<String>,
+    /// ErrorBoundary alerts are keyed by their message in the native port.
+    pub error_dismissed: HashSet<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        // `aw-watcher-dismissals` is sessionStorage upstream, not permanent
+        // preferences. Keep the same key while the app session is alive, but
+        // always start a new native process with an empty session list.
+        let mut session_prefs = Prefs::open(PREFS_APP_ID);
+        let _ = session_prefs.remove(WATCHER_DISMISSALS_KEY);
+        Self {
+            release_dismissed_session: false,
+            release_follow_up_visible: false,
+            poll_dismissed_session: false,
+            poll_follow_up: PollFollowUp::None,
+            poll_rating: None,
+            watcher_dismissed: Vec::new(),
+            error_dismissed: HashSet::new(),
+        }
+    }
+}
+
+fn prefs() -> Prefs {
+    Prefs::open(PREFS_APP_ID)
+}
+
+fn parse_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let value = value?;
+    if let Some(raw) = value.as_str() {
+        if let Ok(parsed) = DateTime::parse_from_rfc3339(raw) {
+            return Some(parsed.with_timezone(&Utc));
+        }
+        if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f") {
+            return Some(parsed.and_utc());
+        }
+    }
+    value
+        .as_i64()
+        .and_then(|milliseconds| DateTime::from_timestamp_millis(milliseconds))
+}
+
+fn setting_bool<'a>(settings: &'a Value, key: &str, name: &str, default: bool) -> bool {
+    settings
+        .get(key)
+        .and_then(|data| data.get(name))
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+fn setting_u32(settings: &Value, key: &str, name: &str, default: u32) -> u32 {
+    settings
+        .get(key)
+        .and_then(|data| data.get(name))
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(default)
+}
+
+fn setting_time(settings: &Value, key: &str, name: &str) -> Option<DateTime<Utc>> {
+    settings
+        .get(key)
+        .and_then(|data| parse_time(data.get(name)))
+}
+
+/// Upstream `cleanVersionTag`: trim, remove `+build` metadata, remove the
+/// space-separated server-type suffix, then require valid semver.
+pub fn clean_version_tag(tag: &str) -> Option<String> {
+    let tag = tag.trim();
+    let plus_end = tag.find('+').unwrap_or(tag.len());
+    let tag = &tag[..plus_end];
+    let space_end = tag.find(' ').unwrap_or(tag.len());
+    let tag = &tag[..space_end];
+    Version::parse(tag).ok().map(|_| tag.to_string())
+}
+
+pub fn has_new_release(current_version: &str, latest_version: &str) -> bool {
+    let (Some(current), Some(latest)) = (
+        clean_version_tag(current_version).and_then(|v| Version::parse(&v).ok()),
+        clean_version_tag(latest_version).and_then(|v| Version::parse(&v).ok()),
+    ) else {
+        return false;
+    };
+    current.compare_precedence(&latest) == std::cmp::Ordering::Less
+}
+
+pub fn release_is_ready(published_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    published_at.is_some_and(|published| now >= published + Duration::days(7))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseDecision {
+    pub visible: bool,
+    pub next_check_time: DateTime<Utc>,
+    pub how_often_to_check_seconds: i64,
+    pub times_checked: u32,
+}
+
+/// Exact state transition in upstream NewReleaseNotification.mounted once the
+/// deadline has passed and both versions are known. `data_present` models
+/// `_storedKeys.includes('newReleaseCheckData')`; a missing key is initialized
+/// to the default future deadline and cannot be visible on that first pass.
+pub fn release_decision(
+    settings: &Value,
+    current_version: Option<&str>,
+    latest_version: Option<&str>,
+    published_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<ReleaseDecision> {
+    let data = settings.get("newReleaseCheckData")?;
+    if !setting_bool(settings, "newReleaseCheckData", "isEnabled", true) {
+        return None;
+    }
+    let next_check = setting_time(settings, "newReleaseCheckData", "nextCheckTime")?;
+    if now < next_check {
+        return None;
+    }
+    let visible = match (current_version, latest_version) {
+        (Some(current), Some(latest)) => {
+            has_new_release(current, latest) && release_is_ready(published_at, now)
+        }
+        _ => false,
+    };
+    let (times_checked, how_often) = if visible {
+        let times = setting_u32(settings, "newReleaseCheckData", "timesChecked", 0)
+            .saturating_add(1)
+            .min(BACKOFF_THRESHOLD);
+        let how_often = if times > BACKOFF_THRESHOLD - 1 {
+            LONG_BACKOFF_PERIOD_SECONDS
+        } else {
+            SHORT_BACKOFF_PERIOD_SECONDS
+        };
+        (times, how_often)
+    } else {
+        (0, SHORT_BACKOFF_PERIOD_SECONDS)
+    };
+    let _unchanged_shape = data;
+    Some(ReleaseDecision {
+        visible,
+        next_check_time: now + Duration::seconds(how_often),
+        how_often_to_check_seconds: how_often,
+        times_checked,
+    })
+}
+
+/// The conservative visibility predicate available to the shell today. It is
+/// exact for users who already have the upstream server key; first-run seeding
+/// and advancing the backoff require the central one-shot mutation seam.
+pub fn release_banner_due(settings: &Value, now: DateTime<Utc>) -> bool {
+    settings.get("newReleaseCheckData").is_some()
+        && setting_bool(settings, "newReleaseCheckData", "isEnabled", true)
+        && setting_time(settings, "newReleaseCheckData", "nextCheckTime")
+            .is_some_and(|next| now >= next)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PollDecision {
+    pub visible: bool,
+    pub times_poll_is_shown: u32,
+    pub next_poll_time: DateTime<Utc>,
+    pub is_enabled: bool,
+}
+
+/// Exact UserSatisfactionPoll.mounted transition for an existing settings key.
+pub fn user_poll_decision(settings: &Value, now: DateTime<Utc>) -> Option<PollDecision> {
+    settings.get("userSatisfactionPollData")?;
+    if !setting_bool(settings, "userSatisfactionPollData", "isEnabled", true) {
+        return None;
+    }
+    let shown = setting_u32(settings, "userSatisfactionPollData", "timesPollIsShown", 0);
+    if shown >= 3 {
+        return Some(PollDecision {
+            visible: false,
+            times_poll_is_shown: shown,
+            next_poll_time: setting_time(settings, "userSatisfactionPollData", "nextPollTime")
+                .unwrap_or(now),
+            is_enabled: false,
+        });
+    }
+    let next = setting_time(settings, "userSatisfactionPollData", "nextPollTime")?;
+    if now < next {
+        return None;
+    }
+    let times_poll_is_shown = shown + 1;
+    Some(PollDecision {
+        visible: true,
+        times_poll_is_shown,
+        next_poll_time: now + Duration::seconds(USER_POLL_BACKOFF_PERIOD_SECONDS),
+        is_enabled: times_poll_is_shown < 3,
+    })
+}
+
+pub fn user_poll_banner_due(settings: &Value, now: DateTime<Utc>) -> bool {
+    settings.get("userSatisfactionPollData").is_some()
+        && setting_bool(settings, "userSatisfactionPollData", "isEnabled", true)
+        && setting_u32(settings, "userSatisfactionPollData", "timesPollIsShown", 0) < 3
+        && setting_time(settings, "userSatisfactionPollData", "nextPollTime")
+            .is_some_and(|next| now >= next)
+}
+
+/// `JSON.stringify(moment())`/`Moment.toJSON()` uses ISO-8601 UTC with a `Z`
+/// designator. Keep the server-side wire values in that shape because other
+/// upstream web clients may read the same settings keys.
+fn moment_wire_time(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Default object upstream creates for the first run. Keeping this exact shape
+/// here makes the central one-shot persistence seam a small mechanical wiring.
+pub fn default_new_release_check_data(now: DateTime<Utc>) -> Value {
+    serde_json::json!({
+        "isEnabled": true,
+        "nextCheckTime": moment_wire_time(now + Duration::seconds(SHORT_BACKOFF_PERIOD_SECONDS)),
+        "howOftenToCheck": SHORT_BACKOFF_PERIOD_SECONDS,
+        "timesChecked": 0,
+    })
+}
+
+pub fn default_user_poll_data(now: DateTime<Utc>) -> Value {
+    serde_json::json!({
+        "isEnabled": true,
+        "nextPollTime": moment_wire_time(now + Duration::seconds(INITIAL_WAIT_PERIOD_SECONDS)),
+        "timesPollIsShown": 0,
+    })
+}
+
+/// Write upstream NewReleaseNotification performs during `mounted`, given the
+/// already fetched version metadata. This is the exact handoff point for the
+/// central core-load/updater-completion seam.
+pub fn release_startup_write(
+    settings: &Value,
+    current_version: Option<&str>,
+    latest_version: Option<&str>,
+    published_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<Value> {
+    if settings.get("newReleaseCheckData").is_none() {
+        return Some(default_new_release_check_data(now));
+    }
+    let decision = release_decision(settings, current_version, latest_version, published_at, now)?;
+    let value = setting_with(
+        settings.get("newReleaseCheckData"),
+        serde_json::json!({
+            "isEnabled": true,
+            "nextCheckTime": moment_wire_time(decision.next_check_time),
+            "howOftenToCheck": decision.how_often_to_check_seconds,
+            "timesChecked": decision.times_checked,
+        }),
+    );
+    Some(value)
+}
+
+/// Write upstream UserSatisfactionPoll performs during `mounted`. This is the
+/// exact handoff point for the central settings-load seam.
+pub fn user_poll_startup_write(settings: &Value, now: DateTime<Utc>) -> Option<Value> {
+    if settings.get("userSatisfactionPollData").is_none() {
+        return Some(default_user_poll_data(now));
+    }
+    if !setting_bool(settings, "userSatisfactionPollData", "isEnabled", true) {
+        return None;
+    }
+    let shown = setting_u32(settings, "userSatisfactionPollData", "timesPollIsShown", 0);
+    if shown >= 3 {
+        return Some(setting_with(
+            settings.get("userSatisfactionPollData"),
+            serde_json::json!({"isEnabled": false}),
+        ));
+    }
+    let decision = user_poll_decision(settings, now)?;
+    Some(setting_with(
+        settings.get("userSatisfactionPollData"),
+        serde_json::json!({
+            "timesPollIsShown": decision.times_poll_is_shown,
+            "nextPollTime": moment_wire_time(decision.next_poll_time),
+            "isEnabled": decision.is_enabled,
+        }),
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UncategorizedVisibility {
+    pub visible: bool,
+    pub ratio: f64,
+    pub total_seconds: f64,
+}
+
+/// Exact UncategorizedNotification visibility rule. `has_category_filter` is
+/// the presence of the route's `category` query parameter in upstream.
+pub fn uncategorized_visibility(
+    settings: Option<&Value>,
+    uncategorized_seconds: f64,
+    total_seconds: f64,
+    has_category_filter: bool,
+) -> UncategorizedVisibility {
+    let enabled = settings
+        .and_then(|cfg| cfg.get("isEnabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let min_total = settings
+        .and_then(|cfg| cfg.get("minTotalSeconds"))
+        .and_then(Value::as_f64)
+        .unwrap_or(60.0 * 60.0);
+    let min_ratio = settings
+        .and_then(|cfg| cfg.get("minRatio"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.3);
+    let ratio = if total_seconds != 0.0 {
+        uncategorized_seconds / total_seconds
+    } else {
+        0.0
+    };
+    UncategorizedVisibility {
+        visible: enabled && total_seconds > min_total && ratio > min_ratio && !has_category_filter,
+        ratio,
+        total_seconds,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaleWatcher {
+    pub watcher_type: &'static str,
+    pub name: &'static str,
+    pub minutes_ago: i64,
+}
+
+/// Exact WatcherLivenessBanner stale-selection algorithm for one host.
+pub fn stale_watchers(
+    buckets: &HashMap<String, Bucket>,
+    host: &str,
+    dismissed: &HashSet<String>,
+    now: DateTime<Utc>,
+) -> Vec<StaleWatcher> {
+    let stale_ms = STALE_THRESHOLD_MINUTES * 60 * 1000;
+    let window_ids = buckets_window(buckets, host);
+    let afk_ids = buckets_afk(buckets, host);
+    let all_core = window_ids
+        .iter()
+        .chain(afk_ids.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    if all_core.is_empty() {
+        return Vec::new();
+    }
+    let last_updated_ms = |id: &str| -> i64 {
+        buckets
+            .get(id)
+            .and_then(|bucket| bucket.last_updated)
+            .map(|time| time.timestamp_millis())
+            .unwrap_or(0)
+    };
+    let now_ms = now.timestamp_millis();
+    let has_current = all_core.iter().any(|id| {
+        let updated = last_updated_ms(id);
+        updated != 0 && now_ms - updated < stale_ms
+    });
+    if !has_current {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for (watcher_type, name, ids) in [
+        ("window", "aw-watcher-window", window_ids),
+        ("afk", "aw-watcher-afk", afk_ids),
+    ] {
+        if dismissed.contains(&format!("{host}:{watcher_type}")) || ids.is_empty() {
+            continue;
+        }
+        let most_recent = ids.iter().map(|id| last_updated_ms(id)).max().unwrap_or(0);
+        if most_recent == 0 {
+            continue;
+        }
+        let age_ms = now_ms - most_recent;
+        if age_ms >= stale_ms {
+            result.push(StaleWatcher {
+                watcher_type,
+                name,
+                minutes_ago: (age_ms as f64 / 60_000.0).round() as i64,
+            });
+        }
+    }
+    result
+}
+
+/// ErrorBoundary's message normalization. `ERR_CANCELED` is intentionally
+/// swallowed upstream and returns `None` here.
+pub fn error_boundary_message(
+    code: Option<&str>,
+    response_message: Option<&str>,
+    name: Option<&str>,
+    message: Option<&str>,
+    fallback: &str,
+) -> Option<String> {
+    if code == Some("ERR_CANCELED") {
+        return None;
+    }
+    if let Some(response_message) = response_message {
+        return Some(response_message.to_string());
+    }
+    if let (Some(name), Some(message)) = (name, message) {
+        return Some(format!(
+            "{name}: {message}.\n\t\t\t\tSee dev console (F12) and/or server logs for more info."
+        ));
+    }
+    Some(fallback.to_string())
+}
+
+fn alert_colors(variant: AlertVariant) -> (rune::Color, rune::Color, rune::Color) {
+    match variant {
+        AlertVariant::Info => (rgb(209, 236, 241), rgb(190, 229, 235), rgb(12, 84, 96)),
+        AlertVariant::Success => (rgb(212, 237, 218), rgb(195, 230, 203), rgb(21, 87, 36)),
+        AlertVariant::Warning => (rgb(255, 243, 205), rgb(255, 238, 186), rgb(133, 100, 4)),
+        AlertVariant::Danger => (rgb(248, 215, 218), rgb(245, 198, 203), rgb(114, 28, 36)),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AlertVariant {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
+fn alert_shell(key: impl Into<String>, variant: AlertVariant) -> El {
+    let (fill, border, _) = alert_colors(variant);
+    col()
+        .key(key.into())
+        .w_full()
+        .my(8.0)
+        .radius(4.0)
+        .fill(fill)
+        .border(1.0, border)
+        .px(15.0)
+        .py(10.0)
+}
+
+fn alert_color(variant: AlertVariant) -> rune::Color {
+    alert_colors(variant).2
+}
+
+fn close_button(
+    key: impl Into<String>,
+    color: rune::Color,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    text("×")
+        .font(TextStyle::new(20.0, 700.0).lh(20.0))
+        .color(color)
+        .key(key.into())
+        .role("button")
+        .label("Close")
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(4.0)
+        .on_press(action)
+}
+
+fn alert_link(
+    key: impl Into<String>,
+    label: &'static str,
+    color: rune::Color,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    text(label)
+        .font(type_::BODY)
+        .color(color)
+        .key(key.into())
+        .role("link")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+}
+
+fn body_text(content: impl Into<String>, color: rune::Color) -> El {
+    text(content.into()).font(type_::BODY).color(color).wrap()
+}
+
+fn open_url_action(url: &'static str) -> impl Fn(&mut AppState, &mut Tx) + 'static {
+    move |_s: &mut AppState, tx: &mut Tx| {
+        let _ = tx.open_url(url);
+    }
+}
+
+enum Part {
+    Word(&'static str),
+    Link(&'static str, &'static str, &'static str),
+}
+
+fn flow(parts: &[Part], color: rune::Color, link_color: rune::Color) -> El {
+    let mut content = String::new();
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    let mut urls = Vec::new();
+    for part in parts {
+        let (text_part, link) = match part {
+            Part::Word(word) => (*word, None),
+            Part::Link(key, label, url) => (*label, Some((*key, *url))),
+        };
+        let start = content.len();
+        content.push_str(text_part);
+        let end = content.len();
+        if let Some((key, url)) = link {
+            spans.push(Span::new(start, end).color(link_color));
+            links.push(Link::new(start..end, key).href(url));
+            urls.push((key, url));
+        }
+    }
+    let mut out = rich(content, spans)
+        .font(type_::SMALL)
+        .color(color)
+        .w_full()
+        .wrap();
+    for link in links {
+        out = out.link(link);
+    }
+    out.on_link(move |_s: &mut AppState, id: &str, tx: &mut Tx| {
+        if let Some((_, url)) = urls.iter().find(|(key, _)| *key == id) {
+            let _ = tx.open_url(url);
+        }
+    })
+}
+
+fn bullet(parts: &[Part], color: rune::Color, link_color: rune::Color) -> El {
+    row()
+        .items_start()
+        .w_full()
+        .child(
+            el().w(14.0)
+                .h(20.0)
+                .center()
+                .child(el().size(4.5, 4.5).radius(2.5).fill(color)),
+        )
+        .child(flow(parts, color, link_color).grow(1.0).shrink().min_w(0.0))
+}
+
+fn setting_with(server_value: Option<&Value>, patch: Value) -> Value {
+    let mut object = server_value
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Value::Object(patch) = patch {
+        for (key, value) in patch {
+            object.insert(key, value);
+        }
+    }
+    Value::Object(object)
+}
+
+fn persist_setting(s: &mut AppState, key: &'static str, value: Value) -> bool {
+    let Ok(client) = crate::api::client_for(&s.server_url) else {
+        return false;
+    };
+    if client.set_setting(key, &value).is_err() {
+        return false;
+    }
+    if let Load::Ready(core) = &mut s.core {
+        if let Some(settings) = core.settings.as_object_mut() {
+            settings.insert(key.to_string(), value);
+        }
+    }
+    true
+}
+
+fn disable_release_check(s: &mut AppState) {
+    let existing = s
+        .core_ready()
+        .and_then(|core| core.settings.get("newReleaseCheckData"));
+    let value = setting_with(existing, serde_json::json!({"isEnabled": false}));
+    if persist_setting(s, "newReleaseCheckData", value) {
+        s.pages.notifications.release_dismissed_session = true;
+        s.pages.notifications.release_follow_up_visible = true;
+    }
+}
+
+fn disable_poll(s: &mut AppState) {
+    let existing = s
+        .core_ready()
+        .and_then(|core| core.settings.get("userSatisfactionPollData"));
+    let value = setting_with(existing, serde_json::json!({"isEnabled": false}));
+    if persist_setting(s, "userSatisfactionPollData", value) {
+        s.pages.notifications.poll_dismissed_session = true;
+    }
+}
+
+fn submit_poll(s: &mut AppState) {
+    let rating = s.pages.notifications.poll_rating;
+    let existing = s
+        .core_ready()
+        .and_then(|core| core.settings.get("userSatisfactionPollData"));
+    let value = setting_with(existing, serde_json::json!({"isEnabled": false}));
+    if persist_setting(s, "userSatisfactionPollData", value) {
+        s.pages.notifications.poll_dismissed_session = true;
+        // parseInt(null) is NaN in upstream and therefore follows the negative path.
+        s.pages.notifications.poll_follow_up = if rating.is_some_and(|rating| rating >= 6) {
+            PollFollowUp::Positive
+        } else {
+            PollFollowUp::Negative
+        };
+    }
+}
+
+fn release_offer(s: &AppState) -> Option<(String, Option<DateTime<Utc>>)> {
+    let offer = s.updater.offer.as_ref()?;
+    let published = offer
+        .pub_date
+        .as_deref()
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .map(|time| time.with_timezone(&Utc));
+    Some((offer.version_text.clone(), published))
+}
+
+/// Persist the backoff that upstream persists when the release banner mounts.
+/// The central mount hook does not exist yet, so the close action uses this as
+/// a late acknowledgement rather than letting an expired deadline resurrect
+/// the alert on every restart.
+fn acknowledge_release_banner(s: &mut AppState) {
+    s.pages.notifications.release_dismissed_session = true;
+    let now = Utc::now();
+    let Some((settings, current_version)) = s
+        .core_ready()
+        .map(|core| (core.settings.clone(), core.server_version.clone()))
+    else {
+        return;
+    };
+    let Some((latest_version, published_at)) = release_offer(s) else {
+        return;
+    };
+    let Some(decision) = release_decision(
+        &settings,
+        Some(&current_version),
+        Some(&latest_version),
+        published_at,
+        now,
+    ) else {
+        return;
+    };
+    let existing = settings.get("newReleaseCheckData");
+    let value = setting_with(
+        existing,
+        serde_json::json!({
+            "isEnabled": true,
+            "nextCheckTime": moment_wire_time(decision.next_check_time),
+            "howOftenToCheck": decision.how_often_to_check_seconds,
+            "timesChecked": decision.times_checked,
+        }),
+    );
+    let _ = persist_setting(s, "newReleaseCheckData", value);
+}
+
+/// Persist the mount-time poll backoff when the user closes the native alert.
+fn acknowledge_poll_banner(s: &mut AppState) {
+    s.pages.notifications.poll_dismissed_session = true;
+    let now = Utc::now();
+    let Some(settings) = s.core_ready().map(|core| core.settings.clone()) else {
+        return;
+    };
+    let Some(decision) = user_poll_decision(&settings, now) else {
+        return;
+    };
+    let existing = settings.get("userSatisfactionPollData");
+    let value = setting_with(
+        existing,
+        serde_json::json!({
+            "timesPollIsShown": decision.times_poll_is_shown,
+            "nextPollTime": moment_wire_time(decision.next_poll_time),
+            "isEnabled": decision.is_enabled,
+        }),
+    );
+    let _ = persist_setting(s, "userSatisfactionPollData", value);
+}
+
+fn new_release_banner(s: &AppState, t: AwTheme) -> El {
+    let mut root = col().key("new-release-notification-root").w_full();
+    let color = alert_color(AlertVariant::Info);
+    let now = Utc::now();
+    let visible = !s.pages.notifications.release_dismissed_session
+        && s.core_ready().is_some_and(|core| {
+            release_banner_due(&core.settings, now)
+                && release_offer(s).is_some_and(|(latest, published)| {
+                    has_new_release(&core.server_version, &latest)
+                        && release_is_ready(published, now)
+                })
+        });
+    if visible {
+        let Some((latest_version, _)) = release_offer(s) else {
+            return root;
+        };
+        let content_row = row()
+            .w_full()
+            .wrap()
+            .center_y()
+            .child(body_text(
+                format!("A new release, v{latest_version}, is available for "),
+                color,
+            ))
+            .child(alert_link(
+                "release-download-link",
+                "download",
+                color,
+                open_url_action("https://activitywatch.net/downloads/"),
+            ))
+            .child(body_text(", you can also ", color))
+            .child(alert_link(
+                "release-disable-link",
+                "disable",
+                color,
+                |s: &mut AppState, _tx: &mut Tx| disable_release_check(s),
+            ))
+            .child(body_text(
+                " future reminders and checks for updates.",
+                color,
+            ));
+        root = root.child(
+            alert_shell("new-release-notification", AlertVariant::Info).child(
+                row()
+                    .w_full()
+                    .items_start()
+                    .child(content_row.grow(1.0).shrink().min_w(0.0))
+                    .child(close_button(
+                        "release-notification-close",
+                        color,
+                        |s: &mut AppState, _tx: &mut Tx| acknowledge_release_banner(s),
+                    )),
+            ),
+        );
+    }
+    if s.pages.notifications.release_follow_up_visible {
+        let success = alert_color(AlertVariant::Success);
+        root = root.child(
+            alert_shell("new-release-disabled-followup", AlertVariant::Success).child(
+                row()
+                    .w_full()
+                    .items_start()
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .wrap()
+                            .child(body_text(
+                                "Checking for new releases is now disabled, you can re-enable it in the ",
+                                success,
+                            ))
+                            .child(alert_link(
+                                "release-settings-page-link",
+                                "settings page",
+                                success,
+                                |s: &mut AppState, _tx: &mut Tx| {
+                                    s.pages.notifications.release_follow_up_visible = false;
+                                    s.set_route(Route::Settings {
+                                        group: SettingsGroup::General,
+                                    });
+                                },
+                            ))
+                            .child(body_text(".", success)),
+                    )
+                    .child(close_button(
+                        "release-followup-close",
+                        success,
+                        |s: &mut AppState, _tx: &mut Tx| {
+                            s.pages.notifications.release_follow_up_visible = false;
+                        },
+                    )),
+            ),
+        );
+    }
+    let _ = t;
+    root
+}
+
+fn radio_option(index: u8, selected: Option<u8>, color: rune::Color) -> El {
+    let selected_here = selected == Some(index);
+    col()
+        .key(format!("poll-option-{index}"))
+        .w(30.0)
+        .items_center()
+        .child(
+            el().size(16.0, 16.0)
+                .radius(8.0)
+                .border(1.0, color)
+                .fill(if selected_here {
+                    color
+                } else {
+                    rgb(255, 255, 255)
+                })
+                .role("radio")
+                .label(format!("Rating {index}"))
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.notifications.poll_rating = Some(index);
+                }),
+        )
+        .child(
+            text(index.to_string())
+                .font(type_::SMALL)
+                .color(color)
+                .mt(3.0),
+        )
+}
+
+fn small_button(
+    key: &'static str,
+    label: &'static str,
+    color: rune::Color,
+    fill: rune::Color,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    text(label)
+        .font(type_::SMALL)
+        .color(color)
+        .key(key)
+        .px(7.0)
+        .py(2.0)
+        .radius(4.0)
+        .fill(fill)
+        .border(1.0, color)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .on_press(action)
+}
+
+fn positive_follow_up(color: rune::Color, link: rune::Color) -> El {
+    col()
+        .w_full()
+        .gap(2.0)
+        .child(
+            text("We are happy to hear you enjoy using ActivityWatch, but we can do better!\nTo help us help you, here are a few things you can do:")
+                .font(type_::BODY)
+                .color(color)
+                .wrap(),
+        )
+        .child(bullet(
+            &[
+                Part::Word("Support us on "),
+                Part::Link("poll-patreon", "Patreon", "https://www.patreon.com/erikbjare"),
+                Part::Word(" / "),
+                Part::Link(
+                    "poll-open-collective",
+                    "Open Collective",
+                    "https://opencollective.com/activitywatch",
+                ),
+            ],
+            color,
+            link,
+        ))
+        .child(bullet(&[Part::Word("Tell your friends and colleagues!")], color, link))
+        .child(bullet(
+            &[
+                Part::Word("Post about it on social media; we are on "),
+                Part::Link("poll-twitter", "Twitter", "https://twitter.com/ActivityWatchIt"),
+                Part::Word(" / "),
+                Part::Link("poll-facebook", "Facebook", "https://www.facebook.com/ActivityWatch"),
+            ],
+            color,
+            link,
+        ))
+        .child(bullet(
+            &[
+                Part::Word("Rate us on "),
+                Part::Link(
+                    "poll-alternativeto",
+                    "AlternativeTo",
+                    "https://alternativeto.net/software/activitywatch/about/",
+                ),
+                Part::Word(" / "),
+                Part::Link(
+                    "poll-google-play",
+                    "Google Play Store",
+                    "https://play.google.com/store/apps/details?id=net.activitywatch.android",
+                ),
+            ],
+            color,
+            link,
+        ))
+        .child(bullet(
+            &[
+                Part::Word("Join our "),
+                Part::Link("poll-discord", "Discord", "https://discord.gg/vDskV9q"),
+            ],
+            color,
+            link,
+        ))
+        .child(bullet(
+            &[
+                Part::Word("Sign up for the "),
+                Part::Link("poll-newsletter", "newsletter", "http://eepurl.com/cTU6QX"),
+            ],
+            color,
+            link,
+        ))
+}
+
+fn negative_follow_up(color: rune::Color, link: rune::Color) -> El {
+    col()
+        .w_full()
+        .gap(2.0)
+        .child(
+            text("We are sorry to hear that you did not like ActivityWatch, but we want to improve! We would be very thankful if you helped us by:")
+                .font(type_::BODY)
+                .color(color)
+                .wrap(),
+        )
+        .child(bullet(
+            &[
+                Part::Word("Fill out the "),
+                Part::Link(
+                    "poll-feedback-form",
+                    "feedback form",
+                    "https://forms.gle/q2N9K5RoERBV8kqPA",
+                ),
+            ],
+            color,
+            link,
+        ))
+        .child(bullet(
+            &[
+                Part::Word("Vote for new features on the "),
+                Part::Link("poll-forum", "forum", "https://forum.activitywatch.net/c/features"),
+            ],
+            color,
+            link,
+        ))
+}
+
+fn user_poll_banner(s: &AppState) -> El {
+    let mut root = col().key("user-satisfaction-poll-root").w_full();
+    let color = alert_color(AlertVariant::Info);
+    let now = Utc::now();
+    let visible = !s.pages.notifications.poll_dismissed_session
+        && s.core_ready()
+            .is_some_and(|core| user_poll_banner_due(&core.settings, now));
+    if visible {
+        let mut options = row().w_full().justify_between().px(20.0).py(7.0);
+        for index in 1..=10u8 {
+            options = options.child(radio_option(
+                index,
+                s.pages.notifications.poll_rating,
+                color,
+            ));
+        }
+        root = root.child(
+            alert_shell("user-satisfaction-poll", AlertVariant::Info)
+                .child(
+                    row().w_full().items_start().child(
+                        text("Hey there! You've been using ActivityWatch for a while. How likely are you to recommend it to a friend/colleague on a scale 1-10? (with 10 being the most likely)")
+                            .font(type_::BODY)
+                            .color(color)
+                            .wrap()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .child(close_button(
+                        "user-poll-close",
+                        color,
+                        |s: &mut AppState, _tx: &mut Tx| acknowledge_poll_banner(s),
+                    )),
+                )
+                .child(options)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .child(alert_link(
+                            "user-poll-dont-show-again",
+                            "Don't show again",
+                            color,
+                            |s: &mut AppState, _tx: &mut Tx| disable_poll(s),
+                        ))
+                        .child(spacer())
+                        .child(small_button(
+                            "user-poll-submit",
+                            "Submit",
+                            rgb(255, 255, 255),
+                            color,
+                            |s: &mut AppState, _tx: &mut Tx| submit_poll(s),
+                        )),
+                ),
+        );
+    }
+    let follow_up = s.pages.notifications.poll_follow_up;
+    if follow_up != PollFollowUp::None {
+        let body = if follow_up == PollFollowUp::Positive {
+            positive_follow_up(color, color)
+        } else {
+            negative_follow_up(color, color)
+        };
+        root = root.child(
+            alert_shell("user-poll-followup", AlertVariant::Info).child(
+                row()
+                    .w_full()
+                    .items_start()
+                    .child(body.grow(1.0).shrink().min_w(0.0))
+                    .child(close_button(
+                        "user-poll-followup-close",
+                        color,
+                        |s: &mut AppState, _tx: &mut Tx| {
+                            s.pages.notifications.poll_follow_up = PollFollowUp::None;
+                        },
+                    )),
+            ),
+        );
+    }
+    root
+}
+
+fn watcher_banner(stale: &StaleWatcher, color: rune::Color) -> El {
+    let minutes = if stale.minutes_ago == 1 {
+        "1 minute".to_string()
+    } else {
+        format!("{} minutes", stale.minutes_ago)
+    };
+    alert_shell(
+        format!("watcher-stale-{}", stale.watcher_type),
+        AlertVariant::Warning,
+    )
+    .child(
+        row()
+            .w_full()
+            .items_start()
+            .child(
+                row()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .wrap()
+                    .center_y()
+                    .child(
+                        text("Watcher stopped:")
+                            .font(TextStyle::new(16.0, 700.0).lh(24.0))
+                            .color(color),
+                    )
+                    .child(body_text(
+                        format!(
+                            " {} last reported {minutes} ago. Check the tray icon or ",
+                            stale.name
+                        ),
+                        color,
+                    ))
+                    .child(alert_link(
+                        format!("watcher-troubleshooting-link-{}", stale.watcher_type),
+                        "restart the watcher",
+                        color,
+                        open_url_action(
+                            "https://docs.activitywatch.net/en/latest/troubleshooting.html",
+                        ),
+                    ))
+                    .child(body_text(".", color)),
+            )
+            .child(close_button(
+                format!("watcher-dismiss-{}", stale.watcher_type),
+                color,
+                {
+                    let watcher_type = stale.watcher_type;
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        let host = match &s.route {
+                            Route::Activity { host, .. } => host.clone(),
+                            _ => return,
+                        };
+                        let key = format!("{host}:{watcher_type}");
+                        if !s.pages.notifications.watcher_dismissed.contains(&key) {
+                            s.pages.notifications.watcher_dismissed.push(key);
+                        }
+                        let _ = prefs().set(
+                            WATCHER_DISMISSALS_KEY,
+                            &s.pages.notifications.watcher_dismissed,
+                        );
+                    }
+                },
+            )),
+    )
+}
+
+fn watcher_liveness(s: &AppState) -> El {
+    let mut root = col().key("watcher-liveness-root").w_full();
+    let Route::Activity { host, .. } = &s.route else {
+        return root;
+    };
+    let Some(core) = s.core_ready() else {
+        return root;
+    };
+    let dismissed = s
+        .pages
+        .notifications
+        .watcher_dismissed
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>();
+    let color = alert_color(AlertVariant::Warning);
+    for stale in stale_watchers(&core.buckets, host, &dismissed, Utc::now()) {
+        root = root.child(watcher_banner(&stale, color));
+    }
+    root
+}
+
+fn error_boundary(s: &AppState) -> El {
+    let mut root = col().key("error-boundary-root").w_full();
+    let Load::Error(message) = &s.core else {
+        return root;
+    };
+    if s.pages.notifications.error_dismissed.contains(message) {
+        return root;
+    }
+    let color = alert_color(AlertVariant::Danger);
+    let key_message = message.clone();
+    root = root.child(
+        alert_shell("error-boundary-alert", AlertVariant::Danger).child(
+            row()
+                .w_full()
+                .items_start()
+                .child(
+                    body_text(message.clone(), color)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(close_button(
+                    "error-boundary-close",
+                    color,
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        s.pages
+                            .notifications
+                            .error_dismissed
+                            .insert(key_message.clone());
+                    },
+                )),
+        ),
+    );
+    root
+}
+
+/// Global banner placement from upstream `App.vue`: ErrorBoundary alerts,
+/// UserSatisfactionPoll, NewReleaseNotification, then the routed view. The
+/// watcher banner belongs to Activity.vue immediately before the uncategorized
+/// hint, which is already rendered inside the Activity page.
+pub fn view(s: &AppState, _t: AwTheme) -> El {
+    col()
+        .key("global-notifications")
+        .w_full()
+        .child(error_boundary(s))
+        .child(user_poll_banner(s))
+        .child(if cfg!(target_os = "android") {
+            col().key("release-notification-disabled-android")
+        } else {
+            new_release_banner(s, _t)
+        })
+        .child(watcher_liveness(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aw_models::{Bucket, BucketMetadata};
+    use chrono::TimeZone;
+
+    fn at(day: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_700_000_000 + day * 86_400, 0).unwrap()
+    }
+
+    fn bucket(id: &str, bucket_type: &str, host: &str, updated: Option<DateTime<Utc>>) -> Bucket {
+        Bucket {
+            bid: None,
+            id: id.into(),
+            created: None,
+            _type: bucket_type.into(),
+            client: "test".into(),
+            hostname: host.into(),
+            data: serde_json::Map::new(),
+            metadata: BucketMetadata::default(),
+            events: None,
+            last_updated: updated,
+        }
+    }
+
+    #[test]
+    fn clean_version_tag_matches_upstream_suffix_rules() {
+        assert_eq!(clean_version_tag(" v0.8.1+c6433ea "), Some("v0.8.1".into()));
+        assert_eq!(clean_version_tag("v0.8.0 (rust)"), Some("v0.8.0".into()));
+        // Like `semver.valid`, incomplete versions fail closed.
+        assert_eq!(clean_version_tag("v0.8.dev+c6433ea"), None);
+        assert!(has_new_release("v0.8.0 (rust)", "v0.9.0+build"));
+        assert!(!has_new_release("not semver", "v0.9.0"));
+    }
+
+    #[test]
+    fn release_decision_uses_short_then_long_backoff_after_five_shows() {
+        let now = at(0);
+        let settings = serde_json::json!({
+            "newReleaseCheckData": {
+                "isEnabled": true,
+                "nextCheckTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesChecked": 4,
+                "howOftenToCheck": SHORT_BACKOFF_PERIOD_SECONDS
+            }
+        });
+        let decision = release_decision(
+            &settings,
+            Some("v0.8.0"),
+            Some("v0.9.0"),
+            Some(now - Duration::days(8)),
+            now,
+        )
+        .unwrap();
+        assert!(decision.visible);
+        assert_eq!(decision.times_checked, 5);
+        assert_eq!(
+            decision.how_often_to_check_seconds,
+            LONG_BACKOFF_PERIOD_SECONDS
+        );
+        assert_eq!(decision.next_check_time, now + Duration::days(5));
+    }
+
+    #[test]
+    fn release_requires_deadline_and_seven_day_age() {
+        let now = at(0);
+        let settings = serde_json::json!({
+            "newReleaseCheckData": {
+                "isEnabled": true,
+                "nextCheckTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesChecked": 0
+            }
+        });
+        let decision = release_decision(
+            &settings,
+            Some("v0.8.0"),
+            Some("v0.9.0"),
+            Some(now - Duration::days(6)),
+            now,
+        )
+        .unwrap();
+        assert!(!decision.visible);
+        assert_eq!(decision.times_checked, 0);
+        assert_eq!(
+            decision.how_often_to_check_seconds,
+            SHORT_BACKOFF_PERIOD_SECONDS
+        );
+    }
+
+    #[test]
+    fn poll_decision_increments_backoff_and_disables_after_third_show() {
+        let now = at(0);
+        let settings = serde_json::json!({
+            "userSatisfactionPollData": {
+                "isEnabled": true,
+                "nextPollTime": (now - Duration::seconds(1)).to_rfc3339(),
+                "timesPollIsShown": 2
+            }
+        });
+        let decision = user_poll_decision(&settings, now).unwrap();
+        assert!(decision.visible);
+        assert_eq!(decision.times_poll_is_shown, 3);
+        assert!(!decision.is_enabled);
+        assert_eq!(decision.next_poll_time, now + Duration::days(7));
+    }
+
+    #[test]
+    fn startup_writes_seed_upstream_default_keys() {
+        let now = at(0);
+        let settings = serde_json::json!({});
+        let release = release_startup_write(&settings, None, None, None, now).unwrap();
+        assert_eq!(release["isEnabled"], true);
+        assert_eq!(release["timesChecked"], 0);
+        assert_eq!(
+            release["nextCheckTime"],
+            moment_wire_time(now + Duration::days(1))
+        );
+        let poll = user_poll_startup_write(&settings, now).unwrap();
+        assert_eq!(poll["isEnabled"], true);
+        assert_eq!(poll["timesPollIsShown"], 0);
+        assert_eq!(
+            poll["nextPollTime"],
+            moment_wire_time(now + Duration::days(7))
+        );
+    }
+
+    #[test]
+    fn uncategorized_thresholds_are_strictly_greater_and_category_filter_hides() {
+        let cfg =
+            serde_json::json!({"isEnabled": true, "minTotalSeconds": 3600.0, "minRatio": 0.3});
+        let visible = uncategorized_visibility(Some(&cfg), 1081.0, 3601.0, false);
+        assert!(visible.visible);
+        assert!(!uncategorized_visibility(Some(&cfg), 1081.0, 3601.0, true).visible);
+        assert!(!uncategorized_visibility(Some(&cfg), 1080.0, 3600.0, false).visible);
+    }
+
+    #[test]
+    fn stale_watchers_require_a_current_core_bucket_and_host_dismissal() {
+        let now = at(0);
+        let mut buckets = HashMap::new();
+        buckets.insert(
+            "aw-watcher-window_h".into(),
+            bucket(
+                "aw-watcher-window_h",
+                "currentwindow",
+                "h",
+                Some(now - Duration::minutes(9)),
+            ),
+        );
+        buckets.insert(
+            "aw-watcher-afk_h".into(),
+            bucket(
+                "aw-watcher-afk_h",
+                "afkstatus",
+                "h",
+                Some(now - Duration::minutes(1)),
+            ),
+        );
+        let stale = stale_watchers(&buckets, "h", &HashSet::new(), now);
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].watcher_type, "window");
+        assert_eq!(stale[0].minutes_ago, 9);
+        let dismissed = HashSet::from(["h:window".to_string()]);
+        assert!(stale_watchers(&buckets, "h", &dismissed, now).is_empty());
+        for bucket in buckets.values_mut() {
+            bucket.last_updated = Some(now - Duration::minutes(9));
+        }
+        assert!(stale_watchers(&buckets, "h", &HashSet::new(), now).is_empty());
+    }
+
+    #[test]
+    fn error_boundary_normalizes_server_and_named_errors_and_ignores_cancellation() {
+        assert_eq!(
+            error_boundary_message(Some("ERR_CANCELED"), None, None, None, "x"),
+            None
+        );
+        assert_eq!(
+            error_boundary_message(
+                None,
+                Some("server said no"),
+                Some("AxiosError"),
+                Some("bad"),
+                "x"
+            ),
+            Some("server said no".into())
+        );
+        assert_eq!(
+            error_boundary_message(None, None, Some("TypeError"), Some("bad"), "x"),
+            Some(
+                "TypeError: bad.\n\t\t\t\tSee dev console (F12) and/or server logs for more info."
+                    .into()
+            )
+        );
+    }
+}

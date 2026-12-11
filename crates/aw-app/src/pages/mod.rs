@@ -9,6 +9,7 @@ pub mod dev;
 pub mod graph;
 pub mod home;
 pub mod not_found;
+pub mod notifications;
 pub mod query;
 pub mod report;
 pub mod search;
@@ -46,6 +47,7 @@ pub struct PageStates {
     pub search: search::State,
     pub graph: graph::State,
     pub dev: dev::State,
+    pub notifications: notifications::State,
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
