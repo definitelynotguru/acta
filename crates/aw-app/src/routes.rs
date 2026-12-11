@@ -135,3 +135,165 @@ impl Default for Route {
         Self::Home
     }
 }
+
+fn decode_segment(segment: &str) -> String {
+    crate::model::percent_decode(segment)
+}
+
+pub fn parse_route(path: &str) -> Route {
+    let path = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if path.is_empty() || path == "/" {
+        return Route::Home;
+    }
+
+    match path {
+        "/home" => return Route::Home,
+        "/buckets" => return Route::Buckets,
+        "/timeline" => return Route::Timeline,
+        "/trends" => return Route::Trends { host: None },
+        "/report" => return Route::Report,
+        "/query" => return Route::Query,
+        "/alerts" => return Route::Alerts,
+        "/timespiral" => return Route::Timespiral,
+        "/settings" => {
+            return Route::Settings {
+                group: SettingsGroup::General,
+            };
+        }
+        "/category-builder" | "/settings/category-builder" => return Route::CategoryBuilder,
+        "/stopwatch" => return Route::Stopwatch,
+        "/work-report" => return Route::WorkReport,
+        "/billing" => return Route::Billing,
+        "/analysis/activity" => return Route::AISummary,
+        "/search" => return Route::Search,
+        "/graph" => return Route::Graph,
+        "/dev" => return Route::Dev,
+        _ => {}
+    }
+
+    if let Some(rest) = path.strip_prefix("/activity/") {
+        let parts = rest.split('/').collect::<Vec<_>>();
+        if parts.is_empty() || parts[0].is_empty() {
+            return Route::NotFound {
+                path: path.to_string(),
+            };
+        }
+        let host = decode_segment(parts[0]);
+        let mut index = 1;
+        let mut period_length = None;
+        let mut date = None;
+        let mut view_id = None;
+        if index < parts.len() && parts[index] != "view" && !parts[index].is_empty() {
+            period_length = Some(decode_segment(parts[index]));
+            index += 1;
+        }
+        if index < parts.len() && parts[index] != "view" && !parts[index].is_empty() {
+            date = Some(decode_segment(parts[index]));
+            index += 1;
+        }
+        if index < parts.len() && parts[index] == "view" {
+            index += 1;
+            if index < parts.len() && !parts[index].is_empty() {
+                view_id = Some(decode_segment(parts[index]));
+                index += 1;
+            }
+        }
+        if index == parts.len() || (index + 1 == parts.len() && parts[index].is_empty()) {
+            return Route::Activity {
+                host,
+                period_length,
+                date,
+                view_id,
+            };
+        }
+        return Route::NotFound {
+            path: path.to_string(),
+        };
+    }
+
+    if let Some(id) = path.strip_prefix("/buckets/") {
+        if !id.is_empty() && !id.contains('/') {
+            return Route::Bucket {
+                id: decode_segment(id),
+            };
+        }
+    }
+    if let Some(host) = path.strip_prefix("/trends/") {
+        if !host.is_empty() && !host.contains('/') {
+            return Route::Trends {
+                host: Some(decode_segment(host)),
+            };
+        }
+    }
+    if let Some(group) = path.strip_prefix("/settings/") {
+        let group = match group {
+            "general" => Some(SettingsGroup::General),
+            "appearance" => Some(SettingsGroup::Appearance),
+            "categorization" => Some(SettingsGroup::Categorization),
+            "privacy" => Some(SettingsGroup::Privacy),
+            "developer" => Some(SettingsGroup::Developer),
+            "notifications" => Some(SettingsGroup::Notifications),
+            _ => None,
+        };
+        if let Some(group) = group {
+            return Route::Settings { group };
+        }
+    }
+
+    Route::NotFound {
+        path: path.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_route, Route, SettingsGroup};
+
+    #[test]
+    fn parse_upstream_paths() {
+        assert_eq!(parse_route("/home"), Route::Home);
+        assert_eq!(parse_route("/timeline"), Route::Timeline);
+        assert_eq!(
+            parse_route("/settings/privacy"),
+            Route::Settings {
+                group: SettingsGroup::Privacy
+            }
+        );
+        assert_eq!(
+            parse_route("/settings/category-builder"),
+            Route::CategoryBuilder
+        );
+        assert_eq!(
+            parse_route("/trends/host%20one"),
+            Route::Trends {
+                host: Some("host one".into())
+            }
+        );
+    }
+
+    #[test]
+    fn parse_activity_and_landing_paths() {
+        assert_eq!(
+            parse_route("/activity/host%20one/view/"),
+            Route::Activity {
+                host: "host one".into(),
+                period_length: None,
+                date: None,
+                view_id: None,
+            }
+        );
+        assert_eq!(
+            parse_route("/activity/host/day/2026-12-10/view/custom"),
+            Route::Activity {
+                host: "host".into(),
+                period_length: Some("day".into()),
+                date: Some("2026-12-10".into()),
+                view_id: Some("custom".into()),
+            }
+        );
+    }
+}

@@ -448,7 +448,7 @@ pub struct HostSelection {
     pub hosts: Vec<String>,
 }
 
-fn percent_decode(input: &str) -> String {
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let hex = |b: u8| -> Option<u8> {
         match b {

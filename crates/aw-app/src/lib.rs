@@ -19,7 +19,9 @@ pub mod shell_notifications;
 pub mod sync_integration;
 pub mod theme;
 pub mod updater;
+pub mod updater_install;
 pub mod updater_runtime;
+pub mod updater_ui;
 pub mod visualizations;
 
 use rune::{AppSpec, Cx, El, Latest, Tx, WindowHandle};
@@ -49,6 +51,11 @@ pub struct AppState {
     /// Whole-second clock slot used to wake visible time-of-day/running-time
     /// controls without repainting every frame on every route.
     pub visible_clock_slot: i64,
+    /// Whether the startup landing-page redirect has been considered. This is
+    /// deliberately one-shot so later manual navigation back to Home is not
+    /// overridden by a saved preference.
+    pub landing_applied: bool,
+    pub updater: updater_ui::UpdaterState,
 }
 
 impl AppState {
@@ -66,6 +73,8 @@ impl AppState {
             module_alert_window: None,
             embedded_server: None,
             visible_clock_slot: -1,
+            landing_applied: false,
+            updater: updater_ui::UpdaterState::default(),
         }
     }
 
@@ -153,6 +162,17 @@ pub fn activity_route(host: &str) -> Route {
     }
 }
 
+pub fn configured_landing_route(settings: &serde_json::Value) -> Route {
+    let path = settings
+        .get("landingpage")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("/home");
+    match crate::routes::parse_route(path) {
+        Route::NotFound { .. } => Route::Home,
+        route => route,
+    }
+}
+
 fn visible_clock_slot(now: f64) -> i64 {
     now.max(0.0).floor() as i64
 }
@@ -179,10 +199,39 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
         tx.wake_after(next_visible_clock_wake(now));
     }
+    if let Some(answer) = s.updater.check_loader.take() {
+        crate::updater_ui::apply_check_answer(s, answer, tx);
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.updater.install_loader.take() {
+        crate::updater_ui::apply_install_answer(s, answer, tx);
+        tx.instant();
+        changed = true;
+    }
+    if s.updater.install_loader.is_pending() {
+        if crate::updater_ui::observe_progress(s) {
+            tx.instant();
+            changed = true;
+        }
+        tx.wake_after(std::time::Duration::from_millis(200));
+    }
     if let Some(result) = s.core_loader.take() {
         match result {
             Ok(core) => {
+                let landing = if s.landing_applied {
+                    None
+                } else {
+                    Some(configured_landing_route(&core.settings))
+                };
                 s.core = Load::Ready(core);
+                if let Some(route) = landing {
+                    s.landing_applied = true;
+                    if matches!(s.route, Route::Home) && route != Route::Home {
+                        s.route = route;
+                        s.force_refresh = true;
+                    }
+                }
                 crate::pages::settings::sync_clean_inputs(s);
             }
             Err(message) => {
@@ -525,6 +574,8 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 /// `AppSpec::setup`; workers themselves never block the interactive UI.
 pub fn async_work_pending(s: &AppState) -> bool {
     s.core_loader.is_pending()
+        || s.updater.check_loader.is_pending()
+        || s.updater.install_loader.is_pending()
         || s.pages.timeline.category_loader.is_pending()
         || s.pages.timeline.afk_loader.is_pending()
         || s.pages.timeline.range_events_loader.is_pending()
@@ -682,6 +733,8 @@ pub fn spec() -> AppSpec<AppState> {
         ),
         setup: Some(|s: &mut AppState, waker| {
             s.core_loader.set_waker(waker.clone());
+            s.updater.check_loader.set_waker(waker.clone());
+            s.updater.install_loader.set_waker(waker.clone());
             s.pages.timeline.category_loader.set_waker(waker.clone());
             s.pages.timeline.afk_loader.set_waker(waker.clone());
             s.pages
@@ -755,7 +808,8 @@ pub fn spec() -> AppSpec<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_visible_clock_wake, visible_clock_slot};
+    use super::{configured_landing_route, next_visible_clock_wake, visible_clock_slot};
+    use crate::routes::Route;
 
     #[test]
     fn visible_clock_advances_only_at_whole_seconds() {
@@ -770,6 +824,31 @@ mod tests {
         assert_eq!(next_visible_clock_wake(10.0).as_millis(), 1000);
         assert_eq!(next_visible_clock_wake(10.25).as_millis(), 750);
         assert_eq!(next_visible_clock_wake(10.999).as_millis(), 1);
+    }
+
+    #[test]
+    fn configured_landing_route_uses_upstream_supported_paths() {
+        assert_eq!(
+            configured_landing_route(&serde_json::json!({"landingpage": "/timeline"})),
+            Route::Timeline
+        );
+        match configured_landing_route(
+            &serde_json::json!({"landingpage": "/activity/host%20one/view/"}),
+        ) {
+            Route::Activity { host, view_id, .. } => {
+                assert_eq!(host, "host one");
+                assert_eq!(view_id, None);
+            }
+            route => panic!("unexpected route: {route:?}"),
+        }
+        assert_eq!(
+            configured_landing_route(&serde_json::json!({"landingpage": "/definitely-invalid"})),
+            Route::Home
+        );
+        assert_eq!(
+            configured_landing_route(&serde_json::json!({})),
+            Route::Home
+        );
     }
 }
 

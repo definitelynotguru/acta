@@ -1,8 +1,8 @@
 #![deny(unsafe_code)]
 
 use aw_app::lifecycle::{ModuleManager, ModuleRunState, ModuleSnapshot, ModuleStatusEvent};
-use aw_app::{AppState, free_port, server, spec};
 use aw_app::{app_config, app_profile, autostart, shell_logging};
+use aw_app::{free_port, server, spec, AppState};
 use rune::{App, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use std::time::{Duration, Instant};
 
@@ -913,6 +913,8 @@ fn main() {
         return;
     }
 
+    let update_auto_download = config.updates.auto_download;
+    let updates_enabled = !headless;
     let app = App::new(spec())
         .args(rune_args)
         .settle_ready(std::time::Duration::from_secs(5), |s| {
@@ -939,7 +941,8 @@ fn main() {
         handle.hide();
     }
     app.init(move || {
-        let state = AppState::new(server_url);
+        let mut state = AppState::new(server_url);
+        aw_app::updater_ui::configure(&mut state, update_auto_download);
         if let Some(embedded_server) = embedded_server {
             state.with_embedded_server(embedded_server)
         } else {
@@ -955,9 +958,12 @@ fn main() {
         }
     })
     .on_ready(move |_| {
-        handle.update(|s, tx| {
+        handle.update(move |s, tx| {
             tx.instant();
             s.begin_refresh(0.0);
+            if updates_enabled {
+                aw_app::updater_ui::begin_check(s);
+            }
         });
     })
     .run();

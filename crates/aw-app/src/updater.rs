@@ -264,6 +264,76 @@ impl ArtifactFamily {
     }
 }
 
+/// Detect the artifact family without ever mistaking a development binary for
+/// a self-updatable installation. Packagers can pass an explicit bundle type
+/// when the executable layout alone is ambiguous (notably Windows NSIS/MSI).
+pub fn artifact_family_for(
+    os: &str,
+    executable: &std::path::Path,
+    appimage_env: Option<&str>,
+    explicit_bundle_type: Option<&str>,
+) -> ArtifactFamily {
+    if let Some(bundle_type) = explicit_bundle_type {
+        return match bundle_type.to_ascii_lowercase().as_str() {
+            "app" | "macos" | "macos-app" => ArtifactFamily::MacosApp,
+            "appimage" => ArtifactFamily::LinuxAppImage,
+            "deb" => ArtifactFamily::LinuxDeb,
+            "rpm" => ArtifactFamily::LinuxRpm,
+            "nsis" => ArtifactFamily::WindowsNsis,
+            "msi" => ArtifactFamily::WindowsMsi,
+            _ => ArtifactFamily::Portable,
+        };
+    }
+    if os == "macos" {
+        let is_app_bundle = executable
+            .components()
+            .any(|component| component.as_os_str().to_string_lossy().ends_with(".app"));
+        if is_app_bundle {
+            return ArtifactFamily::MacosApp;
+        }
+    }
+    if os == "linux" {
+        let appimage = appimage_env.is_some_and(|value| !value.is_empty())
+            || executable
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".AppImage"));
+        if appimage {
+            return ArtifactFamily::LinuxAppImage;
+        }
+    }
+    ArtifactFamily::Portable
+}
+
+pub fn self_update_support_for_family(family: ArtifactFamily) -> SelfUpdateSupport {
+    match family {
+        ArtifactFamily::Portable => SelfUpdateSupport::UnsupportedPortable,
+        _ => SelfUpdateSupport::SupportedInstaller,
+    }
+}
+
+pub fn current_target_family() -> ArtifactFamily {
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "unknown"
+    };
+    let executable = std::env::current_exe().unwrap_or_default();
+    artifact_family_for(
+        os,
+        &executable,
+        std::env::var("APPIMAGE").ok().as_deref(),
+        option_env!("ACTA_UPDATE_BUNDLE_TYPE"),
+    )
+}
+
+pub fn current_platform_target() -> PlatformTarget {
+    PlatformTarget::current(current_target_family())
+}
+
 impl PlatformTarget {
     pub fn current(family: ArtifactFamily) -> Self {
         let os = if cfg!(target_os = "macos") {
@@ -336,7 +406,42 @@ pub struct UpdaterConfig {
     pub allow_downgrades: bool,
 }
 
+/// Acta's own release feed. This is intentionally separate from upstream
+/// ActivityWatch's feed: installing upstream artifacts would replace Acta with
+/// a different application. The signing public key is compile-time packaging
+/// configuration; until a release key exists the updater disables itself.
+pub const ACTA_STANDARD_ENDPOINT: &str =
+    "https://github.com/definitelynotguru/acta/releases/latest/download/latest.json";
+
 impl UpdaterConfig {
+    pub fn acta(current_version: String, auto_download: bool) -> Self {
+        let target = current_platform_target();
+        let endpoints = option_env!("ACTA_UPDATE_ENDPOINTS")
+            .map(|value| {
+                value
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|endpoint| !endpoint.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|endpoints| !endpoints.is_empty())
+            .unwrap_or_else(|| vec![ACTA_STANDARD_ENDPOINT.to_string()]);
+        Self {
+            current_version,
+            endpoints,
+            public_key: option_env!("ACTA_UPDATE_PUBLIC_KEY")
+                .unwrap_or_default()
+                .to_string(),
+            auto_download,
+            target,
+            testing_profile: false,
+            self_update: self_update_support_for_family(target.family),
+            require_signed_version: false,
+            allow_downgrades: false,
+        }
+    }
+
     pub fn standard(current_version: String, target: PlatformTarget, auto_download: bool) -> Self {
         Self {
             current_version,
@@ -1617,6 +1722,74 @@ mod tests {
         assert!(tracker.on_chunk(1, None).unknown_size_status);
         assert!(!tracker.on_chunk(100, None).unknown_size_status);
         assert!(tracker.on_chunk(256 * 1024, None).unknown_size_status);
+    }
+
+    #[test]
+    fn acta_config_uses_acta_feed_and_disables_unsigned_portable_builds() {
+        let cfg = UpdaterConfig::acta("0.1.0".into(), true);
+        assert_eq!(cfg.endpoints, [ACTA_STANDARD_ENDPOINT]);
+        assert!(cfg.public_key.is_empty());
+        assert!(matches!(
+            eligibility(&cfg, None),
+            Eligibility::Disabled(UpdateDisabledReason::NoPublicKey)
+                | Eligibility::Disabled(UpdateDisabledReason::SelfUpdateUnsupported)
+        ));
+    }
+
+    #[test]
+    fn artifact_family_detection_distinguishes_bundle_types() {
+        assert_eq!(
+            artifact_family_for(
+                "macos",
+                std::path::Path::new("/Applications/Acta.app/Contents/MacOS/aw-app"),
+                None,
+                None,
+            ),
+            ArtifactFamily::MacosApp
+        );
+        assert_eq!(
+            artifact_family_for(
+                "linux",
+                std::path::Path::new("/home/u/Acta.AppImage"),
+                Some("/home/u/Acta.AppImage"),
+                None,
+            ),
+            ArtifactFamily::LinuxAppImage
+        );
+        assert_eq!(
+            artifact_family_for(
+                "linux",
+                std::path::Path::new("/usr/bin/aw-app"),
+                None,
+                Some("deb")
+            ),
+            ArtifactFamily::LinuxDeb
+        );
+        assert_eq!(
+            artifact_family_for(
+                "windows",
+                std::path::Path::new("C:/Program Files/Acta/aw-app.exe"),
+                None,
+                Some("nsis"),
+            ),
+            ArtifactFamily::WindowsNsis
+        );
+        assert_eq!(
+            artifact_family_for("macos", std::path::Path::new("/tmp/aw-app"), None, None),
+            ArtifactFamily::Portable
+        );
+    }
+
+    #[test]
+    fn portable_family_disables_self_update_support() {
+        assert_eq!(
+            self_update_support_for_family(ArtifactFamily::Portable),
+            SelfUpdateSupport::UnsupportedPortable
+        );
+        assert_eq!(
+            self_update_support_for_family(ArtifactFamily::MacosApp),
+            SelfUpdateSupport::SupportedInstaller
+        );
     }
 
     #[test]
