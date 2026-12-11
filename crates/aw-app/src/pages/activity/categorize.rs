@@ -31,12 +31,53 @@ fn hex_color(value: &str) -> Option<Color> {
     Some(rgb(r, g, b))
 }
 
+fn default_classes_json() -> serde_json::Value {
+    serde_json::json!([
+        {"name":["Work"],"rule":{"type":"regex","regex":"Google Docs|Google Sheets|libreoffice|ReText|TextEdit|^Pages$|Obsidian"},"data":{"color":"#4ADE80","score":10}},
+        {"name":["Work","Programming"],"rule":{"type":"regex","regex":"GitHub|Stack Overflow|BitBucket|Gitlab|vim|Spyder|^kate$|Ghidra|Scite|iTerm|Visual Studio Code"}},
+        {"name":["Work","Programming","ActivityWatch"],"rule":{"type":"regex","regex":"ActivityWatch|aw-","ignore_case":true}},
+        {"name":["Work","Image"],"rule":{"type":"regex","regex":"GIMP|Inkscape"}},
+        {"name":["Work","Video"],"rule":{"type":"regex","regex":"Kdenlive"}},
+        {"name":["Work","Audio"],"rule":{"type":"regex","regex":"Audacity"}},
+        {"name":["Work","3D"],"rule":{"type":"regex","regex":"Blender"}},
+        {"name":["Media"],"rule":{"type":"none"},"data":{"color":"#F87171"}},
+        {"name":["Media","Games"],"rule":{"type":"regex","regex":"Minecraft|RimWorld"},"data":{"color":"#FB923C"}},
+        {"name":["Media","Video"],"rule":{"type":"regex","regex":"YouTube|Plex|VLC"},"data":{"color":"#F87171"}},
+        {"name":["Media","Social Media"],"rule":{"type":"regex","regex":"reddit|Facebook|Twitter|Instagram|devRant|LinkedIn|Hacker News","ignore_case":true},"data":{"color":"#FACC15"}},
+        {"name":["Media","Music"],"rule":{"type":"regex","regex":"Spotify|Deezer|Amazon Music","ignore_case":true},"data":{"color":"#A3E635"}},
+        {"name":["Comms"],"rule":{"type":"none"},"data":{"color":"#67E8F9"}},
+        {"name":["Comms","IM"],"rule":{"type":"regex","regex":"Messenger|Telegram|Signal|WhatsApp|Rambox|Slack|Riot|Element|Discord|Nheko|NeoChat|Mattermost|^Texts$"}},
+        {"name":["Comms","Email"],"rule":{"type":"regex","regex":"Gmail|Thunderbird|mutt|alpine|Superhuman"}},
+        {"name":["Uncategorized"],"rule":{"type":null},"data":{"color":"#CCC"}}
+    ])
+}
+
+fn migrated_default_color<'a>(name: &[String], color: &'a str) -> &'a str {
+    let replacement = match (name.join(">").as_str(), color.to_ascii_uppercase().as_str()) {
+        ("Work", "#0F0") => Some("#4ADE80"),
+        ("Media", "#F33") => Some("#F87171"),
+        ("Media>Games", "#F80") => Some("#FB923C"),
+        ("Media>Video", "#F33") => Some("#F87171"),
+        ("Media>Social Media", "#FCC400") => Some("#FACC15"),
+        ("Media>Music", "#A8FC00") => Some("#A3E635"),
+        ("Comms", "#9FF") => Some("#67E8F9"),
+        _ => None,
+    };
+    replacement.unwrap_or(color)
+}
+
 /// Parse the `classes` array from server settings into matchable rules,
 /// mirroring upstream `loadClasses()` + `createMissingParents()` depth logic.
+/// Like the web settings store, a missing key means the built-in defaults;
+/// an explicitly stored empty array remains an intentional empty taxonomy.
 pub fn load_classes(settings: &serde_json::Value) -> Vec<ClassRule> {
     let mut classes = Vec::new();
-    let Some(entries) = settings.get("classes").and_then(|v| v.as_array()) else {
-        return classes;
+    let fallback;
+    let entries = if let Some(entries) = settings.get("classes").and_then(|v| v.as_array()) {
+        entries
+    } else {
+        fallback = default_classes_json();
+        fallback.as_array().expect("default classes array")
     };
     for entry in entries {
         let name: Vec<String> = match entry.get("name") {
@@ -77,6 +118,7 @@ pub fn load_classes(settings: &serde_json::Value) -> Vec<ClassRule> {
             .get("data")
             .and_then(|data| data.get("color"))
             .and_then(|v| v.as_str())
+            .map(|color| migrated_default_color(&name, color))
             .and_then(hex_color);
         let score = entry
             .get("data")
@@ -91,6 +133,27 @@ pub fn load_classes(settings: &serde_json::Value) -> Vec<ClassRule> {
             score,
             depth,
         });
+    }
+    // Upstream runs stored classes through createMissingParents before use.
+    // Synthetic parents carry no rule or data of their own; they exist so
+    // nearest-parent color and score inheritance has a node to land on.
+    let mut index = 0;
+    while index < classes.len() {
+        let name = classes[index].name.clone();
+        for depth in 1..name.len() {
+            let prefix = name[..depth].to_vec();
+            if !classes.iter().any(|class| class.name == prefix) {
+                classes.push(ClassRule {
+                    depth: prefix.len(),
+                    name: prefix,
+                    regex: None,
+                    priority: 0,
+                    color: None,
+                    score: None,
+                });
+            }
+        }
+        index += 1;
     }
     classes
 }
@@ -146,4 +209,45 @@ pub fn color_for_category(classes: &[ClassRule], path: &[String], uncategorized:
         }
     }
     uncategorized
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_legacy_default_colors_migrate_and_missing_parents_inherit() {
+        let settings = serde_json::json!({"classes": [
+            {"name":["Work","Programming","Custom"],"rule":{"type":"regex","regex":"Custom"},"data":{}},
+            {"name":["Comms"],"rule":{"type":"none"},"data":{"color":"#9FF"}}
+        ]});
+        let classes = load_classes(&settings);
+        assert!(classes.iter().any(|class| class.name == ["Work", "Programming"]));
+        assert!(classes.iter().any(|class| class.name == ["Work"]));
+        assert_eq!(
+            color_for_category(&classes, &["Comms".into()], rgb(0xcc, 0xcc, 0xcc)),
+            rgb(0x67, 0xe8, 0xf9)
+        );
+    }
+
+    #[test]
+    fn missing_server_classes_use_upstream_default_categories() {
+        let classes = load_classes(&serde_json::json!({}));
+        assert_eq!(
+            categorize(&classes, "Slack", "#engineering"),
+            vec!["Comms".to_string(), "IM".to_string()]
+        );
+        assert_eq!(
+            color_for_category(
+                &classes,
+                &["Comms".into(), "IM".into()],
+                rgb(0xcc, 0xcc, 0xcc),
+            ),
+            rgb(0x67, 0xe8, 0xf9)
+        );
+        assert_eq!(
+            score_for_category(&classes, &["Work".into(), "Programming".into()]),
+            10.0
+        );
+    }
 }
