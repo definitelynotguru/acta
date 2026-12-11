@@ -711,6 +711,33 @@ pub fn activity_query(afk_buckets: &[String]) -> Vec<String> {
     q
 }
 
+/// Upstream Timeline `_queryAfkFilteredEvents`: canonical desktop events with
+/// AFK filtering and `always_active_pattern`, followed by `RETURN = events`.
+/// Upstream passes an empty categories array, which is truthy in JavaScript and
+/// therefore still emits the categorize step.
+pub fn timeline_afk_filter_query(
+    bid_window: &str,
+    bid_afk: &str,
+    always_active_pattern: Option<String>,
+) -> Vec<String> {
+    let params = DesktopQueryParams {
+        bid_window: bid_window.to_string(),
+        bid_afk: bid_afk.to_string(),
+        filter_afk: true,
+        always_active_pattern,
+        base: BaseQueryParams {
+            categories: Some(Vec::new()),
+            bid_browsers_omitted: true,
+            ..Default::default()
+        },
+    };
+    querystr_to_array(&format!(
+        "{}
+RETURN = events;",
+        canonical_events(CanonicalQueryParams::Desktop(&params))
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineQueryBucket {
     pub id: String,
@@ -1867,6 +1894,20 @@ mod tests {
             .expect("post-union expanded filter");
         assert!(filter_index > union_index);
         assert!(query.contains("RETURN = sort_by_timestamp(events);"));
+    }
+
+    #[test]
+    fn timeline_afk_filter_query_matches_upstream_empty_category_truthiness() {
+        let query = timeline_afk_filter_query(
+            "aw-watcher-window_host",
+            "aw-watcher-afk_host",
+            Some("meeting".into()),
+        )
+        .join("\n");
+        assert!(query.contains("events = filter_period_intersect(events, not_afk);"));
+        assert!(query.contains("events = categorize(events, []);"));
+        assert!(query.contains("RETURN = events;"));
+        assert!(query.contains("filter_keyvals_regex(events, \"app\", \"meeting\");"));
     }
 
     #[test]

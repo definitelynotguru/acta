@@ -672,6 +672,55 @@ fn embedded_active_history_covers_31_periods_around_selected_day() {
 }
 
 #[test]
+fn embedded_timeline_afk_filter_query_clips_window_events() {
+    let (_tempdir, base_url) = spawn_test_server("timeline-afk-filter");
+    let client = client_for(&base_url).expect("client");
+    let start = chrono::DateTime::parse_from_rfc3339("2026-12-10T10:00:00Z")
+        .expect("time")
+        .with_timezone(&Utc);
+    let end = start + Duration::hours(1);
+    create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
+    create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
+    client
+        .insert_events(
+            "aw-watcher-window_lap",
+            vec![Event::new(
+                start,
+                Duration::minutes(10),
+                data(&[("app", "Code".into()), ("title", "main.rs".into())]),
+            )],
+        )
+        .expect("insert window");
+    client
+        .insert_events(
+            "aw-watcher-afk_lap",
+            vec![Event::new(
+                start + Duration::minutes(2),
+                Duration::minutes(4),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk");
+
+    let statements = aw_app::canonical_queries::timeline_afk_filter_query(
+        "aw-watcher-window_lap",
+        "aw-watcher-afk_lap",
+        None,
+    );
+    let result = client
+        .query(&statements.join("\n"), vec![(start, end)])
+        .expect("query");
+    let events: Vec<Event> = serde_json::from_value(result[0].clone()).expect("events");
+    assert_eq!(events.len(), 1, "events: {events:?}");
+    assert_eq!(events[0].timestamp, start + Duration::minutes(2));
+    assert_eq!(events[0].duration.num_seconds(), 4 * 60);
+    assert_eq!(
+        events[0].data.get("app").and_then(|v| v.as_str()),
+        Some("Code")
+    );
+}
+
+#[test]
 fn embedded_category_timeline_query_uses_canonical_afk_filtering() {
     let (_tempdir, base_url) = spawn_test_server("category-timeline");
     let client = client_for(&base_url).expect("client");

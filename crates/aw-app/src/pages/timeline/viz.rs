@@ -282,18 +282,6 @@ pub fn categorize_event(
     event: &Event,
     settings: &serde_json::Value,
 ) -> (Vec<String>, Color) {
-    if let Some(raw) = event.data.get("$category").and_then(|v| v.as_array()) {
-        let path = raw
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect::<Vec<_>>();
-        if !path.is_empty() {
-            let cats = categories(settings);
-            let color = category_color(&path, &cats);
-            return (path, color);
-        }
-    }
-
     let cats = categories(settings);
     let subject = match bucket_type {
         "currentwindow" => Some(format!(

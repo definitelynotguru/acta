@@ -97,6 +97,11 @@ pub struct State {
     pub category_events: Vec<Event>,
     pub category_events_error: Option<String>,
     pub category_query_key: Option<String>,
+    /// Per-window-bucket canonical AFK-filtered events used when the raw-row
+    /// AFK switch is enabled. Missing entries intentionally mean query failure
+    /// and fall back to locally filtered raw events, matching upstream.
+    pub afk_events_by_bucket: HashMap<String, Vec<Event>>,
+    pub afk_query_key: Option<String>,
     /// Visible vis-timeline window. The date inputs and queried interval remain the
     /// control-selected range; wheel/keyboard navigation only moves this viewport.
     pub view_range_start: Option<DateTime<Utc>>,
@@ -145,6 +150,8 @@ impl Default for State {
             category_events: Vec::new(),
             category_events_error: None,
             category_query_key: None,
+            afk_events_by_bucket: HashMap::new(),
+            afk_query_key: None,
             view_range_start: None,
             view_range_end: None,
             range_invalid: false,
@@ -824,9 +831,92 @@ fn current_timeline_query_range(s: &AppState) -> Option<(DateTime<Utc>, DateTime
     ))
 }
 
-fn load_category_timeline_for_current_range(s: &mut AppState) {
+fn afk_query_key(core: &CoreData, start: DateTime<Utc>, end: DateTime<Utc>) -> String {
+    let mut pairs = Vec::new();
+    let mut bucket_ids = core.buckets.keys().cloned().collect::<Vec<_>>();
+    bucket_ids.sort();
+    for bucket_id in bucket_ids {
+        let bucket = &core.buckets[&bucket_id];
+        if bucket._type != "currentwindow" {
+            continue;
+        }
+        let afk = core
+            .buckets
+            .values()
+            .filter(|candidate| {
+                candidate._type == "afkstatus" && candidate.hostname == bucket.hostname
+            })
+            .map(|candidate| candidate.id.clone())
+            .min();
+        pairs.push((bucket.id.clone(), afk));
+    }
+    serde_json::json!({
+        "start": start.to_rfc3339(),
+        "end": end.to_rfc3339(),
+        "pairs": pairs,
+        "always_active_pattern": core.settings.get("always_active_pattern").cloned().unwrap_or(serde_json::Value::Null),
+    })
+    .to_string()
+}
+
+fn load_afk_filtered_events(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>) {
+    let server_url = s.server_url.clone();
+    let Some(core) = s.core_ready() else {
+        return;
+    };
+    let key = afk_query_key(core, start, end);
+    let always_active_pattern = core
+        .settings
+        .get("always_active_pattern")
+        .and_then(serde_json::Value::as_str)
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_string);
+    let mut bucket_ids = core.buckets.keys().cloned().collect::<Vec<_>>();
+    bucket_ids.sort();
+    let mut filtered = HashMap::new();
+    for bucket_id in bucket_ids {
+        let bucket = &core.buckets[&bucket_id];
+        if bucket._type != "currentwindow" {
+            continue;
+        }
+        let Some(afk_id) = core
+            .buckets
+            .values()
+            .filter(|candidate| {
+                candidate._type == "afkstatus" && candidate.hostname == bucket.hostname
+            })
+            .map(|candidate| candidate.id.clone())
+            .min()
+        else {
+            continue;
+        };
+        let statements = crate::canonical_queries::timeline_afk_filter_query(
+            &bucket.id,
+            &afk_id,
+            always_active_pattern.clone(),
+        );
+        if let Ok(mut values) =
+            crate::api::query(&server_url, &statements.join("\n"), vec![(start, end)])
+            && let Some(value) = values.pop()
+            && let Ok(events) = serde_json::from_value::<Vec<Event>>(value)
+        {
+            filtered.insert(bucket.id.clone(), events);
+        }
+    }
+    let state = &mut s.pages.timeline;
+    state.afk_events_by_bucket = filtered;
+    state.afk_query_key = Some(key);
+}
+
+fn load_timeline_server_queries(s: &mut AppState) {
     if let Some((start, end)) = current_timeline_query_range(s) {
         load_category_timeline(s, start, end);
+        if s.pages.timeline.filter_afk {
+            load_afk_filtered_events(s, start, end);
+        } else {
+            s.pages.timeline.afk_events_by_bucket.clear();
+            s.pages.timeline.afk_query_key = None;
+        }
     }
 }
 
@@ -913,6 +1003,9 @@ fn collect_rows(
     let mut rows = Vec::new();
     let mut total_events = 0usize;
     let events_by_bucket = effective_event_map(core, s, start, end);
+    let afk_server_key = afk_query_key(core, start, end);
+    let afk_server_matches =
+        s.filter_afk && s.afk_query_key.as_deref() == Some(afk_server_key.as_str());
     let mut bucket_ids = core.buckets.keys().collect::<Vec<_>>();
     bucket_ids.sort();
     for bucket_id in bucket_ids {
@@ -932,18 +1025,36 @@ fn collect_rows(
         }
 
         let mut events = Vec::new();
-        for original in events_from_map(events_by_bucket, &bucket.id) {
+        let server_filtered = afk_server_matches
+            && bucket._type == "currentwindow"
+            && s.afk_events_by_bucket.contains_key(&bucket.id);
+        let server_failed = afk_server_matches
+            && bucket._type == "currentwindow"
+            && !s.afk_events_by_bucket.contains_key(&bucket.id);
+        let originals: &[Event] = if server_filtered {
+            &s.afk_events_by_bucket[&bucket.id]
+        } else {
+            events_from_map(events_by_bucket, &bucket.id)
+        };
+        for original in originals {
             let candidates = if s.filter_afk && bucket._type == "currentwindow" {
-                let periods = active_periods_by_host
-                    .entry(bucket.hostname.clone())
-                    .or_insert_with(|| {
-                        active_periods_for_host_with_events(
-                            core,
-                            events_by_bucket,
-                            &bucket.hostname,
-                        )
-                    });
-                filter_period_intersect(original, periods)
+                if server_filtered || server_failed {
+                    // Successful canonical results are already filtered. A failed
+                    // upstream query also keeps the raw bucket unchanged rather
+                    // than silently applying a different local filtering rule.
+                    vec![original.clone()]
+                } else {
+                    let periods = active_periods_by_host
+                        .entry(bucket.hostname.clone())
+                        .or_insert_with(|| {
+                            active_periods_for_host_with_events(
+                                core,
+                                events_by_bucket,
+                                &bucket.hostname,
+                            )
+                        });
+                    filter_period_intersect(original, periods)
+                }
             } else {
                 vec![original.clone()]
             };
@@ -2017,7 +2128,7 @@ fn filter_panel(
         t,
         move |s, _| {
             s.pages.timeline.host_index = (s.pages.timeline.host_index + 1) % (host_count + 1);
-            load_category_timeline_for_current_range(s);
+            load_timeline_server_queries(s);
         },
     ));
     panel = panel.child(cycle_filter_row(
@@ -2028,7 +2139,7 @@ fn filter_panel(
         move |s, _| {
             s.pages.timeline.client_index =
                 (s.pages.timeline.client_index + 1) % (client_count + 1);
-            load_category_timeline_for_current_range(s);
+            load_timeline_server_queries(s);
         },
     ));
     panel = panel.child(cycle_filter_row(
@@ -2048,6 +2159,7 @@ fn filter_panel(
         t,
         |s, _| {
             s.pages.timeline.filter_afk = !s.pages.timeline.filter_afk;
+            load_timeline_server_queries(s);
         },
     ));
     panel = panel.child(checkbox_row(
@@ -2084,7 +2196,7 @@ fn filter_panel(
                         && !s.pages.timeline.filter_categories.contains(cat)
                     {
                         s.pages.timeline.filter_categories.push(cat.clone());
-                        load_category_timeline_for_current_range(s);
+                        load_timeline_server_queries(s);
                     }
                 },
             ))
@@ -2095,7 +2207,7 @@ fn filter_panel(
                 t,
                 |s, _| {
                     s.pages.timeline.filter_categories.clear();
-                    load_category_timeline_for_current_range(s);
+                    load_timeline_server_queries(s);
                 },
             )),
     );
@@ -2121,7 +2233,7 @@ fn filter_panel(
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         if index < s.pages.timeline.filter_categories.len() {
                             s.pages.timeline.filter_categories.remove(index);
-                            load_category_timeline_for_current_range(s);
+                            load_timeline_server_queries(s);
                         }
                     }),
             );
@@ -2471,7 +2583,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 |s, _| {
                     s.pages.timeline.last_duration_mode = true;
                     refresh_last_duration_range(s);
-                    load_category_timeline_for_current_range(s);
+                    load_timeline_server_queries(s);
                 },
             )
             .w(190.0),
@@ -2488,7 +2600,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     if let Some((start, end)) = range {
                         load_range_events(s, start, end);
                     }
-                    load_category_timeline_for_current_range(s);
+                    load_timeline_server_queries(s);
                 },
             )
             .w(173.0),
@@ -2514,7 +2626,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 } else if let Some((start, end)) = range {
                     load_range_events(s, start, end);
                 }
-                load_category_timeline_for_current_range(s);
+                load_timeline_server_queries(s);
             },
         ))
         .child(
@@ -2546,7 +2658,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.timeline.pan_offset_seconds = 0.0;
                     s.pages.timeline.last_duration_mode = true;
                     refresh_last_duration_range(s);
-                    load_category_timeline_for_current_range(s);
+                    load_timeline_server_queries(s);
                 },
             ));
         }
@@ -2610,7 +2722,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         state.pan_offset_seconds = 0.0;
                     }
                     load_range_events(s, start, end);
-                    load_category_timeline_for_current_range(s);
+                    load_timeline_server_queries(s);
                 } else {
                     s.pages.timeline.range_invalid = true;
                 }
@@ -2645,7 +2757,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     state.range_invalid = false;
                     sync_range_inputs(state, shifted_start, shifted_end);
                     load_range_events(s, shifted_start, shifted_end);
-                    load_category_timeline_for_current_range(s);
+                    load_timeline_server_queries(s);
                 },
             ));
         }
@@ -2665,7 +2777,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 state.range_invalid = false;
                 sync_range_inputs(state, start, end);
                 load_range_events(s, start, end);
-                load_category_timeline_for_current_range(s);
+                load_timeline_server_queries(s);
             }
         }));
         interval_rows = interval_rows.child(shifts);
@@ -2894,7 +3006,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if s.pages.timeline.last_duration_mode {
             refresh_last_duration_range(s);
         }
-        load_category_timeline_for_current_range(s);
+        load_timeline_server_queries(s);
     })
 }
 
