@@ -913,7 +913,11 @@ fn main() {
         return;
     }
 
-    let app = App::new(spec()).args(rune_args);
+    let app = App::new(spec())
+        .args(rune_args)
+        .settle_ready(std::time::Duration::from_secs(5), |s| {
+            !aw_app::async_work_pending(s)
+        });
     if !headless {
         let datastore = embedded_server
             .as_ref()

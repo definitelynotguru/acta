@@ -416,6 +416,28 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Whether app-managed background loads/mutations still need a headless
+/// `--settle` capture to wait. Keep this in sync with every `Latest` wired in
+/// `AppSpec::setup`; workers themselves never block the interactive UI.
+pub fn async_work_pending(s: &AppState) -> bool {
+    s.core_loader.is_pending()
+        || s.pages.timeline.category_loader.is_pending()
+        || s.pages.timeline.afk_loader.is_pending()
+        || s.pages.timeline.range_events_loader.is_pending()
+        || s.pages.timeline.edit_load_loader.is_pending()
+        || s.pages.timeline.edit_mutation_loader.is_pending()
+        || s.pages.trends.loader.is_pending()
+        || s.pages.graph.loader.is_pending()
+        || s.pages.query.query_loader.is_pending()
+        || s.pages.search.search_loader.is_pending()
+        || s.pages.timespiral.loader.is_pending()
+        || s.pages.bucket_detail.detail_loader.is_pending()
+        || s.pages.bucket_detail.range_loader.is_pending()
+        || s.pages.bucket_detail.edit_load_loader.is_pending()
+        || s.pages.bucket_detail.edit_mutation_loader.is_pending()
+        || s.pages.ai_summary.loader.is_pending()
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     shell::shell(s, cx, theme(false))
 }

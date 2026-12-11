@@ -113,10 +113,10 @@ These metrics are regression signals rather than parity proof: unchanged rows ca
 Example:
 
 ```sh
-cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /tmp/aw-rune-activity.png
+cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /tmp/aw-rune-activity.png --settle
 ```
 
-The current Activity scene renders successfully headlessly. Latest observed first frame was about 125 ms in a debug build, with no post-first-frame over-budget frames in the one-frame headless run.
+`tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. The current Activity scene renders successfully headlessly. Latest observed first frame was about 125 ms in a debug build, with no post-first-frame over-budget frames in the one-frame headless run.
 
 
 ## Recent shell/server validation
