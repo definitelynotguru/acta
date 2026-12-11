@@ -12,7 +12,7 @@ use crate::AppState;
 use crate::model::{Load, event_seconds};
 use crate::pages::timeline::viz::{
     ANGLE_DOUBLE_DOWN_ICON, ANGLE_DOUBLE_UP_ICON, SEARCH_ICON, button_dark, category_color,
-    checkbox_row, clickable_chip, danger_alert, warning_alert,
+    checkbox_row, danger_alert, select_menu, warning_alert,
 };
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::{AwTheme, rgb};
@@ -590,8 +590,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .or_else(|| hosts.first())
         .cloned()
         .unwrap_or_else(|| core.hostname.clone());
-    let host_count = hosts.len().max(1);
-
     let mut root = page_card("page-graph", t)
         .child(page_title("Graph", t))
         .child(warning_alert("This feature is still in early development.", t).mt(8.0))
@@ -723,7 +721,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
 
     if state.show_options {
-        let host_label = hostname.clone();
+        let host_options = hosts
+            .iter()
+            .enumerate()
+            .map(|(index, host)| (index.to_string(), host.clone()))
+            .collect::<Vec<_>>();
         let options = col()
             .key("graph-options")
             .w_full()
@@ -735,12 +737,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .center_y()
                     .gap(8.0)
                     .child(text("Hostname").font(type_::BODY).color(t.text).w(90.0))
-                    .child(clickable_chip(
-                        "graph-host-cycle",
-                        host_label,
+                    .child(select_menu(
+                        "graph-host-select",
+                        hostname.clone(),
+                        220.0,
+                        host_options,
+                        state.host_index.to_string(),
                         t,
-                        move |s, _| {
-                            s.pages.graph.host_index = (s.pages.graph.host_index + 1) % host_count;
+                        |s, picked, _tx| {
+                            if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
+                                s.pages.graph.host_index = index;
+                            }
                         },
                     )),
             )
