@@ -27,7 +27,17 @@ Detailed note: `activity.md`. Issue-ready draft: `issue-ready/embedded-webview-s
 Suggested upstream issue type: feature request for a native embeddable web/HTML surface with explicit navigation and remote-content policy controls.
 
 
-### 3. No public shaped text-on-a-path layout
+### 3. No app-local root text scale independent of page zoom
+
+Evidence: `Cx::zoom` is documented and implemented as browser-like page zoom, scaling fixed point dimensions and dividing the layout viewport; `El::scale` does not affect layout; and text/tree internals needed for an external font rewrite are crate-private.
+
+Port impact: upstream ActivityWatch's `textSize` setting is root HTML font scaling. Acta can only approximate it as page zoom, so fixed-pixel dimensions and container breakpoints diverge from the web UI.
+
+Issue-ready draft: `issue-ready/root-text-scale.md`. Compile-fail reproduction: `repros/root-text-scale`.
+
+Suggested upstream issue type: feature request for an app-local root text scale/rem-like typography unit independent of page zoom, or public tree/font-style traversal sufficient for applications to implement one.
+
+### 4. No public shaped text-on-a-path layout
 
 Evidence: Rune can rotate an entire text element but exposes no SVG `textPath` equivalent and no public shaped-glyph/advancement API sufficient for applications to implement curved text exactly.
 
