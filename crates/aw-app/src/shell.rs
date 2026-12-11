@@ -366,24 +366,46 @@ fn menu_route(label: &'static str, route: Route) -> MenuItem {
     })
 }
 
+fn dev_tools_visible(devmode: bool) -> Vec<&'static str> {
+    if devmode {
+        vec![
+            "nav.aiSummary",
+            "nav.trends",
+            "nav.report",
+            "nav.alerts",
+            "nav.timespiral",
+            "nav.graph",
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 fn tools_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
     const KEY: &str = "nav-tools-menu";
     let open = s.open_nav_menu.as_deref() == Some(KEY);
-    Menu::new(KEY)
+    let devmode = crate::pages::settings::categories::effective_bool(s, "devmode", false);
+    let mut menu = Menu::new(KEY)
         .trigger(nav_menu_trigger(KEY, localized_shell_label(locale, "nav.tools"), open, t))
         .min_width(220.0)
         .placement(Placement::BottomEnd)
         .item(menu_route(localized_shell_label(locale, "nav.search"), Route::Search))
         .item(menu_route(localized_shell_label(locale, "nav.categoryBuilder"), Route::CategoryBuilder))
         .item(menu_route(localized_shell_label(locale, "nav.workReport"), Route::WorkReport))
-        .item(menu_route(localized_shell_label(locale, "ui.header.billableHours"), Route::Billing))
-        .item(menu_route(localized_shell_label(locale, "nav.aiSummary"), Route::AISummary))
-        .item(menu_route(localized_shell_label(locale, "nav.trends"), Route::Trends { host: None }))
-        .item(menu_route(localized_shell_label(locale, "nav.report"), Route::Report))
-        .item(menu_route(localized_shell_label(locale, "nav.alerts"), Route::Alerts))
-        .item(menu_route(localized_shell_label(locale, "nav.timespiral"), Route::Timespiral))
-        .item(menu_route(localized_shell_label(locale, "nav.query"), Route::Query { query: None }))
-        .item(menu_route(localized_shell_label(locale, "nav.graph"), Route::Graph))
+        .item(menu_route(localized_shell_label(locale, "ui.header.billableHours"), Route::Billing));
+    if !dev_tools_visible(devmode).is_empty() {
+        menu = menu
+            .item(menu_route(localized_shell_label(locale, "nav.aiSummary"), Route::AISummary))
+            .item(menu_route(localized_shell_label(locale, "nav.trends"), Route::Trends { host: None }))
+            .item(menu_route(localized_shell_label(locale, "nav.report"), Route::Report))
+            .item(menu_route(localized_shell_label(locale, "nav.alerts"), Route::Alerts))
+            .item(menu_route(localized_shell_label(locale, "nav.timespiral"), Route::Timespiral));
+    }
+    menu = menu.item(menu_route(localized_shell_label(locale, "nav.query"), Route::Query { query: None }));
+    if devmode {
+        menu = menu.item(menu_route(localized_shell_label(locale, "nav.graph"), Route::Graph));
+    }
+    menu
         .open(open)
         .on_close(|s: &mut AppState| {
             s.open_nav_menu = None;
@@ -685,7 +707,16 @@ pub fn divider(t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{footer_links, localized_shell_label};
+    use super::{dev_tools_visible, footer_links, localized_shell_label};
+
+    #[test]
+    fn dev_only_tools_match_upstream_visibility() {
+        assert!(dev_tools_visible(false).is_empty());
+        assert_eq!(
+            dev_tools_visible(true),
+            ["nav.aiSummary", "nav.trends", "nav.report", "nav.alerts", "nav.timespiral", "nav.graph"]
+        );
+    }
 
     #[test]
     fn shell_labels_come_from_upstream_locale_catalogs() {
