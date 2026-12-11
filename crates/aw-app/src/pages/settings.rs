@@ -835,29 +835,32 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     );
 
     let landing = effective_str(s, "landingpage", "/home");
-    let mut landing_options: Vec<(Value, String)> = vec![(json!("/home"), "Home".into())];
+    let home_label = crate::i18n::tr(&locale, "settings.landingPage.home").to_string();
+    let timeline_label = crate::i18n::tr(&locale, "settings.landingPage.timeline").to_string();
+    let activity_template = crate::i18n::tr(&locale, "settings.landingPage.activity");
+    let mut landing_options: Vec<(Value, String)> = vec![(json!("/home"), home_label.clone())];
     for host in &hostnames {
         landing_options.push((
             json!(format!("/activity/{host}/view/")),
-            format!("Activity ({host})"),
+            crate::i18n::interpolate(activity_template, &[("hostname", host)]),
         ));
     }
     if hostnames.len() > 1 {
         landing_options.push((
             json!("/activity/@all/view/"),
-            "Activity (all devices)".into(),
+            crate::i18n::interpolate(activity_template, &[("hostname", "@all")]),
         ));
     }
-    landing_options.push((json!("/timeline"), "Timeline".into()));
+    landing_options.push((json!("/timeline"), timeline_label.clone()));
     let landing_label = if landing == "/home" {
-        "Home".to_string()
+        home_label
     } else if landing == "/timeline" {
-        "Timeline".to_string()
+        timeline_label
     } else if let Some(host) = landing
         .strip_prefix("/activity/")
         .and_then(|rest| rest.strip_suffix("/view/"))
     {
-        format!("Activity ({host})")
+        crate::i18n::interpolate(activity_template, &[("hostname", host)])
     } else {
         landing.clone()
     };
@@ -898,33 +901,38 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
             t,
         ))
         .child(row_layout(
-            "Start of day",
-            "The time at which days \"start\", since humans do not always go to bed before midnight. Set to 04:00 by default.",
+            crate::i18n::tr(&locale, "settings.daystart.startOfDay"),
+            crate::i18n::tr(&locale, "settings.daystart.startOfDayHelp"),
             start_of_day,
             t,
         ))
-        .child(row_layout("Start of week", "The weekday which starts a new week.", start_of_week, t))
         .child(row_layout(
-            "Duration default value",
-            "The default duration used for 'show last' in the timeline view.",
+            crate::i18n::tr(&locale, "settings.daystart.startOfWeek"),
+            crate::i18n::tr(&locale, "settings.daystart.startOfWeekHelp"),
+            start_of_week,
+            t,
+        ))
+        .child(row_layout(
+            crate::i18n::tr(&locale, "settings.timelineDuration.title"),
+            crate::i18n::tr(&locale, "settings.timelineDuration.help"),
             duration_select,
             t,
         ))
         .child(row_layout(
-            "Group short events (seconds)",
-            "Combines consecutive short events into groups of this duration. Set to 0 to turn grouping off. The timeline duration filter remains independent and removes events before grouping.",
+            crate::i18n::tr(&locale, "settings.timelineDuration.groupGranularity"),
+            crate::i18n::tr(&locale, "settings.timelineDuration.groupGranularityHelp"),
             granularity,
             t,
         ))
         .child(row_layout(
-            "Landing page",
-            "The page to open when opening ActivityWatch, or clicking the logo in the top menu.",
+            crate::i18n::tr(&locale, "settings.landingPage.title"),
+            crate::i18n::tr(&locale, "settings.landingPage.help"),
             landing_select,
             t,
         ))
         .child(row_layout(
-            "Uncategorized-time hint",
-            "Shows a banner on the Activity view when too much of your tracked time falls into the Uncategorized bucket — handy for noticing when you need to refine your categorization rules.",
+            crate::i18n::tr(&locale, "settings.uncategorizedHint.title"),
+            crate::i18n::tr(&locale, "settings.uncategorizedHint.help"),
             hint_toggle,
             t,
         ));
@@ -1038,8 +1046,8 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         .as_bool()
         .unwrap_or(true);
     section = section.child(row_layout(
-        "Check for new releases",
-        "When enabled, the web UI checks once per day for a new ActivityWatch release and shows a hint if one is available.",
+        crate::i18n::tr(&locale, "settings.releaseNotification.title"),
+        crate::i18n::tr(&locale, "settings.releaseNotification.help"),
         toggle_switch("release-check", release_enabled, t, |s: &mut AppState, _tx: &mut Tx| {
             let current = nested(s, "newReleaseCheckData", "isEnabled").as_bool().unwrap_or(true);
             write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
