@@ -15,13 +15,14 @@ use std::fs;
 use std::io::Read;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use rune::{Color, Live, LiveText};
 use serde::{Deserialize, Serialize};
 
 const CLIENT_HOST: &str = "127.0.0.1";
@@ -40,11 +41,22 @@ pub enum SyncStatus {
     Error,
 }
 
+/// Which upstream `aw-sync` subcommand produced the current lifecycle state.
+/// `None` means the state only describes local configuration discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncOperation {
+    Sync,
+    StatusCheck,
+}
+
 /// UI-consumable lifecycle state. `updated_at` always changes with `status`;
-/// `started_at`/`finished_at` describe the most recent sync pass.
+/// `started_at`/`finished_at` describe the most recent sync pass or status check.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncState {
     pub status: SyncStatus,
+    #[serde(default)]
+    pub operation: Option<SyncOperation>,
     pub updated_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
@@ -56,6 +68,7 @@ impl SyncState {
     fn new(status: SyncStatus, message: impl Into<String>, diagnostics: Vec<String>) -> Self {
         Self {
             status,
+            operation: None,
             updated_at: Utc::now(),
             started_at: None,
             finished_at: None,
@@ -81,8 +94,9 @@ impl SyncState {
         )
     }
 
-    fn running(message: impl Into<String>) -> Self {
+    fn running(message: impl Into<String>, operation: SyncOperation) -> Self {
         let mut state = Self::new(SyncStatus::Running, message, Vec::new());
+        state.operation = Some(operation);
         state.started_at = Some(Utc::now());
         state
     }
@@ -93,8 +107,21 @@ impl SyncState {
             outcome.summary.message.clone(),
             outcome.diagnostics.clone(),
         );
+        state.operation = Some(SyncOperation::Sync);
         state.started_at = outcome.summary.started_at;
         state.finished_at = outcome.summary.finished_at.or(Some(Utc::now()));
+        state
+    }
+
+    fn status_success(report: String, started_at: DateTime<Utc>) -> Self {
+        let mut state = Self::new(
+            SyncStatus::Success,
+            "sync status check completed",
+            vec![report],
+        );
+        state.operation = Some(SyncOperation::StatusCheck);
+        state.started_at = Some(started_at);
+        state.finished_at = Some(Utc::now());
         state
     }
 
@@ -102,12 +129,124 @@ impl SyncState {
         message: impl Into<String>,
         diagnostics: Vec<String>,
         started_at: Option<DateTime<Utc>>,
+        operation: SyncOperation,
     ) -> Self {
         let mut state = Self::new(SyncStatus::Error, message, diagnostics);
+        state.operation = Some(operation);
         state.started_at = started_at;
         state.finished_at = Some(Utc::now());
         state
     }
+}
+
+/// Live labels a Rune view can bind without rerunning the whole view. The
+/// state machine publishes them from the sync worker, so completion and
+/// cancellation repaint immediately instead of waiting for the app's periodic
+/// server refresh.
+#[derive(Clone, Debug)]
+pub struct SyncLive {
+    pub status: LiveText,
+    pub detail: LiveText,
+    pub primary_action: LiveText,
+    /// Canonical Bootstrap action colours used by the upstream web UI. They are
+    /// live rather than theme-derived so a background worker can restore the
+    /// enabled button chrome when it finishes without a full view rebuild.
+    pub status_fill: Live<Color>,
+    pub primary_fill: Live<Color>,
+    pub check_fill: Live<Color>,
+    pub cancel_fill: Live<Color>,
+}
+
+impl SyncLive {
+    fn for_state(state: &SyncState, configuration: &SyncConfiguration) -> Self {
+        let live = Self {
+            status: LiveText::new(""),
+            detail: LiveText::new(""),
+            primary_action: LiveText::new(""),
+            status_fill: Live::new(crate::theme::rgb(108, 117, 125)),
+            primary_fill: Live::new(crate::theme::rgb(0, 123, 255)),
+            check_fill: Live::new(Color::TRANSPARENT),
+            cancel_fill: Live::new(crate::theme::rgb(108, 117, 125)),
+        };
+        live.publish(state, configuration);
+        live
+    }
+
+    fn publish(&self, state: &SyncState, configuration: &SyncConfiguration) {
+        self.status.set_instant(live_status_text(state));
+        self.detail.set_instant(live_detail_text(state));
+        self.primary_action
+            .set_instant(if state.status == SyncStatus::Running {
+                match state.operation {
+                    Some(SyncOperation::StatusCheck) => "Checking…",
+                    _ => "Syncing…",
+                }
+            } else {
+                "Sync now"
+            });
+
+        let primary = crate::theme::rgb(0, 123, 255);
+        let success = crate::theme::rgb(40, 167, 69);
+        let danger = crate::theme::rgb(220, 53, 69);
+        let muted = crate::theme::rgb(108, 117, 125);
+        self.status_fill.snap(match state.status {
+            SyncStatus::Disabled => muted,
+            SyncStatus::Configured | SyncStatus::Running => primary,
+            SyncStatus::Success => success,
+            SyncStatus::Error => danger,
+        });
+        self.primary_fill.snap(
+            if matches!(state.status, SyncStatus::Running | SyncStatus::Disabled) {
+                muted
+            } else {
+                primary
+            },
+        );
+        let status_check_available =
+            configuration.executable.is_some() && configuration.profile_error.is_none();
+        self.check_fill.snap(
+            if state.status == SyncStatus::Running || !status_check_available {
+                muted
+            } else {
+                Color::TRANSPARENT
+            },
+        );
+        self.cancel_fill
+            .snap(if state.status == SyncStatus::Running {
+                danger
+            } else {
+                muted
+            });
+    }
+}
+
+fn live_status_text(state: &SyncState) -> String {
+    match (state.status, state.operation) {
+        (SyncStatus::Disabled, _) => "Sync disabled".into(),
+        (SyncStatus::Configured, _) => "Ready to sync".into(),
+        (SyncStatus::Running, Some(SyncOperation::StatusCheck)) => "Checking sync status…".into(),
+        (SyncStatus::Running, _) => "Syncing…".into(),
+        (SyncStatus::Success, Some(SyncOperation::StatusCheck)) => "Status check complete".into(),
+        (SyncStatus::Success, _) => "Sync complete".into(),
+        (SyncStatus::Error, _) if state.message == "sync cancelled" => "Sync cancelled".into(),
+        (SyncStatus::Error, Some(SyncOperation::StatusCheck)) => "Status check failed".into(),
+        (SyncStatus::Error, _) => "Sync failed".into(),
+    }
+}
+
+fn live_detail_text(state: &SyncState) -> String {
+    let mut detail = state.message.clone();
+    if let Some(started) = state.started_at {
+        detail.push_str(&format!("\nStarted: {}", started.to_rfc3339()));
+    }
+    if let Some(finished) = state.finished_at {
+        detail.push_str(&format!("\nFinished: {}", finished.to_rfc3339()));
+    }
+    if !state.diagnostics.is_empty() {
+        detail.push_str("\n\n");
+        detail.push_str(&state.diagnostics.join("\n"));
+    }
+    detail
 }
 
 /// Where the sync-folder path came from, using the same precedence as upstream:
@@ -154,6 +293,9 @@ pub struct SyncConfiguration {
     pub server_api_key_configured: bool,
     pub sync_config_path: PathBuf,
     pub sync_config_exists: bool,
+    /// Profile validation failure, kept separately because the read-only
+    /// status doctor remains useful when only the default sync folder is missing.
+    pub profile_error: Option<String>,
     /// Upstream `[daemon] pull` from `aw-sync/config.toml`. One-shot
     /// `aw-sync sync` always does both pull and push; this value is exposed
     /// because it is the only upstream aw-sync config knob today.
@@ -161,6 +303,9 @@ pub struct SyncConfiguration {
     pub sync_dir: PathBuf,
     pub sync_dir_source: SyncDirSource,
     pub sync_dir_exists: bool,
+    /// Upstream's persisted `last-sync-report.json` location when the platform
+    /// data dir can be resolved read-only.
+    pub last_report_path: Option<PathBuf>,
     pub peers: Vec<SyncPeer>,
     pub executable: Option<PathBuf>,
     pub disabled_reason: Option<String>,
@@ -176,20 +321,23 @@ impl SyncConfiguration {
         self.peers.iter().filter(|peer| peer.selected).count()
     }
 
-    /// Build the exact inputs needed for one upstream one-shot pass.
-    pub fn run_plan(&self) -> Result<SyncPlan, String> {
-        if let Some(reason) = &self.disabled_reason {
-            return Err(reason.clone());
-        }
+    fn executable_plan(&self) -> Result<SyncPlan, String> {
         let executable = self
             .executable
             .clone()
             .ok_or_else(|| "aw-sync executable was not found".to_string())?;
-        let unique = format!(
-            "aw-app-sync-report-{}-{}.json",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        );
+        let report_path = self.last_report_path.clone().unwrap_or_else(|| {
+            // Platform data-dir resolution is available on every supported desktop
+            // target. The temporary fallback keeps the runner total on unusual
+            // embedding platforms; upstream aw-sync itself will report the underlying
+            // data-dir error if it cannot resolve its normal path.
+            let unique = format!(
+                "aw-app-sync-report-{}-{}.json",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            );
+            env::temp_dir().join(unique)
+        });
         Ok(SyncPlan {
             executable,
             profile: self.profile.clone(),
@@ -197,8 +345,26 @@ impl SyncConfiguration {
             port: self.server_port,
             server_config_path: self.server_config_path.clone(),
             sync_dir: self.sync_dir.clone(),
-            report_path: env::temp_dir().join(unique),
+            report_path,
         })
+    }
+
+    /// Build the exact inputs needed for one upstream one-shot pass.
+    pub fn run_plan(&self) -> Result<SyncPlan, String> {
+        if let Some(reason) = &self.disabled_reason {
+            return Err(reason.clone());
+        }
+        self.executable_plan()
+    }
+
+    /// Build inputs for upstream's read-only status doctor. Unlike `sync`, the
+    /// doctor is specifically useful when the default shared folder is missing,
+    /// so only an invalid profile or missing executable prevents it.
+    pub fn status_plan(&self) -> Result<SyncPlan, String> {
+        if let Some(error) = &self.profile_error {
+            return Err(format!("sync status unavailable: {error}"));
+        }
+        self.executable_plan()
     }
 }
 
@@ -209,10 +375,17 @@ impl SyncConfiguration {
 pub struct SyncIntegrationOptions {
     pub profile: String,
     pub host: String,
+    /// Explicit server port. Like upstream's `--port`, this wins over the
+    /// port read from the local server config.
+    pub port: Option<u16>,
     pub server_config_path: Option<PathBuf>,
     pub sync_config_dir: Option<PathBuf>,
     pub sync_dir: Option<PathBuf>,
     pub executable: Option<PathBuf>,
+    /// Local server's device ID, used only to keep the UI's peer list aligned
+    /// with upstream selection. It is not passed to aw-sync, which reads the
+    /// authoritative ID from the server itself.
+    pub own_device_id: Option<String>,
 }
 
 impl Default for SyncIntegrationOptions {
@@ -220,10 +393,12 @@ impl Default for SyncIntegrationOptions {
         Self {
             profile: "default".into(),
             host: CLIENT_HOST.into(),
+            port: None,
             server_config_path: None,
             sync_config_dir: None,
             sync_dir: None,
             executable: None,
+            own_device_id: None,
         }
     }
 }
@@ -300,6 +475,11 @@ pub struct SyncOutcome {
 pub type SyncRunner =
     Arc<dyn Fn(SyncPlan, CancellationToken) -> Result<SyncOutcome, String> + Send + Sync>;
 
+/// Runner seam for upstream's read-only `aw-sync status` doctor command. The
+/// string is upstream's human-readable report (stdout plus any log tail).
+pub type SyncStatusRunner =
+    Arc<dyn Fn(SyncPlan, CancellationToken) -> Result<String, String> + Send + Sync>;
+
 struct Inner {
     state: SyncState,
     configuration: SyncConfiguration,
@@ -313,29 +493,52 @@ struct Inner {
 pub struct SyncIntegration {
     options: SyncIntegrationOptions,
     runner: SyncRunner,
+    status_runner: SyncStatusRunner,
+    live: SyncLive,
     inner: Arc<Mutex<Inner>>,
 }
 
 impl SyncIntegration {
-    /// Discover upstream configuration and use the production `aw-sync` process runner.
+    /// Discover upstream configuration and use the production `aw-sync` process runners.
     pub fn discover(options: SyncIntegrationOptions) -> Self {
-        Self::with_runner(options, Arc::new(run_aw_sync_process))
+        Self::with_runners(
+            options,
+            Arc::new(run_aw_sync_process),
+            Arc::new(run_aw_sync_status_process),
+        )
     }
 
-    /// Discover configuration with an injected runner. This is the seam used by
+    /// Discover configuration with an injected sync runner. This is the seam used by
     /// tests and by a future direct `aw-sync` crate adapter.
     pub fn with_runner(options: SyncIntegrationOptions, runner: SyncRunner) -> Self {
+        Self::with_runners(options, runner, Arc::new(run_aw_sync_status_process))
+    }
+
+    /// Discover configuration with injected runners for both upstream subcommands.
+    pub fn with_runners(
+        options: SyncIntegrationOptions,
+        runner: SyncRunner,
+        status_runner: SyncStatusRunner,
+    ) -> Self {
         let configuration = discover_configuration(&options);
         let state = state_for_configuration(&configuration);
+        let live = SyncLive::for_state(&state, &configuration);
         Self {
             options,
             runner,
+            status_runner,
+            live,
             inner: Arc::new(Mutex::new(Inner {
                 state,
                 configuration,
                 active_cancel: None,
             })),
         }
+    }
+
+    /// Live labels suitable for direct Rune `live_text_reflow` bindings.
+    pub fn live(&self) -> SyncLive {
+        self.live.clone()
     }
 
     pub fn state(&self) -> SyncState {
@@ -359,10 +562,11 @@ impl SyncIntegration {
     pub fn reload(&self) -> SyncConfiguration {
         let configuration = discover_configuration(&self.options);
         let mut inner = self.inner.lock().expect("sync integration poisoned");
+        inner.configuration = configuration.clone();
         if inner.state.status != SyncStatus::Running {
             inner.state = state_for_configuration(&configuration);
+            self.live.publish(&inner.state, &inner.configuration);
         }
-        inner.configuration = configuration.clone();
         configuration
     }
 
@@ -374,16 +578,18 @@ impl SyncIntegration {
         let token = CancellationToken::new();
         let runner = self.runner.clone();
         let inner_for_thread = self.inner.clone();
+        let live_for_thread = self.live.clone();
 
         {
             let mut inner = self.inner.lock().expect("sync integration poisoned");
             if inner.state.status == SyncStatus::Running {
                 return Ok(false);
             }
-            inner.state = SyncState::running(format!(
-                "syncing with {} using aw-sync",
-                plan.sync_dir.display()
-            ));
+            inner.state = SyncState::running(
+                format!("syncing with {} using aw-sync", plan.sync_dir.display()),
+                SyncOperation::Sync,
+            );
+            self.live.publish(&inner.state, &inner.configuration);
             inner.active_cancel = Some(token.clone());
         }
 
@@ -400,25 +606,40 @@ impl SyncIntegration {
                             "sync cancelled",
                             outcome.diagnostics,
                             Some(started_at),
+                            SyncOperation::Sync,
                         );
                     }
                     Ok(outcome) => inner.state = SyncState::success(&outcome),
                     Err(error) if token.is_cancelled() || error.contains("cancelled") => {
-                        inner.state =
-                            SyncState::error("sync cancelled", vec![error], Some(started_at));
+                        inner.state = SyncState::error(
+                            "sync cancelled",
+                            vec![error],
+                            Some(started_at),
+                            SyncOperation::Sync,
+                        );
                     }
                     Err(error) => {
-                        inner.state =
-                            SyncState::error(error.clone(), vec![error], Some(started_at));
+                        inner.state = SyncState::error(
+                            error.clone(),
+                            vec![error],
+                            Some(started_at),
+                            SyncOperation::Sync,
+                        );
                     }
                 }
+                live_for_thread.publish(&inner.state, &inner.configuration);
             });
         if let Err(error) = spawn_result {
             let message = format!("could not start sync worker: {error}");
             let mut inner = self.inner.lock().expect("sync integration poisoned");
             inner.active_cancel = None;
-            inner.state =
-                SyncState::error(message.clone(), vec![message.clone()], Some(Utc::now()));
+            inner.state = SyncState::error(
+                message.clone(),
+                vec![message.clone()],
+                Some(Utc::now()),
+                SyncOperation::Sync,
+            );
+            self.live.publish(&inner.state, &inner.configuration);
             return Err(message);
         }
         Ok(true)
@@ -427,6 +648,84 @@ impl SyncIntegration {
     /// Alias with daemon-style naming; upstream `sync` is still a one-shot pass.
     pub fn start(&self) -> Result<bool, String> {
         self.sync_now()
+    }
+
+    /// Run upstream's read-only `aw-sync status` doctor. It validates server
+    /// reachability, classifies the sync folder, and prints the last persisted
+    /// pass without creating staging databases or writing events.
+    pub fn check_status(&self) -> Result<bool, String> {
+        let configuration = self.reload();
+        let plan = configuration.status_plan()?;
+        let token = CancellationToken::new();
+        let runner = self.status_runner.clone();
+        let inner_for_thread = self.inner.clone();
+        let live_for_thread = self.live.clone();
+
+        {
+            let mut inner = self.inner.lock().expect("sync integration poisoned");
+            if inner.state.status == SyncStatus::Running {
+                return Ok(false);
+            }
+            inner.state = SyncState::running(
+                format!("checking sync status for {}", plan.sync_dir.display()),
+                SyncOperation::StatusCheck,
+            );
+            self.live.publish(&inner.state, &inner.configuration);
+            inner.active_cancel = Some(token.clone());
+        }
+
+        let spawn_result = thread::Builder::new()
+            .name("aw-sync-status".into())
+            .spawn(move || {
+                let started_at = Utc::now();
+                let result = runner(plan, token.clone());
+                let mut inner = inner_for_thread.lock().expect("sync integration poisoned");
+                inner.active_cancel = None;
+                match result {
+                    Ok(report) if token.is_cancelled() => {
+                        inner.state = SyncState::error(
+                            "sync cancelled",
+                            vec![report],
+                            Some(started_at),
+                            SyncOperation::StatusCheck,
+                        );
+                    }
+                    Ok(report) => {
+                        inner.state = SyncState::status_success(report, started_at);
+                    }
+                    Err(error) if token.is_cancelled() || error.contains("cancelled") => {
+                        inner.state = SyncState::error(
+                            "sync cancelled",
+                            vec![error],
+                            Some(started_at),
+                            SyncOperation::StatusCheck,
+                        );
+                    }
+                    Err(error) => {
+                        inner.state = SyncState::error(
+                            error.clone(),
+                            vec![error],
+                            Some(started_at),
+                            SyncOperation::StatusCheck,
+                        );
+                    }
+                }
+                live_for_thread.publish(&inner.state, &inner.configuration);
+            });
+        if let Err(error) = spawn_result {
+            let message = format!("could not start sync status worker: {error}");
+            let mut inner = self.inner.lock().expect("sync integration poisoned");
+            inner.active_cancel = None;
+            inner.state = SyncState::error(
+                message.clone(),
+                vec![message.clone()],
+                Some(Utc::now()),
+                SyncOperation::StatusCheck,
+            );
+            self.live.publish(&inner.state, &inner.configuration);
+            return Err(message);
+        }
+        Ok(true)
     }
 
     /// Request cancellation. The production runner kills and reaps the child
@@ -441,6 +740,7 @@ impl SyncIntegration {
                     inner.state.message =
                         "cancellation requested; waiting for aw-sync to stop".into();
                     inner.state.updated_at = Utc::now();
+                    self.live.publish(&inner.state, &inner.configuration);
                 }
             }
             token
@@ -496,11 +796,14 @@ pub fn discover_configuration(options: &SyncIntegrationOptions) -> SyncConfigura
     } else {
         ServerConfigValues::default()
     };
-    let server_port = server.port.unwrap_or(if options.profile == "testing" {
-        5666
-    } else {
-        5600
-    });
+    let server_port = options
+        .port
+        .or(server.port)
+        .unwrap_or(if options.profile == "testing" {
+            5666
+        } else {
+            5600
+        });
 
     let sync_config_exists = sync_config_path.is_file();
     let daemon_pull = if sync_config_exists {
@@ -511,16 +814,23 @@ pub fn discover_configuration(options: &SyncIntegrationOptions) -> SyncConfigura
 
     let (sync_dir, sync_dir_source) = resolve_sync_dir(options);
     let sync_dir_exists = sync_dir.is_dir();
-    let (peers, mut scan_diagnostics) = scan_sync_peers(&sync_dir);
+    let (mut peers, mut scan_diagnostics) = scan_sync_peers(&sync_dir);
+    if let Some(own_device_id) = &options.own_device_id {
+        peers.retain(|peer| &peer.device_id != own_device_id);
+    }
     diagnostics.append(&mut scan_diagnostics);
 
     let executable = resolve_executable(options);
     if executable.is_none() {
         diagnostics.push("aw-sync executable was not found beside the app or on PATH".into());
     }
+    let last_report_path = upstream_last_report_path(&options.profile);
+    if last_report_path.is_none() {
+        diagnostics.push("could not resolve the upstream aw-sync report path".into());
+    }
 
     let disabled_reason = compute_disabled_reason(
-        profile_error,
+        profile_error.clone(),
         executable.is_some(),
         sync_dir_source,
         sync_dir_exists,
@@ -536,10 +846,12 @@ pub fn discover_configuration(options: &SyncIntegrationOptions) -> SyncConfigura
         server_api_key_configured: server.api_key_configured,
         sync_config_path,
         sync_config_exists,
+        profile_error,
         daemon_pull,
         sync_dir,
         sync_dir_source,
         sync_dir_exists,
+        last_report_path,
         peers,
         executable,
         disabled_reason,
@@ -607,6 +919,32 @@ fn upstream_config_paths(options: &SyncIntegrationOptions) -> (PathBuf, PathBuf,
             .unwrap_or(default_sync),
         error,
     )
+}
+
+/// The exact location upstream `aw-sync` uses for `last-sync-report.json`:
+/// `AW_SYNC_LAST_REPORT` when set, otherwise the aw-server data module for the
+/// same profile, then `aw-sync/`.
+/// Resolution is read-only, mirroring upstream `data_dir_path` without
+/// creating or migrating directories here.
+#[cfg(not(target_os = "android"))]
+fn upstream_last_report_path(profile: &str) -> Option<PathBuf> {
+    if let Ok(path) = env::var("AW_SYNC_LAST_REPORT") {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    let root = aw_server_upstream::dirs::user_data_root()?;
+    let appname = aw_server_upstream::dirs::appname_for(profile);
+    Some(
+        aw_server_upstream::dirs::module_dir_readonly(root, &appname, "aw-server-rust")
+            .join("aw-sync")
+            .join("last-sync-report.json"),
+    )
+}
+
+#[cfg(target_os = "android")]
+fn upstream_last_report_path(_profile: &str) -> Option<PathBuf> {
+    None
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -951,15 +1289,16 @@ fn collapse_duplicate_devices(peers: &mut Vec<SyncPeer>) {
     }
 }
 
-/// Production runner: execute the upstream one-shot `aw-sync sync` command.
-///
-/// The child receives `AW_SYNC_DIR` and `AW_SYNC_LAST_REPORT` through its own
-/// environment, avoiding mutation of the application process. Database access
-/// remains entirely inside upstream aw-sync and the server HTTP API.
-pub fn run_aw_sync_process(
-    plan: SyncPlan,
-    token: CancellationToken,
-) -> Result<SyncOutcome, String> {
+/// Execute one upstream `aw-sync` subcommand with the shared global options.
+/// Environment overrides are applied to the child only, never to the app
+/// process. Cancellation kills and reaps the child, then joins its output
+/// reader threads so no process or pipe worker is left behind.
+fn run_aw_sync_command(
+    plan: &SyncPlan,
+    token: &CancellationToken,
+    subcommand: &str,
+    override_report_path: bool,
+) -> Result<(ExitStatus, String, DateTime<Utc>), String> {
     if token.is_cancelled() {
         return Err("sync cancelled before start".into());
     }
@@ -973,12 +1312,18 @@ pub fn run_aw_sync_process(
         .arg(&plan.server_config_path)
         .arg("--profile")
         .arg(&plan.profile)
-        .arg("sync")
+        .arg(subcommand)
         .env("AW_SYNC_DIR", &plan.sync_dir)
-        .env("AW_SYNC_LAST_REPORT", &plan.report_path)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if override_report_path {
+        // This is normally the same path upstream would choose itself. Setting
+        // it explicitly keeps the runner aligned when the app's profile was
+        // resolved by the shell rather than by aw-sync's own environment.
+        command.env("AW_SYNC_LAST_REPORT", &plan.report_path);
+    }
 
+    let spawned_at = Utc::now();
     let mut child = command
         .spawn()
         .map_err(|error| format!("failed to start {}: {error}", plan.executable.display()))?;
@@ -1020,14 +1365,37 @@ pub fn run_aw_sync_process(
         .take()
         .map(join_output_reader)
         .unwrap_or_default();
-    let output_tail = tail_output(&(stdout + &stderr));
-    let report_body = fs::read_to_string(&plan.report_path).ok();
-    let _ = fs::remove_file(&plan.report_path);
+    Ok((status, tail_output(&(stdout + &stderr)), spawned_at))
+}
 
-    let summary = report_body
+/// Production runner: execute the upstream one-shot `aw-sync sync` command.
+/// Database access remains entirely inside upstream aw-sync and the server
+/// HTTP API. The report path is upstream's persistent `last-sync-report.json`;
+/// unlike a temporary harness override it remains available to `aw-sync status`
+/// and the next desktop/mobile sync client, matching upstream behavior.
+pub fn run_aw_sync_process(
+    plan: SyncPlan,
+    token: CancellationToken,
+) -> Result<SyncOutcome, String> {
+    let (status, output_tail, spawned_at) = run_aw_sync_command(&plan, &token, "sync", true)?;
+    let report_body = fs::read_to_string(&plan.report_path).ok();
+    let parsed_summary = report_body
         .as_deref()
         .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
         .map(|report| summarize_report(&report, output_tail.clone()));
+    // A persistent report can exist from an older pass. Only summaries whose
+    // own upstream start timestamp belongs to this child are authoritative;
+    // otherwise a failed early spawn would look like a successful stale sync.
+    let report_is_current = parsed_summary.as_ref().is_some_and(|summary| {
+        summary
+            .started_at
+            .is_some_and(|started| started + chrono::TimeDelta::seconds(2) >= spawned_at)
+    });
+    let summary = if report_is_current {
+        parsed_summary
+    } else {
+        None
+    };
 
     if !status.success() {
         let mut detail = format!("aw-sync exited with {status}");
@@ -1052,17 +1420,42 @@ pub fn run_aw_sync_process(
         peers_skipped: 0,
         peers_failed: 0,
         warnings: Vec::new(),
-        message: "aw-sync completed successfully, but no sync report was produced".into(),
+        message: "aw-sync completed successfully, but no current sync report was produced".into(),
     });
     let mut diagnostics = summary.warnings.clone();
     if report_body.is_none() {
-        diagnostics.push("upstream last-sync-report.json override was not written".into());
+        diagnostics.push("upstream last-sync-report.json was not written".into());
+    } else if !report_is_current {
+        diagnostics.push("upstream last-sync-report.json was not updated by this pass".into());
     }
     Ok(SyncOutcome {
         summary,
         diagnostics,
         output_tail,
     })
+}
+
+/// Production runner for upstream's read-only `aw-sync status` doctor command.
+/// No report-path override is set: status intentionally reads the persistent
+/// upstream report location shared with other sync clients.
+pub fn run_aw_sync_status_process(
+    plan: SyncPlan,
+    token: CancellationToken,
+) -> Result<String, String> {
+    let (status, output_tail, _) = run_aw_sync_command(&plan, &token, "status", false)?;
+    if status.success() {
+        if output_tail.is_empty() {
+            Ok("aw-sync status completed without output".into())
+        } else {
+            Ok(output_tail)
+        }
+    } else {
+        let mut detail = format!("aw-sync status exited with {status}");
+        if !output_tail.is_empty() {
+            detail.push_str(&format!("; output: {output_tail}"));
+        }
+        Err(detail)
+    }
 }
 
 fn spawn_output_reader(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String> {
@@ -1224,6 +1617,7 @@ fn summarize_report(report: &serde_json::Value, fallback_message: String) -> Syn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;
 
     fn tempdir(label: &str) -> tempfile::TempDir {
@@ -1264,6 +1658,26 @@ mod tests {
         options.profile = "testing".into();
         let testing = discover_configuration(&options);
         assert_eq!(testing.server_port, 5666);
+    }
+
+    #[test]
+    fn own_device_is_not_listed_as_a_sync_peer() {
+        let dir = tempdir("own-device");
+        let root = dir.path().join("sync");
+        let own = root.join("laptop").join("device-own");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("sync.db"), b"own").unwrap();
+        let executable = dir.path().join("aw-sync");
+        fs::write(&executable, "").unwrap();
+        let options = SyncIntegrationOptions {
+            sync_dir: Some(root),
+            executable: Some(executable),
+            server_config_path: Some(dir.path().join("server.toml")),
+            sync_config_dir: Some(dir.path().join("sync-config")),
+            own_device_id: Some("device-own".into()),
+            ..Default::default()
+        };
+        assert!(discover_configuration(&options).peers.is_empty());
     }
 
     #[test]
@@ -1397,6 +1811,101 @@ mod tests {
     }
 
     #[test]
+    fn status_check_runner_drives_validation_state_and_live_labels() {
+        let dir = tempdir("status-check");
+        fs::create_dir_all(dir.path().join("sync")).unwrap();
+        let executable = dir.path().join("aw-sync");
+        fs::write(&executable, "").unwrap();
+        let options = SyncIntegrationOptions {
+            sync_dir: Some(dir.path().join("sync")),
+            executable: Some(executable),
+            server_config_path: Some(dir.path().join("server.toml")),
+            sync_config_dir: Some(dir.path().join("sync-config")),
+            ..Default::default()
+        };
+        let sync_runner: SyncRunner =
+            Arc::new(|_plan, _token| Err("sync runner should not be used by status check".into()));
+        let barrier = Arc::new(Barrier::new(2));
+        let runner_barrier = barrier.clone();
+        let status_runner: SyncStatusRunner = Arc::new(move |_plan, _token| {
+            runner_barrier.wait();
+            Ok("aw-sync status\nserver: reachable".into())
+        });
+        let integration = SyncIntegration::with_runners(options, sync_runner, status_runner);
+
+        assert_eq!(integration.check_status().unwrap(), true);
+        assert_eq!(integration.state().status, SyncStatus::Running);
+        assert_eq!(
+            integration.live().status.get().as_ref(),
+            "Checking sync status…"
+        );
+        assert_eq!(
+            integration.live().check_fill.get(),
+            crate::theme::rgb(108, 117, 125)
+        );
+        barrier.wait();
+        assert!(integration.wait_until_idle(Duration::from_secs(2)));
+
+        assert_eq!(integration.live().check_fill.get(), Color::TRANSPARENT);
+        let state = integration.state();
+        assert_eq!(state.status, SyncStatus::Success);
+        assert_eq!(state.operation, Some(SyncOperation::StatusCheck));
+        assert!(state.diagnostics[0].contains("server: reachable"));
+        assert_eq!(
+            integration.live().status.get().as_ref(),
+            "Status check complete"
+        );
+        assert!(integration.live().detail.get().contains("aw-sync status"));
+    }
+
+    #[test]
+    fn explicit_port_wins_over_server_config_like_upstream_cli() {
+        let dir = tempdir("port-precedence");
+        let server_config = dir.path().join("server.toml");
+        fs::write(&server_config, "port = 5612\n").unwrap();
+        let options = SyncIntegrationOptions {
+            port: Some(5701),
+            server_config_path: Some(server_config),
+            sync_config_dir: Some(dir.path().join("sync-config")),
+            sync_dir: Some(dir.path().join("sync")),
+            executable: Some(dir.path().join("aw-sync")),
+            ..Default::default()
+        };
+        let config = discover_configuration(&options);
+        assert_eq!(config.server_port, 5701);
+    }
+
+    #[test]
+    fn status_plan_is_available_when_default_sync_folder_is_missing() {
+        let dir = tempdir("status-plan");
+        let executable = dir.path().join("aw-sync");
+        fs::write(&executable, "").unwrap();
+        let missing = dir.path().join("missing-default");
+        let configuration = SyncConfiguration {
+            profile: "default".into(),
+            server_host: "127.0.0.1".into(),
+            server_port: 5600,
+            server_config_path: dir.path().join("server.toml"),
+            server_config_exists: false,
+            server_api_key_configured: false,
+            sync_config_path: dir.path().join("aw-sync.toml"),
+            sync_config_exists: false,
+            profile_error: None,
+            daemon_pull: false,
+            sync_dir: missing,
+            sync_dir_source: SyncDirSource::Default,
+            sync_dir_exists: false,
+            last_report_path: Some(dir.path().join("last-sync-report.json")),
+            peers: Vec::new(),
+            executable: Some(executable),
+            disabled_reason: Some("sync disabled because the default folder is missing".into()),
+            diagnostics: Vec::new(),
+        };
+        assert!(configuration.run_plan().is_err());
+        assert!(configuration.status_plan().is_ok());
+    }
+
+    #[test]
     fn cancellation_turns_into_error_state() {
         let dir = tempdir("cancel");
         fs::create_dir_all(dir.path().join("sync")).unwrap();
@@ -1463,8 +1972,9 @@ mod tests {
             &script,
             r#"#!/bin/sh
 CDPATH= cd -- "$(dirname -- "$0")" || exit 1
-cat > "$AW_SYNC_LAST_REPORT" <<'JSON'
-{"started":"2025-01-01T00:00:00Z","finished":"2025-01-01T00:00:01Z","mode":"both","peers":[],"pushed":[],"warnings":[]}
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+cat > "$AW_SYNC_LAST_REPORT" <<JSON
+{"started":"$now","finished":"$now","mode":"both","peers":[],"pushed":[],"warnings":[]}
 JSON
 printf '%s' "$AW_SYNC_DIR" > aw-sync-dir-seen
 exit 0
@@ -1491,8 +2001,8 @@ exit 0
             dir.path().join("shared").to_string_lossy()
         );
         assert!(
-            !dir.path().join("report.json").exists(),
-            "temporary report override is cleaned up"
+            dir.path().join("report.json").is_file(),
+            "the upstream persistent report remains available to status and other clients"
         );
     }
 }

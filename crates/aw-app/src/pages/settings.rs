@@ -1,7 +1,11 @@
 pub mod categories;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
+use crate::sync_integration::{
+    SyncDirSource, SyncIntegration, SyncIntegrationOptions, SyncPeerLayout, SyncStatus,
+};
 use crate::theme::awtype as type_;
 use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, row, spacer, text, text_input};
 use serde_json::{Value, json};
@@ -50,6 +54,10 @@ pub struct State {
     pub notify_rows: Option<Vec<NotifyRow>>,
     pub notify_status: String,
     pub supporter_status: String,
+    /// Lazily discovered upstream sync controller. Keeping it in page state
+    /// preserves the running child process when users leave and re-enter
+    /// Settings; `OnceLock` also lets the immutable view bind its live labels.
+    pub sync: OnceLock<SyncIntegration>,
 }
 
 impl Default for State {
@@ -76,6 +84,7 @@ impl Default for State {
             notify_rows: None,
             notify_status: String::new(),
             supporter_status: String::new(),
+            sync: OnceLock::new(),
         }
     }
 }
@@ -347,6 +356,381 @@ fn nested_input_row(label: &'static str, description: &'static str, control: El,
                     .w(445.0),
             ),
         )
+}
+
+// ---------------------------------------------------------------------------
+// Synchronization
+// ---------------------------------------------------------------------------
+
+fn server_url_target(server_url: &str) -> (String, Option<u16>) {
+    let fallback = format!("http://{server_url}");
+    for candidate in [server_url, fallback.as_str()] {
+        if let Ok(url) = url::Url::parse(candidate) {
+            if url.host_str().is_some() {
+                return (
+                    url.host_str().unwrap_or(CLIENT_LOOPBACK).to_string(),
+                    url.port_or_known_default(),
+                );
+            }
+        }
+    }
+    (CLIENT_LOOPBACK.into(), None)
+}
+
+const CLIENT_LOOPBACK: &str = "127.0.0.1";
+
+fn sync_options_for_server_url(
+    server_url: &str,
+    own_device_id: Option<String>,
+) -> SyncIntegrationOptions {
+    let (host, port) = server_url_target(server_url);
+    SyncIntegrationOptions {
+        profile: crate::app_profile::current_profile(),
+        host,
+        port,
+        own_device_id,
+        ..Default::default()
+    }
+}
+
+fn sync_controller(s: &AppState) -> SyncIntegration {
+    s.pages
+        .settings
+        .sync
+        .get_or_init(|| {
+            let own_device_id = s.core_ready().map(|core| core.device_id.clone());
+            SyncIntegration::discover(sync_options_for_server_url(&s.server_url, own_device_id))
+        })
+        .clone()
+}
+
+fn sync_dir_source_label(source: SyncDirSource) -> &'static str {
+    match source {
+        SyncDirSource::Override => "configured path",
+        SyncDirSource::Environment => "AW_SYNC_DIR",
+        SyncDirSource::Default => "default",
+    }
+}
+
+fn format_sync_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn sync_fact(label: &'static str, value: String, t: AwTheme) -> El {
+    row()
+        .w_full()
+        .items_start()
+        .child(
+            col()
+                .w(150.0)
+                .shrink()
+                .child(text(label).font(type_::SMALL).color(t.text_muted).wrap()),
+        )
+        .child(text(value).font(type_::SMALL).color(t.text).w(500.0).wrap())
+}
+
+fn sync_button_chrome(key: &'static str, fill: Color, border: Option<Color>, child: El) -> El {
+    let button = el()
+        .key(key)
+        .role("button")
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        // Completion is published off-thread through live fills/text without a
+        // view rebuild, so the cursor cannot truthfully track a momentary
+        // disabled appearance. Keep the action affordance stable; handlers
+        // still reject disabled or overlapping runs using fresh state.
+        .cursor(Cursor::Pointer)
+        .h(30.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .fill(fill)
+        .child(child);
+    if let Some(border) = border {
+        button.border(1.0, border)
+    } else {
+        button
+    }
+}
+
+fn sync_peer_line(peer: &crate::sync_integration::SyncPeer) -> String {
+    let layout = match peer.layout {
+        SyncPeerLayout::ThreeLevel => "3-level",
+        SyncPeerLayout::TwoLevel => "2-level",
+    };
+    let host = if peer.hostname.is_empty() {
+        "unknown host".to_string()
+    } else {
+        peer.hostname.clone()
+    };
+    let mut line = format!(
+        "{} / {} — {}, {} ({layout})",
+        host,
+        peer.device_id,
+        format_sync_size(peer.size),
+        if peer.selected { "selected" } else { "skipped" }
+    );
+    if let Some(reason) = &peer.skip_reason {
+        line.push_str(&format!(" — {reason}"));
+    }
+    line
+}
+
+fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
+    let integration = sync_controller(s);
+    let configuration = integration.configuration();
+    let state = integration.state();
+    let live = integration.live();
+    let status_fill = live.status_fill.get();
+    let status_text = live.status.get().to_string();
+    let detail_text = live.detail.get().to_string();
+    let action_text = live.primary_action.get().to_string();
+
+    let mut root = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .justify_between()
+                .child(
+                    col()
+                        .w(560.0)
+                        .gap(3.0)
+                        .child(text("Synchronization").font(crate::theme::awtype::H5).color(t.text))
+                        .child(
+                            text("Upstream aw-sync exchanges events through a shared folder. Use Syncthing, Dropbox, Drive, rsync or another file sync tool for transport; ActivityWatch does not transport the folder itself.")
+                                .font(type_::SMALL)
+                                .color(t.text_muted)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    el()
+                        .px(9.0)
+                        .py(3.0)
+                        .radius(10.0)
+                        .fill(status_fill)
+                        .live_fill(&live.status_fill)
+                        .child(
+                            text(status_text)
+                                .font(type_::SMALL)
+                                .color(Color::WHITE)
+                                .live_text_reflow(&live.status),
+                        ),
+                ),
+        )
+        .child(
+            text(detail_text)
+                .font(type_::SMALL)
+                .color(if state.status == SyncStatus::Error {
+                    t.danger
+                } else {
+                    t.text_muted
+                })
+                .w_full()
+                .wrap()
+                .live_text_reflow(&live.detail),
+        );
+
+    let sync_fill = live.primary_fill.get();
+    let check_fill = live.check_fill.get();
+    let cancel_fill = live.cancel_fill.get();
+
+    let buttons = row()
+        .gap(8.0)
+        .flex_wrap()
+        .child(
+            sync_button_chrome(
+                "sync-now",
+                sync_fill,
+                None,
+                text(action_text)
+                    .font(type_::LABEL)
+                    .color(Color::WHITE)
+                    .live_text_reflow(&live.primary_action),
+            )
+            .live_fill(&live.primary_fill)
+            .label("Run one upstream aw-sync pass now")
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                let integration = sync_controller(s);
+                let current = integration.state();
+                if current.status == SyncStatus::Running || current.status == SyncStatus::Disabled {
+                    return;
+                }
+                let _ = integration.sync_now();
+                tx.instant();
+            }),
+        )
+        .child(
+            sync_button_chrome(
+                "sync-status-check",
+                check_fill,
+                Some(t.border),
+                text("Check status").font(type_::LABEL).color(t.text),
+            )
+            .live_fill(&live.check_fill)
+            .label("Run the read-only upstream aw-sync status doctor")
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                let integration = sync_controller(s);
+                if integration.state().status != SyncStatus::Running {
+                    let _ = integration.check_status();
+                    tx.instant();
+                }
+            }),
+        )
+        .child(
+            sync_button_chrome(
+                "sync-cancel",
+                cancel_fill,
+                None,
+                text("Cancel").font(type_::LABEL).color(Color::WHITE),
+            )
+            .live_fill(&live.cancel_fill)
+            .label("Cancel the running sync or status check")
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                let integration = sync_controller(s);
+                if integration.cancel() {
+                    tx.instant();
+                }
+            }),
+        )
+        .child(
+            sync_button_chrome(
+                "sync-rescan",
+                t.surface,
+                Some(t.border),
+                text("Rescan").font(type_::LABEL).color(t.text),
+            )
+            .label("Re-read sync configuration and peer databases")
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                let integration = sync_controller(s);
+                integration.reload();
+                tx.instant();
+            }),
+        );
+    root = root.child(buttons);
+
+    root = root
+        .child(crate::shell::divider(t))
+        .child(sync_fact(
+            "Shared folder",
+            format!(
+                "{} ({}, {})",
+                configuration.sync_dir.display(),
+                sync_dir_source_label(configuration.sync_dir_source),
+                if configuration.sync_dir_exists {
+                    "present"
+                } else {
+                    "not present yet"
+                }
+            ),
+            t,
+        ))
+        .child(sync_fact(
+            "Server",
+            format!(
+                "{}:{} — profile {}, authentication {}",
+                configuration.server_host,
+                configuration.server_port,
+                configuration.profile,
+                if configuration.server_api_key_configured {
+                    "configured"
+                } else {
+                    "not configured"
+                }
+            ),
+            t,
+        ))
+        .child(sync_fact(
+            "aw-sync executable",
+            configuration
+                .executable
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "not found beside the app or on PATH".into()),
+            t,
+        ))
+        .child(sync_fact(
+            "Daemon config",
+            format!(
+                "{} — pull={}; one-shot Sync now always pulls and pushes",
+                configuration.sync_config_path.display(),
+                configuration.daemon_pull
+            ),
+            t,
+        ))
+        .child(sync_fact(
+            "Last report",
+            configuration
+                .last_report_path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "unavailable".into()),
+            t,
+        ));
+
+    let selected = configuration.selected_peer_count();
+    let total = configuration.peers.len();
+    root = root.child(sync_fact(
+        "Peer databases",
+        if total == 0 {
+            "none visible yet".into()
+        } else {
+            format!("{selected} selected of {total} visible")
+        },
+        t,
+    ));
+    if configuration.peers.is_empty() {
+        root = root.child(
+            text("No peer databases are visible. This is normal before another device has written to the shared folder.")
+                .font(type_::SMALL)
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        );
+    } else {
+        let mut peers = col().w_full().gap(2.0);
+        for peer in configuration.peers.iter().take(6) {
+            peers = peers.child(
+                text(sync_peer_line(peer))
+                    .font(type_::MONO_CAPTION)
+                    .color(if peer.selected {
+                        t.text_muted
+                    } else {
+                        t.warning
+                    })
+                    .w_full()
+                    .wrap(),
+            );
+        }
+        if total > 6 {
+            peers = peers.child(
+                text(format!("…and {} more", total - 6))
+                    .font(type_::SMALL)
+                    .color(t.text_muted),
+            );
+        }
+        root = root.child(peers);
+    }
+
+    root.child(
+        text("Sync mirrors events, not settings, categories, privacy filters or deletions. Each device writes only its own database in the shared folder; other devices import it read-only. Keep the folder private because activity data can be sensitive.")
+            .font(type_::SMALL)
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
+    )
 }
 
 fn general_group(s: &AppState, t: AwTheme) -> El {
@@ -653,7 +1037,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     let release_enabled = nested(s, "newReleaseCheckData", "isEnabled")
         .as_bool()
         .unwrap_or(true);
-    section.child(row_layout(
+    section = section.child(row_layout(
         "Check for new releases",
         "When enabled, the web UI checks once per day for a new ActivityWatch release and shows a hint if one is available.",
         toggle_switch("release-check", release_enabled, t, |s: &mut AppState, _tx: &mut Tx| {
@@ -661,7 +1045,10 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
             write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
         }),
         t,
-    ))
+    ));
+    section
+        .child(crate::shell::divider(t).mt(4.0))
+        .child(sync_settings_section(s, t))
 }
 
 fn valid_text_size(value: i64) -> bool {
@@ -1833,5 +2220,43 @@ mod tests {
         sync_clean_inputs(&mut s);
         assert!(s.pages.settings.layout_automatic_width);
         assert_eq!(s.pages.settings.in_content_width.text, "1200");
+    }
+
+    #[test]
+    fn sync_options_use_the_exact_server_url_target() {
+        let options = sync_options_for_server_url("http://example.test:5712?token=secret", None);
+        assert_eq!(options.host, "example.test");
+        assert_eq!(options.port, Some(5712));
+
+        let plain = sync_options_for_server_url("127.0.0.1:5666", None);
+        assert_eq!(plain.host, "127.0.0.1");
+        assert_eq!(plain.port, Some(5666));
+
+        let named_plain = sync_options_for_server_url("localhost:5600", None);
+        assert_eq!(named_plain.host, "localhost");
+        assert_eq!(named_plain.port, Some(5600));
+
+        let default_port = sync_options_for_server_url("https://sync.example/", None);
+        assert_eq!(default_port.host, "sync.example");
+        assert_eq!(default_port.port, Some(443));
+    }
+
+    #[test]
+    fn sync_peer_lines_expose_layout_size_selection_and_skip_reason() {
+        let peer = crate::sync_integration::SyncPeer {
+            hostname: "phone".into(),
+            device_id: "device-a".into(),
+            path: "/sync/phone/device-a/test.db".into(),
+            size: 2048,
+            layout: SyncPeerLayout::ThreeLevel,
+            selected: false,
+            skip_reason: Some("duplicate device_id device-a".into()),
+        };
+        let line = sync_peer_line(&peer);
+        assert!(line.contains("phone / device-a"));
+        assert!(line.contains("2.0 KiB"));
+        assert!(line.contains("skipped"));
+        assert!(line.contains("3-level"));
+        assert!(line.contains("duplicate device_id"));
     }
 }
