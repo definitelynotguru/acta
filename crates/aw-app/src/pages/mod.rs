@@ -6,6 +6,7 @@ pub mod bucket_detail;
 pub mod buckets;
 pub mod category_builder;
 pub mod dev;
+pub mod event_editor_datetime;
 pub mod graph;
 pub mod home;
 pub mod not_found;

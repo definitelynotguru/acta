@@ -1,6 +1,6 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
     hairline, icon, row, spacer, text, text_input,
@@ -13,6 +13,7 @@ use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
 
 use crate::pages::buckets::util;
+use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
 
 const PAGE_SIZE: usize = 100;
 const LIST_H: f32 = 400.0;
@@ -20,14 +21,6 @@ const LIST_H: f32 = 400.0;
 static SYNC: Icon = Icon::svg(
     "sync",
     r#"<svg viewBox="0 0 512 512"><path d="M440.6 12.6c0-0.2 0-0.4 0-0.6 0-6.6 5.4-12 12-12h47.4c6.6 0 12 5.4 12 12v200.3c0 6.6-5.4 12-12 12h-200.2c-6.6 0-12-5.4-12-12v-47.4 0c0-6.6 5.4-12 12-12 0.2 0 0.4 0 0.6 0l101.5 4.9c-28.9-42.9-94.3-77.8-146-77.8-76.5 0-153.1 60.3-171 134.7-1.2 5.1-6.4 9.3-11.7 9.3h-49c-6.6 0-12-5.4-12-12 0-0.6 0.1-1.6 0.2-2.2 21.6-114.9 122.4-201.8 243.5-201.8h0.3c63.2 0 147.7 39.1 188.5 87.3zM255.8 432c76.5 0 153.1-60.4 171-134.7 1.2-5.1 6.4-9.3 11.7-9.3h49c6.6 0 12 5.4 12 12 0 0.6-0.1 1.6-0.2 2.2-21.6 114.9-122.4 201.8-243.6 201.8h-0.2c-63.1 0-147.5-39.1-188.4-87.2l4.1 82.6c0 0.2 0 0.4 0 0.6 0 6.6-5.4 12-12 12h0-47.3c-6.6 0-12-5.4-12-12v-200.3c0-6.6 5.4-12 12-12h200.2c6.6 0 12 5.4 12 12v47.4 0c0 6.6-5.4 12-12 12-0.2 0-0.4 0-0.6 0l-101.8-4.9c28.8 42.9 94.1 77.8 145.8 77.8h0.2z" fill="currentColor"/></svg>"#,
-);
-static CALENDAR: Icon = Icon::svg(
-    "calendar",
-    r#"<svg viewBox="0 0 448 512"><path d="M12 192h424c6.6 0 12 5.4 12 12v260c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-260c0-6.6 5.4-12 12-12zM448 148c0 6.6-5.4 12-12 12h-424c-6.6 0-12-5.4-12-12v-36c0-26.5 21.5-48 48-48h48v-52c0-6.6 5.4-12 12-12h40c6.6 0 12 5.4 12 12v52h128v-52c0-6.6 5.4-12 12-12h40c6.6 0 12 5.4 12 12v52h48c26.5 0 48 21.5 48 48v36z" fill="currentColor"/></svg>"#,
-);
-static CLOCK: Icon = Icon::svg(
-    "clock",
-    r#"<svg viewBox="0 0 512 512"><path d="M256 8c137 0 248 111 248 248s-111 248-248 248-248-111-248-248 111-248 248-248zM313.1 358.1c5.4 3.9 12.9 2.7 16.8-2.6l28.2-38.8c3.9-5.4 2.8-12.9-2.6-16.8l-63.5-46.2v-137.7c0-6.6-5.4-12-12-12h-48c-6.6 0-12 5.4-12 12v168.3c0 3.8 1.8 7.4 4.9 9.7z" fill="currentColor"/></svg>"#,
 );
 static EDIT: Icon = Icon::svg(
     "edit",
@@ -82,12 +75,6 @@ fn duration_label(hours: f64) -> String {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditorDateTimeField {
-    Start,
-    End,
-}
-
 #[derive(Clone)]
 pub struct EditDraft {
     pub event_id: i64,
@@ -99,6 +86,22 @@ pub struct EditDraft {
     /// Load failures keep the modal open with only its error/refresh affordance,
     /// matching EventEditor.vue's `draftReady` gate.
     pub ready: bool,
+}
+
+impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
+    fn datetime_text(&self, field: EditorDateTimeField) -> &TextEdit {
+        match field {
+            EditorDateTimeField::Start => &self.start,
+            EditorDateTimeField::End => &self.end,
+        }
+    }
+
+    fn datetime_text_mut(&mut self, field: EditorDateTimeField) -> &mut TextEdit {
+        match field {
+            EditorDateTimeField::Start => &mut self.start,
+            EditorDateTimeField::End => &mut self.end,
+        }
+    }
 }
 
 pub struct State {
@@ -673,10 +676,18 @@ fn event_row(
     // preferable to a title pushing later fields onto a second visual row.
     let mut chips = row().w_full().gap(5.0).px(7.0).py(7.0);
     chips = chips.child(
-        field_chip(&CALENDAR, upstream_friendly_time(event.timestamp), t)
-            .help(event.timestamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
+        field_chip(
+            &event_editor_datetime::CALENDAR,
+            upstream_friendly_time(event.timestamp),
+            t,
+        )
+        .help(event.timestamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()),
     );
-    chips = chips.child(field_chip(&CLOCK, util::event_friendly_duration(event), t));
+    chips = chips.child(field_chip(
+        &event_editor_datetime::CLOCK,
+        util::event_friendly_duration(event),
+        t,
+    ));
     for (key, value) in &event.data {
         let rendered = match value {
             serde_json::Value::String(s) => s.clone(),
@@ -789,8 +800,11 @@ fn start_edit_mutation(
 pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
     // EventEditor's datetime computed values use moment().format(): second
     // precision in the browser's local offset, not the server's UTC `Z` form.
-    let start = format_editor_datetime(event.timestamp.with_timezone(&Local));
-    let end = format_editor_datetime((event.timestamp + event.duration).with_timezone(&Local));
+    let start =
+        event_editor_datetime::format_editor_datetime(event.timestamp.with_timezone(&Local));
+    let end = event_editor_datetime::format_editor_datetime(
+        (event.timestamp + event.duration).with_timezone(&Local),
+    );
     let data_fields = event
         .data
         .iter()
@@ -812,107 +826,20 @@ pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
     }
 }
 
-fn format_editor_datetime(dt: DateTime<Local>) -> String {
-    dt.format("%Y-%m-%dT%H:%M:%S%:z").to_string()
+fn parse_dt(text: &str) -> Result<DateTime<Utc>, String> {
+    event_editor_datetime::parse_editor_datetime(text)
 }
 
-fn parse_dt(text: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
-    chrono::DateTime::parse_from_rfc3339(text.trim())
-        .map(|dt| dt.with_timezone(&chrono::Utc))
-        .map_err(|err| format!("Invalid datetime \"{text}\": {err}"))
-}
-
-fn draft_datetime_text_mut<'a>(
-    draft: &'a mut EditDraft,
-    field: EditorDateTimeField,
-) -> &'a mut TextEdit {
-    match field {
-        EditorDateTimeField::Start => &mut draft.start,
-        EditorDateTimeField::End => &mut draft.end,
-    }
-}
-
-fn draft_datetime_text<'a>(draft: &'a EditDraft, field: EditorDateTimeField) -> &'a TextEdit {
-    match field {
-        EditorDateTimeField::Start => &draft.start,
-        EditorDateTimeField::End => &draft.end,
-    }
-}
-
-fn draft_local_datetime(draft: &EditDraft, field: EditorDateTimeField) -> DateTime<Local> {
-    parse_dt(&draft_datetime_text(draft, field).text)
-        .map(|dt| dt.with_timezone(&Local))
-        .unwrap_or_else(|_| Local::now())
-}
-
-/// Resolve a local wall-clock date/time the way the browser datetime picker
-/// does. Ambiguous fall-back times use the first occurrence; spring-forward
-/// gaps move forward minute-by-minute to the first valid instant.
-fn resolve_local_wall(date: NaiveDate, time: NaiveTime) -> Option<DateTime<Local>> {
-    let mut naive = date.and_time(time);
-    for _ in 0..=180 {
-        match Local.from_local_datetime(&naive) {
-            chrono::LocalResult::Single(dt) => return Some(dt),
-            chrono::LocalResult::Ambiguous(first, _) => return Some(first),
-            chrono::LocalResult::None => naive += Duration::minutes(1),
-        }
-    }
-    None
-}
-
-fn write_editor_datetime(edit: &mut TextEdit, dt: DateTime<Local>) {
-    edit.replace_text(format_editor_datetime(dt));
-}
-
-fn set_editor_date(state: &mut State, field: EditorDateTimeField, date: NaiveDate) {
-    if state.edit_busy {
-        return;
-    }
-    let Some(draft) = state.edit.as_mut() else {
-        return;
-    };
-    let time = draft_local_datetime(draft, field).time();
-    if let Some(instant) = resolve_local_wall(date, time) {
-        write_editor_datetime(draft_datetime_text_mut(draft, field), instant);
-    }
-}
-
-fn shift_editor_datetime(state: &mut State, field: EditorDateTimeField, minutes: i64) {
-    if state.edit_busy {
-        return;
-    }
-    let Some(draft) = state.edit.as_mut() else {
-        return;
-    };
-    let current = draft_local_datetime(draft, field);
-    let shifted_naive = current.naive_local() + Duration::minutes(minutes);
-    if let Some(instant) = resolve_local_wall(shifted_naive.date(), shifted_naive.time()) {
-        write_editor_datetime(draft_datetime_text_mut(draft, field), instant);
-    }
-}
-
-fn shift_month(month: NaiveDate, delta: i32) -> NaiveDate {
-    let month0 = month.month0() as i32 + delta;
-    let year = month.year() + month0.div_euclid(12);
-    let month1 = month0.rem_euclid(12) as u32 + 1;
-    NaiveDate::from_ymd_opt(year, month1, 1).unwrap_or(month)
-}
-
-fn toggle_editor_datetime_picker(state: &mut State, field: EditorDateTimeField) {
-    if state.edit_busy {
-        return;
-    }
-    if state.edit_datetime_open == Some(field) {
-        state.edit_datetime_open = None;
-        return;
-    }
-    let month = state
-        .edit
-        .as_ref()
-        .map(|draft| draft_local_datetime(draft, field).date_naive())
-        .unwrap_or_else(|| Local::now().date_naive());
-    state.edit_calendar_month = month.with_day(1).or(Some(month));
-    state.edit_datetime_open = Some(field);
+fn editor_datetime_action(s: &mut AppState, action: event_editor_datetime::EditorDateTimeAction) {
+    let state = &mut s.pages.bucket_detail;
+    let busy = state.edit_busy;
+    event_editor_datetime::apply_action(
+        state.edit.as_mut(),
+        &mut state.edit_datetime_open,
+        &mut state.edit_calendar_month,
+        busy,
+        action,
+    );
 }
 
 fn data_value_editor(
@@ -1009,274 +936,6 @@ fn data_value_editor(
         .child(input)
 }
 
-fn datetime_picker_button(
-    key: String,
-    label: String,
-    enabled: bool,
-    t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let mut button = el()
-        .key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(enabled)
-        .cursor(if enabled {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
-        .px(5.0)
-        .py(1.0)
-        .radius(3.0)
-        .fill(if enabled { t.surface } else { t.surface_muted })
-        .border(1.0, rgb(206, 212, 218))
-        .child(
-            text(label)
-                .font(type_::SMALL)
-                .color(if enabled { t.text } else { t.text_muted }),
-        );
-    if enabled {
-        button = button
-            .focus_on_press()
-            .press_on_return()
-            .hover_fill(rgb(226, 230, 234))
-            .on_press(on_press);
-    }
-    button
-}
-
-fn datetime_input_row(
-    label: &'static str,
-    field: EditorDateTimeField,
-    edit: &TextEdit,
-    busy: bool,
-    t: AwTheme,
-) -> El {
-    let field_name = if field == EditorDateTimeField::Start {
-        "start"
-    } else {
-        "end"
-    };
-    let mut calendar_button = el()
-        .key(format!("edit-{field_name}-calendar"))
-        .role("button")
-        .label(format!("Choose {label} date"))
-        .focusable(!busy)
-        .cursor(if busy {
-            Cursor::Default
-        } else {
-            Cursor::Pointer
-        })
-        .w(31.0)
-        .h(31.0)
-        .center()
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218))
-        .child(icon(&CALENDAR, 13.0).color(if busy { t.text_muted } else { rgb(52, 58, 64) }));
-    if !busy {
-        calendar_button = calendar_button
-            .focus_on_press()
-            .press_on_return()
-            .hover_fill(t.surface_muted)
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                toggle_editor_datetime_picker(&mut s.pages.bucket_detail, field);
-            });
-    }
-
-    row()
-        .w_full()
-        .center_y()
-        .py(2.0)
-        .child(
-            text(label)
-                .font(rune::tok::TextStyle {
-                    weight: 700.0,
-                    ..type_::BODY
-                })
-                .color(t.text)
-                .w(130.0),
-        )
-        .child(
-            row()
-                .center_y()
-                .gap(4.0)
-                .child(input_shell(
-                    text_input(edit, type_::BODY)
-                        .key(format!("edit-{field_name}"))
-                        .label(label)
-                        .single_line()
-                        .read_only(busy)
-                        .on_edit(move |s: &mut AppState| {
-                            draft_datetime_text_mut(
-                                s.pages.bucket_detail.edit.as_mut().expect("edit draft"),
-                                field,
-                            )
-                        }),
-                    296.0,
-                    t,
-                ))
-                .child(calendar_button),
-        )
-}
-
-fn editor_datetime_picker(
-    field: EditorDateTimeField,
-    draft: &EditDraft,
-    month: NaiveDate,
-    busy: bool,
-    t: AwTheme,
-) -> El {
-    let field_name = if field == EditorDateTimeField::Start {
-        "start"
-    } else {
-        "end"
-    };
-    let current = draft_local_datetime(draft, field);
-    let selected_date = current.date_naive();
-    let month = month.with_day(1).unwrap_or(month);
-
-    let mut panel = col()
-        .key(format!("edit-{field_name}-picker"))
-        .w(331.0)
-        .ml(130.0)
-        .mt(2.0)
-        .mb(6.0)
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218));
-
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .px(6.0)
-            .py(5.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-            .child(datetime_picker_button(
-                format!("edit-{field_name}-prev-month"),
-                "‹".into(),
-                !busy,
-                t,
-                move |s, _tx| {
-                    let state = &mut s.pages.bucket_detail;
-                    if let Some(month) = state.edit_calendar_month {
-                        state.edit_calendar_month = Some(shift_month(month, -1));
-                    }
-                },
-            ))
-            .child(spacer())
-            .child(
-                text(month.format("%B %Y").to_string())
-                    .font(rune::tok::TextStyle::new(14.0, 700.0))
-                    .color(t.text),
-            )
-            .child(spacer())
-            .child(datetime_picker_button(
-                format!("edit-{field_name}-next-month"),
-                "›".into(),
-                !busy,
-                t,
-                move |s, _tx| {
-                    let state = &mut s.pages.bucket_detail;
-                    if let Some(month) = state.edit_calendar_month {
-                        state.edit_calendar_month = Some(shift_month(month, 1));
-                    }
-                },
-            )),
-    );
-
-    let mut weekdays = row().w_full().px(6.0).pt(4.0);
-    for weekday in ["S", "M", "T", "W", "T", "F", "S"] {
-        weekdays = weekdays.child(
-            el().w(45.0)
-                .center()
-                .child(text(weekday).font(type_::SMALL).color(t.text_muted)),
-        );
-    }
-    panel = panel.child(weekdays);
-
-    let first_cell = month - Duration::days(month.weekday().num_days_from_sunday() as i64);
-    for week in 0..6 {
-        let mut week_row = row().w_full().px(6.0).py(1.0);
-        for weekday in 0..7 {
-            let date = first_cell + Duration::days((week * 7 + weekday) as i64);
-            let in_month = date.month() == month.month() && date.year() == month.year();
-            let selected = date == selected_date;
-            let mut day = el()
-                .key(format!("edit-{field_name}-day-{}", date.format("%Y-%m-%d")))
-                .role("button")
-                .label(format!("Choose {}", date.format("%Y-%m-%d")))
-                .focusable(!busy)
-                .cursor(if busy {
-                    Cursor::Default
-                } else {
-                    Cursor::Pointer
-                })
-                .w(45.0)
-                .h(28.0)
-                .center()
-                .radius(3.0)
-                .fill(if selected { t.primary } else { t.surface })
-                .child(
-                    text(date.day().to_string())
-                        .font(type_::SMALL)
-                        .color(if selected {
-                            Color::WHITE
-                        } else if in_month {
-                            t.text
-                        } else {
-                            t.text_muted
-                        }),
-                );
-            if !busy {
-                day = day
-                    .focus_on_press()
-                    .press_on_return()
-                    .hover_fill(if selected {
-                        t.primary
-                    } else {
-                        rgb(226, 230, 234)
-                    })
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        set_editor_date(&mut s.pages.bucket_detail, field, date);
-                    });
-            }
-            week_row = week_row.child(day);
-        }
-        panel = panel.child(week_row);
-    }
-
-    let mut time_row = row()
-        .w_full()
-        .center_y()
-        .gap(4.0)
-        .px(8.0)
-        .py(6.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], rgb(222, 226, 230))
-        .child(icon(&CLOCK, 12.0).color(t.text_muted))
-        .child(
-            text(current.format("%H:%M:%S").to_string())
-                .font(type_::LABEL.mono())
-                .color(t.text)
-                .w(74.0),
-        );
-    for (label, minutes) in [("-1h", -60), ("-15m", -15), ("+15m", 15), ("+1h", 60)] {
-        time_row = time_row.child(datetime_picker_button(
-            format!("edit-{field_name}-time-{label}"),
-            label.to_string(),
-            !busy,
-            t,
-            move |s, _tx| {
-                shift_editor_datetime(&mut s.pages.bucket_detail, field, minutes);
-            },
-        ));
-    }
-    panel = panel.child(time_row);
-    panel
-}
-
 fn editor_modal(
     bucket_id: &str,
     draft: &EditDraft,
@@ -1348,40 +1007,60 @@ fn editor_modal(
         ));
         rows = rows.child(meta_row("ID", draft.event_id.to_string(), false, t));
 
-        rows = rows.child(datetime_input_row(
+        rows = rows.child(event_editor_datetime::datetime_input_row(
+            "edit",
             crate::i18n::tr(locale, "ui.eventEditor.start"),
             EditorDateTimeField::Start,
             &draft.start,
             busy,
             t,
+            |s: &mut AppState| {
+                &mut s
+                    .pages
+                    .bucket_detail
+                    .edit
+                    .as_mut()
+                    .expect("edit draft")
+                    .start
+            },
+            editor_datetime_action,
         ));
         if picker_open == Some(EditorDateTimeField::Start) {
-            rows = rows.child(editor_datetime_picker(
+            rows = rows.child(event_editor_datetime::datetime_picker(
+                "edit",
                 EditorDateTimeField::Start,
-                draft,
+                event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::Start),
                 picker_month.unwrap_or_else(|| {
-                    draft_local_datetime(draft, EditorDateTimeField::Start).date_naive()
+                    event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::Start)
+                        .date_naive()
                 }),
                 busy,
                 t,
+                editor_datetime_action,
             ));
         }
-        rows = rows.child(datetime_input_row(
+        rows = rows.child(event_editor_datetime::datetime_input_row(
+            "edit",
             crate::i18n::tr(locale, "ui.eventEditor.end"),
             EditorDateTimeField::End,
             &draft.end,
             busy,
             t,
+            |s: &mut AppState| &mut s.pages.bucket_detail.edit.as_mut().expect("edit draft").end,
+            editor_datetime_action,
         ));
         if picker_open == Some(EditorDateTimeField::End) {
-            rows = rows.child(editor_datetime_picker(
+            rows = rows.child(event_editor_datetime::datetime_picker(
+                "edit",
                 EditorDateTimeField::End,
-                draft,
+                event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::End),
                 picker_month.unwrap_or_else(|| {
-                    draft_local_datetime(draft, EditorDateTimeField::End).date_naive()
+                    event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::End)
+                        .date_naive()
                 }),
                 busy,
                 t,
+                editor_datetime_action,
             ));
         }
 
@@ -2788,10 +2467,15 @@ mod tests {
             .expect("original")
             .with_timezone(&Local)
             .time();
-        set_editor_date(
-            &mut state,
-            EditorDateTimeField::Start,
-            NaiveDate::from_ymd_opt(2024, 6, 20).expect("date"),
+        event_editor_datetime::apply_action(
+            state.edit.as_mut(),
+            &mut state.edit_datetime_open,
+            &mut state.edit_calendar_month,
+            state.edit_busy,
+            event_editor_datetime::EditorDateTimeAction::ChooseDate(
+                EditorDateTimeField::Start,
+                NaiveDate::from_ymd_opt(2024, 6, 20).expect("date"),
+            ),
         );
         let draft = state.edit.as_ref().expect("draft");
         let changed = parse_dt(&draft.start.text)
@@ -2809,8 +2493,8 @@ mod tests {
         let jan = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         let dec = NaiveDate::from_ymd_opt(2023, 12, 1).unwrap();
         let feb = NaiveDate::from_ymd_opt(2024, 2, 1).unwrap();
-        assert_eq!(shift_month(jan, -1), dec);
-        assert_eq!(shift_month(jan, 1), feb);
+        assert_eq!(event_editor_datetime::shift_month(jan, -1), dec);
+        assert_eq!(event_editor_datetime::shift_month(jan, 1), feb);
     }
 
     #[test]
