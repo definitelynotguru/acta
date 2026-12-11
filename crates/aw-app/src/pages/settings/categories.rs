@@ -1636,8 +1636,10 @@ pub fn toggle_switch(
 ) -> El {
     let key = key.into();
     let knob_x_fill = if on { t.primary } else { t.surface_muted };
+    let fallback_label = key.replace('-', " ");
     el().key(key)
         .role("switch")
+        .label(fallback_label)
         .focusable(true)
         .focus_on_press()
         .press_on_return()

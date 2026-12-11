@@ -96,11 +96,18 @@ pub fn input(
     t: AwTheme,
     access: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
 ) -> El {
+    let fallback_label;
+    let accessible_label = if placeholder.is_empty() {
+        fallback_label = key.replace('-', " ");
+        fallback_label.as_str()
+    } else {
+        placeholder
+    };
     text_input(edit, type_::BODY)
         .color(t.text)
         .key(key)
         .role("textbox")
-        .label(placeholder)
+        .label(accessible_label)
         .placeholder(placeholder, t.text_muted)
         .single_line()
         .w(width)

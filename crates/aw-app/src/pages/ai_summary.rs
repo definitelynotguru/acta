@@ -105,9 +105,16 @@ fn checkbox_line(
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
 ) -> El {
+    let fallback_label;
+    let accessible_label = if label.is_empty() {
+        fallback_label = key.replace('-', " ");
+        fallback_label.as_str()
+    } else {
+        label
+    };
     el().key(key)
         .role("checkbox")
-        .label(label)
+        .label(accessible_label)
         .focusable(true)
         .focus_on_press()
         .press_on_return()
