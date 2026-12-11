@@ -1,0 +1,7 @@
+[package]
+name = "rune-text-along-path-repro"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rune = { git = "https://github.com/AnomalyCo/rune.git", rev = "76271df103869e47017b6a0a32879c745e18b0ff" }

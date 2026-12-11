@@ -26,6 +26,17 @@ Detailed note: `activity.md`. Issue-ready draft: `issue-ready/embedded-webview-s
 
 Suggested upstream issue type: feature request for a native embeddable web/HTML surface with explicit navigation and remote-content policy controls.
 
+
+### 3. No public shaped text-on-a-path layout
+
+Evidence: Rune can rotate an entire text element but exposes no SVG `textPath` equivalent and no public shaped-glyph/advancement API sufficient for applications to implement curved text exactly.
+
+Port impact: upstream Timespiral date labels follow quarter-circle spiral paths. Acta uses midpoint-tangent rigid rotated labels, so long or localized labels are not geometrically identical.
+
+Issue-ready draft: `issue-ready/text-along-path.md`. Compile-fail reproduction: `repros/text-along-path`.
+
+Suggested upstream issue type: feature request for SVG-like text-on-path layout or public shaped glyph placement data.
+
 ## Verified non-issues
 
 These were initially suspected but are available in the pinned Rune revision:
