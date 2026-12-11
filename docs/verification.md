@@ -98,6 +98,8 @@ Latest comparison after residual localization/category/settings/packaging integr
 
 Average changed pixels: **8.57%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/timeline/activity, mostly table density, exact icon geometry, wrapping, timeline geometry, and visualization details. Category Builder now settles to real uncategorized-word results instead of a transient loading state.
 
+After upgrading the pinned Rune revision to `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, a four-scene spot comparison (`home`, `activity`, `settings`, `timeline`) produced materially unchanged diffs: 11.60%, 13.89%, 9.45%, and 13.14% changed pixels respectively.
+
 ## Rune headless rendering
 
 Example:
@@ -108,6 +110,17 @@ cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /
 
 `tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over logical loading state and its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. During final validation this exposed a Rune API gap: `Latest::is_pending()` becomes false when an answer lands but before `take()` consumes it, with no public untaken-answer visibility. The historical report is `docs/rune-issues/issue-ready/latest-settle-visibility.md`; the upstream issue is filed as anomalyco/rune#6477.
 
+## Real watcher runtime smoke
+
+Command after building the server and watcher binaries:
+
+```sh
+cargo build -p aw-server -p aw-watcher-window -p aw-watcher-afk -p aw-watcher-input
+python3 tools/runtime-smoke.py --seconds 12
+```
+
+The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest result on this VM: passed. The server became ready; all three watcher buckets were created; AFK delivered 2 events, input delivered 1 event, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "ActivityWatch"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown. This is a short real-runtime smoke, not a long-running soak test or a cross-platform matrix.
+
 ## Recent shell/server validation
 
 - Vendored upstream crate suites are included in the workspace result above.
@@ -117,12 +130,12 @@ cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /
 
 ## Known unverified or incomplete areas
 
-- Real desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution on macOS, Windows, and Linux.
+- Cross-platform desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution. A short real macOS watcher smoke now passes, but long-running operation, full permission journeys, and Windows/Linux runtime validation remain open.
 - Production release signing keys, notarization/Authenticode, updater feed publication, and runtime validation of the installer handoff paths.
 - Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated, but real Linux runtime installation and updater handoff remain unverified on Linux.
 - Browser/editor watcher producers themselves remain outside the native port; their upstream bucket shapes and canonical query consumption are preserved.
-- Custom server-hosted HTML visualizations cannot be embedded in place with Acta's pinned Rune revision; Acta opens them externally instead. Current upstream Rune has native-view hooks on some platforms, but Linux support remains the filed gap and Acta has not yet migrated to that newer revision.
-- Upstream root-font `textSize` behavior is approximated with Rune page zoom. Current upstream Rune has text-scale hooks that supersede the original broad framework finding, but Acta has not yet migrated to that newer revision and still needs exact rem-only integration.
+- Custom server-hosted HTML visualizations are opened externally instead of embedded in place. Acta now pins a Rune revision with native-view hooks on macOS/iOS/Windows, but Acta has not integrated those hooks yet and Linux support remains the filed upstream gap.
+- Upstream root-font `textSize` behavior is approximated with Rune page zoom. Acta now pins a Rune revision with text-scale hooks that supersede the original broad framework finding, but Acta still needs exact rem-only integration.
 - Timespiral curved date labels are approximated because Rune has no public shaped text-on-a-path layout.
 - Deep keyboard/focus/clipboard/drag/accessibility behavior is implemented in many controls but has not been exhaustively oracle-tested interactively.
 - Large-database/progress behavior and long-running real-world watcher operation need further profiling beyond the deterministic smoke fixtures.
