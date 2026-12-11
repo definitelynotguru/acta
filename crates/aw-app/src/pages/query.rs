@@ -17,8 +17,9 @@ use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
 use crate::AppState;
 use controls::{
-    alert, button, editor_box, field_box, form_label, icon_button, icon_chip, rule, small_button,
-    summary_chart, timeline_chart, ButtonKind, AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH,
+    alert, button, editor_box, field_box, field_box_fill, form_label, icon_button, icon_chip, rule,
+    small_button, summary_chart, timeline_chart, ButtonKind, AW_CALENDAR, AW_CLOCK, AW_TAGS,
+    AW_TRASH,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
@@ -155,11 +156,8 @@ fn sorted_saved_queries(state: &State) -> Vec<SavedQuery> {
 
 fn load_saved_queries_if_needed(s: &AppState) {
     let state = &s.pages.query;
-    if state.saved_loaded.get() {
-        return;
-    }
-    // Use the already-polled settings snapshot rather than issuing a synchronous
-    // settings request while composing the view. Missing means first-run empty.
+    // Mirror the already-polled reactive settings snapshot rather than issuing
+    // a synchronous settings request while composing the view.
     let Some(core) = s.core_ready() else {
         return;
     };
@@ -182,7 +180,10 @@ fn persist_saved_queries(s: &mut AppState, queries: Vec<SavedQuery>) -> bool {
     });
     match result {
         Ok(()) => {
-            *s.pages.query.saved_queries.borrow_mut() = queries;
+            *s.pages.query.saved_queries.borrow_mut() = queries.clone();
+            if let crate::Load::Ready(core) = &mut s.core {
+                core.settings["saved_queries"] = json!(queries);
+            }
             s.pages.query.saved_query_error.clear();
             true
         }
@@ -604,51 +605,86 @@ struct SummaryCategory {
     rank: i32,
 }
 
-fn summary_categories(settings: Option<&Value>) -> Vec<SummaryCategory> {
-    let parse_categories = |values: &[Value]| {
-        values
-            .iter()
-            .filter_map(|value| {
-                let path = value
-                    .get("name")
-                    .and_then(Value::as_array)
-                    .map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string)
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|path: &Vec<String>| !path.is_empty())?;
-                let rule = value.get("rule");
-                let regex = rule
-                    .filter(|rule| rule.get("type").and_then(Value::as_str) == Some("regex"))
-                    .and_then(|rule| rule.get("regex"))
-                    .and_then(Value::as_str)
-                    .filter(|regex| !regex.is_empty())
-                    .map(str::to_string);
-                let explicit_rank = rule
-                    .and_then(|rule| rule.get("priority").or_else(|| rule.get("weight")))
-                    .and_then(Value::as_i64)
-                    .map(|rank| rank as i32);
-                Some(SummaryCategory {
-                    rank: explicit_rank.unwrap_or(path.len() as i32 * 10),
-                    path,
-                    regex,
-                    ignore_case: rule
-                        .and_then(|rule| rule.get("ignore_case"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                    color: value
-                        .get("data")
-                        .and_then(|data| data.get("color"))
-                        .and_then(Value::as_str)
-                        .and_then(query_hex_color),
+fn parse_summary_categories(values: &[Value]) -> Vec<SummaryCategory> {
+    values
+        .iter()
+        .filter_map(|value| {
+            let path = value
+                .get("name")
+                .and_then(Value::as_array)
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
                 })
+                .filter(|path: &Vec<String>| !path.is_empty())?;
+            let rule = value.get("rule");
+            let regex = rule
+                .filter(|rule| rule.get("type").and_then(Value::as_str) == Some("regex"))
+                .and_then(|rule| rule.get("regex"))
+                .and_then(Value::as_str)
+                .filter(|regex| !regex.is_empty())
+                .map(str::to_string);
+            let explicit_rank = rule
+                .and_then(|rule| rule.get("priority").or_else(|| rule.get("weight")))
+                .and_then(Value::as_f64)
+                .filter(|rank| rank.is_finite() && rank.fract() == 0.0)
+                .map(|rank| rank as i32);
+            Some(SummaryCategory {
+                rank: explicit_rank.unwrap_or(path.len() as i32 * 10),
+                path,
+                regex,
+                ignore_case: rule
+                    .and_then(|rule| rule.get("ignore_case"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                color: value
+                    .get("data")
+                    .and_then(|data| data.get("color"))
+                    .and_then(Value::as_str)
+                    .and_then(query_hex_color),
             })
-            .collect::<Vec<_>>()
-    };
+        })
+        .collect::<Vec<_>>()
+}
 
+fn create_missing_summary_parents(cats: &[SummaryCategory]) -> Vec<SummaryCategory> {
+    let mut out = cats.to_vec();
+    let mut known = cats
+        .iter()
+        .map(|cat| cat.path.clone())
+        .collect::<std::collections::HashSet<_>>();
+    let mut index = 0;
+    while index < out.len() {
+        let mut parent = out[index].path.clone();
+        index += 1;
+        while parent.pop().is_some() && !parent.is_empty() {
+            if known.insert(parent.clone()) {
+                out.push(SummaryCategory {
+                    path: parent.clone(),
+                    regex: None,
+                    ignore_case: false,
+                    color: None,
+                    rank: parent.len() as i32 * 10,
+                });
+            }
+            if out.last().is_some_and(|cat| cat.path == parent) {
+                continue;
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// Effective category store contents for summary colors: active sets merged in
+/// priority order when present, otherwise the legacy flat `classes` list or
+/// install defaults. This mirrors upstream `loadCategories` closely enough for
+/// the desktop server-settings source; compile-time preset category sets are a
+/// web embedder feature and do not exist in this local shell.
+fn summary_categories(settings: Option<&Value>) -> Vec<SummaryCategory> {
     let default_values = crate::pages::timeline::viz::default_categories()
         .into_iter()
         .map(|cat| SummaryCategory {
@@ -659,10 +695,80 @@ fn summary_categories(settings: Option<&Value>) -> Vec<SummaryCategory> {
             color: cat.color,
         })
         .collect::<Vec<_>>();
-    let values = settings.and_then(|settings| settings.get("classes"));
-    let mut cats = values
-        .and_then(Value::as_array)
-        .map(|values| parse_categories(values))
+
+    let mut cats = settings
+        .and_then(|settings| {
+            let sets = settings.get("category_sets")?.as_array()?;
+            if sets.is_empty() {
+                return None;
+            }
+            let mut active_ids = settings
+                .get("active_set_ids")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if active_ids.is_empty() {
+                if let Some(first) = sets
+                    .first()
+                    .and_then(|set| set.get("id"))
+                    .and_then(Value::as_str)
+                {
+                    active_ids.push(first.to_string());
+                }
+            }
+            let mut ordered = Vec::new();
+            for id in active_ids {
+                if let Some(set) = sets
+                    .iter()
+                    .find(|set| set.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                {
+                    ordered.push(set);
+                }
+            }
+            if ordered.is_empty() {
+                if let Some(first) = sets.first() {
+                    ordered.push(first);
+                }
+            }
+            let hidden = ordered
+                .first()
+                .and_then(|set| set.get("tombstones"))
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect::<std::collections::HashSet<_>>()
+                })
+                .unwrap_or_default();
+            let mut seen = std::collections::HashSet::new();
+            let mut merged = Vec::new();
+            for (index, set) in ordered.iter().enumerate() {
+                let Some(values) = set.get("categories").and_then(Value::as_array) else {
+                    continue;
+                };
+                for cat in parse_summary_categories(values) {
+                    let key = serde_json::to_string(&cat.path).unwrap_or_default();
+                    if !seen.contains(&key) && (index == 0 || !hidden.contains(&key)) {
+                        seen.insert(key);
+                        merged.push(cat);
+                    }
+                }
+            }
+            Some(merged)
+        })
+        .or_else(|| {
+            settings
+                .and_then(|settings| settings.get("classes"))
+                .and_then(Value::as_array)
+                .map(|values| parse_summary_categories(values))
+        })
         .unwrap_or(default_values.clone());
 
     // `loadClasses` migrates pre-palette default colors while preserving
@@ -690,7 +796,7 @@ fn summary_categories(settings: Option<&Value>) -> Vec<SummaryCategory> {
             }
         }
     }
-    cats
+    create_missing_summary_parents(&cats)
 }
 
 /// Exact custom names and UTF-16 hash behavior of upstream `getColorFromString`.
@@ -852,10 +958,9 @@ fn summary_view(events: &[Value], state: &State, settings: Option<&Value>, t: Aw
     col()
         .w_full()
         .gap(8.0)
-        .child(field_box(
+        .child(field_box_fill(
             "query-summary-key-box",
-            300.0,
-            31.0,
+            38.0,
             t,
             text_input(&state.summary_key, type_::BODY)
                 .key("query-summary-key")
@@ -875,7 +980,8 @@ fn timeline_view(events: &[Value], t: AwTheme) -> El {
             let timestamp = event.get("timestamp").and_then(Value::as_str)?;
             let start = chrono::DateTime::parse_from_rfc3339(timestamp)
                 .ok()?
-                .timestamp() as f64;
+                .timestamp_millis() as f64
+                / 1000.0;
             let duration = value_duration(event);
             let title = search_timeline_title(event);
             let color = query_color_from_string(&title);
@@ -997,7 +1103,7 @@ fn input_line(
     field_box(
         format!("{key}-box"),
         width,
-        31.0,
+        38.0,
         t,
         text_input(edit, type_::BODY)
             .key(key)
@@ -1551,7 +1657,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
 fn panel(title: &'static str, content: El, actions: El, t: AwTheme, centered: bool) -> El {
     el().key(format!("{title}-scrim"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal(true, |s: &mut AppState| close_panels(s))
         .fill(rune::Color {
             r: 0.0,
             g: 0.0,
@@ -1578,6 +1683,7 @@ fn panel(title: &'static str, content: El, actions: El, t: AwTheme, centered: bo
                     .label(title)
                     .focusable(true)
                     .tab_index(-1)
+                    .modal(true, |s: &mut AppState| close_panels(s))
                     .w_full()
                     .max_w(500.0)
                     .radius(6.0)

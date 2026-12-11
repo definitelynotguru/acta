@@ -234,6 +234,18 @@ pub fn field_box(key: impl Into<String>, width: f32, height: f32, t: AwTheme, ch
         .child(child)
 }
 
+pub fn field_box_fill(key: impl Into<String>, height: f32, t: AwTheme, child: El) -> El {
+    el().key(key.into())
+        .w_full()
+        .h(height)
+        .px(8.0)
+        .center_y()
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, rgb_custom(206, 212, 218))
+        .child(child)
+}
+
 pub fn editor_box(key: impl Into<String>, t: AwTheme, child: El) -> El {
     el().key(key.into())
         .w_full()
@@ -355,7 +367,12 @@ pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>,
         .take(5)
         .filter(|(_, duration, _)| *duration > 0.0)
         .collect::<Vec<_>>();
-    let mut out = rune::col().key(key).w_full().gap(5.0);
+    let mut out = rune::col()
+        .key(key)
+        .w_full()
+        .gap(5.0)
+        .radius(8.0)
+        .border(1.0, rgb_custom(153, 153, 153));
     let Some(longest) = rows.first().map(|(_, duration, _)| *duration) else {
         return out.child(
             text("No data")

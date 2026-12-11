@@ -13,7 +13,7 @@ use crate::canonical_queries::{
     DesktopQueryParams,
 };
 use crate::pages::query::controls::{
-    alert, checkbox, field_box, form_label, icon_chip, large_icon_button, small_button,
+    alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button, small_button,
     summary_chart, timeline_chart, ButtonKind, AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP,
     AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
 };
@@ -168,32 +168,20 @@ pub fn execute_search(s: &mut AppState) {
         s.pages.search.searching = false;
         return;
     };
-    let buckets = client.get_buckets().unwrap_or_default();
-    let bucket_matches = |kind: &str, include_unknown: bool| {
-        let mut ids = buckets
-            .values()
-            .filter(|bucket| bucket._type == kind && bucket.hostname == hostname)
-            .map(|bucket| bucket.id.clone())
-            .collect::<Vec<_>>();
-        if ids.is_empty() && include_unknown {
-            ids = buckets
-                .values()
-                .filter(|bucket| bucket._type == kind && bucket.hostname == "unknown")
-                .map(|bucket| bucket.id.clone())
-                .collect::<Vec<_>>();
-        }
-        ids.sort();
-        ids
-    };
-    let bid_window = bucket_matches("currentwindow", false)
+    let buckets = client.get_buckets().unwrap_or_else(|_| {
+        s.core_ready()
+            .map(|core| core.buckets.clone())
+            .unwrap_or_default()
+    });
+    let bid_window = crate::model::buckets_window(&buckets, &hostname)
         .into_iter()
-        .find(|id| !id.starts_with("aw-watcher-android"))
+        .next()
         .unwrap_or_else(|| format!("aw-watcher-window_{hostname}"));
-    let bid_afk = bucket_matches("afkstatus", false)
+    let bid_afk = crate::model::buckets_afk(&buckets, &hostname)
         .into_iter()
         .next()
         .unwrap_or_else(|| format!("aw-watcher-afk_{hostname}"));
-    let browser_buckets = bucket_matches("web.tab.current", true);
+    let browser_buckets = crate::model::buckets_browser(&buckets, &hostname);
 
     let window_query =
         canonical_window_search_query(&bid_window, &bid_afk, s.pages.search.filter_afk, &pattern);
@@ -250,7 +238,7 @@ fn event_short_datetime(value: &Value) -> String {
                 .format("%Y-%m-%d %H:%M")
                 .to_string()
         })
-        .unwrap_or_else(|_| timestamp.into())
+        .unwrap_or_else(|_| "Invalid date Invalid date".into())
 }
 
 fn event_duration(value: &Value) -> String {
@@ -266,7 +254,8 @@ fn timeline_events_view(events: &[Value], t: AwTheme) -> El {
             let timestamp = event.get("timestamp").and_then(Value::as_str)?;
             let start = chrono::DateTime::parse_from_rfc3339(timestamp)
                 .ok()?
-                .timestamp() as f64;
+                .timestamp_millis() as f64
+                / 1000.0;
             let duration = event.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
             let title = search_timeline_title(event);
             let color = query_color_from_string(&title);
@@ -338,9 +327,8 @@ fn summary_events_view(
             )
         })
         .collect::<Vec<_>>();
-    let input = field_box(
+    let input = field_box_fill(
         "search-summary-key-box",
-        330.0,
         38.0,
         t,
         text_input(&state.summary_key, type_::BODY)
@@ -575,83 +563,27 @@ fn browser_events_view(events: &[Value], t: AwTheme) -> El {
 /// then hosts with usable window/AFK buckets, then most-recently-updated hosts.
 /// `unknown` is kept only as a fallback pseudo-host and moved behind real hosts.
 pub fn ordered_hostnames(core: &crate::model::CoreData) -> Vec<String> {
-    let mut hosts =
-        core.buckets
-            .values()
-            .map(|bucket| {
-                let hostname = if bucket.hostname.is_empty() {
-                    bucket
-                        .data
-                        .get("hostname")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string()
-                } else {
-                    bucket.hostname.clone()
-                };
-                (hostname, bucket)
-            })
-            .filter(|(hostname, _)| !hostname.is_empty())
-            .fold(
-                std::collections::HashMap::<
-                    String,
-                    (bool, bool, Option<chrono::DateTime<chrono::Utc>>),
-                >::new(),
-                |mut acc, (hostname, bucket)| {
-                    let entry = acc.entry(hostname).or_default();
-                    if bucket._type == "currentwindow"
-                        && !bucket.id.starts_with("aw-watcher-android")
-                    {
-                        entry.0 = true;
-                    }
-                    if bucket._type == "afkstatus" {
-                        entry.1 = true;
-                    }
-                    entry.2 = entry.2.max(bucket.last_updated);
-                    acc
-                },
-            )
-            .into_iter()
-            .collect::<Vec<_>>();
-    let self_host = core.hostname.as_str();
-    hosts.sort_by(
-        |(a, (a_window, a_afk, a_updated)), (b, (b_window, b_afk, b_updated))| {
-            let a_capable = match (*a_window, *a_afk) {
-                (true, true) => 2,
-                (true, false) | (false, true) => 1,
-                _ => 0,
-            };
-            let b_capable = match (*b_window, *b_afk) {
-                (true, true) => 2,
-                (true, false) | (false, true) => 1,
-                _ => 0,
-            };
-            (b == self_host)
-                .cmp(&(a == self_host))
-                .then_with(|| b_capable.cmp(&a_capable))
-                .then_with(|| b_updated.cmp(a_updated))
-                // The upstream array order is server insertion order. CoreData is a
-                // HashMap, so use hostname as a deterministic final tiebreak.
-                .then_with(|| a.cmp(b))
-        },
-    );
-    let mut ordered = hosts.into_iter().map(|(host, _)| host).collect::<Vec<_>>();
+    // Use the shared upstream host ordering seam, then apply
+    // `preferKnownHostnames`: known hosts first, with `unknown` retained only
+    // behind them (or alone when no known host exists).
+    let ordered = crate::model::sorted_hosts(&core.buckets, &core.hostname);
     let known = ordered
         .iter()
         .filter(|host| host.as_str() != "unknown")
         .cloned()
         .collect::<Vec<_>>();
-    if !known.is_empty() {
-        ordered = known
+    if known.is_empty() {
+        ordered
+    } else {
+        known
             .into_iter()
             .chain(
                 ordered
                     .into_iter()
                     .filter(|host| host.as_str() == "unknown"),
             )
-            .collect();
+            .collect()
     }
-    ordered
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -1062,9 +994,9 @@ mod tests {
     }
 
     #[test]
-    fn invalid_browser_timestamp_falls_back_to_raw_text() {
+    fn invalid_browser_timestamp_uses_moment_invalid_date_text() {
         let event = json!({"timestamp": "not a timestamp"});
-        assert_eq!(event_short_datetime(&event), "not a timestamp");
+        assert_eq!(event_short_datetime(&event), "Invalid date Invalid date");
     }
 
     #[test]
