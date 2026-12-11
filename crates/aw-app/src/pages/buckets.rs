@@ -711,7 +711,6 @@ fn bucket_row(_s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
                 .child(updated.pl(12.0)),
         )
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-            crate::pages::bucket_detail::prefetch(s, &link_id);
             s.set_route(Route::Bucket {
                 id: link_id.clone(),
             });

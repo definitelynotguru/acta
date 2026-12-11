@@ -124,9 +124,16 @@ impl AppState {
             Route::Query { query } => Some(query.clone()),
             _ => None,
         };
+        let bucket_navigation = match &route {
+            Route::Bucket { id } => Some(id.clone()),
+            _ => None,
+        };
         self.route = route;
         if let Some(query) = query_navigation {
             crate::pages::query::apply_route_query(self, query.as_deref());
+        }
+        if let Some(bucket_id) = bucket_navigation {
+            crate::pages::bucket_detail::prefetch(self, &bucket_id);
         }
     }
 
@@ -1005,6 +1012,20 @@ mod tests {
         assert_eq!(
             state.pages.query.query_code.text,
             crate::pages::query::DEFAULT_QUERY
+        );
+    }
+
+    #[test]
+    fn navigating_to_bucket_starts_server_snapshot_loads() {
+        let mut state = AppState::default();
+        state.set_route(Route::Bucket {
+            id: "aw-watcher-window_host".into(),
+        });
+        assert!(state.pages.bucket_detail.detail_loader.is_pending());
+        assert!(state.pages.bucket_detail.range_loader.is_pending());
+        assert_eq!(
+            state.pages.bucket_detail.loaded_for.as_deref(),
+            Some("aw-watcher-window_host")
         );
     }
 
