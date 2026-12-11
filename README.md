@@ -2,9 +2,20 @@
 
 **Acta** — Latin for deeds, actions, and records — is a faithful Rust + Rune reimplementation of [ActivityWatch](https://github.com/ActivityWatch/activitywatch). It targets upstream API, data, watcher, query, lifecycle, packaging, and near-visual parity while evolving into its own product.
 
-Status: **active parity port**. The production upstream Rust server/datastore/query/transform/client/sync crates are vendored and integrated as the compatibility core. Most application pages, native watchers, lifecycle behavior, settings/privacy/sync surfaces, packaging scaffolding, and oracle validation are implemented; deep interaction/runtime parity work is still active.
+Status: **near-complete parity port**. The production upstream Rust server/datastore/query/transform/client/sync crates are vendored and integrated as the compatibility core. Application routes, native watchers, lifecycle behavior, settings/privacy/sync surfaces, packaging scaffolding, localization, and oracle validation are implemented; remaining work is concentrated in deep platform/runtime validation, signing infrastructure, and documented Rune framework limitations.
 
-![Current Rune scene](docs/assets/dashboard.png)
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/home.png" width="240"><br><sub>Home</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/activity.png" width="240"><br><sub>Activity</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/timeline.png" width="240"><br><sub>Timeline</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/buckets.png" width="240"><br><sub>Buckets</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/category-builder.png" width="240"><br><sub>Category builder</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/settings.png" width="240"><br><sub>Settings</sub></td>
+  </tr>
+</table>
 
 ## Workspace
 
