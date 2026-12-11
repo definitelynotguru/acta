@@ -287,6 +287,56 @@ fn localized_shell_label(locale: &str, key: &'static str) -> &'static str {
     crate::i18n::tr(locale, key)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActivityNavView {
+    name: String,
+    host: String,
+    android: bool,
+}
+
+/// Header device entries from upstream `Header.vue`: any bucket establishes
+/// its host, Android wins when a currentwindow bucket id contains `android`,
+/// and non-Android `unknown` is hidden. BTree ordering keeps the native menu
+/// stable even though the server map itself is unordered.
+fn activity_nav_views(
+    buckets: &std::collections::HashMap<String, aw_models::Bucket>,
+) -> Vec<ActivityNavView> {
+    let mut types_by_host = std::collections::BTreeMap::<String, (bool, bool)>::new();
+    for bucket in buckets.values() {
+        let entry = types_by_host.entry(bucket.hostname.clone()).or_default();
+        if bucket._type == "afkstatus" {
+            entry.0 = true;
+        }
+        if bucket._type == "currentwindow" {
+            entry.1 = true;
+        }
+    }
+    types_by_host
+        .into_iter()
+        .filter_map(|(host, (_afk, window))| {
+            let android = window
+                && buckets
+                    .values()
+                    .any(|bucket| bucket.hostname == host && bucket._type == "currentwindow" && bucket.id.contains("android"));
+            if android {
+                Some(ActivityNavView {
+                    name: format!("{host} (Android)"),
+                    host,
+                    android: true,
+                })
+            } else if host != "unknown" {
+                Some(ActivityNavView {
+                    name: host.clone(),
+                    host,
+                    android: false,
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn nav_item(
     key: &'static str,
     glyph: &'static Icon,
@@ -336,10 +386,10 @@ fn brand(t: AwTheme) -> El {
         })
 }
 
-fn nav_menu_trigger(key: &'static str, label: &'static str, open: bool, t: AwTheme) -> El {
+fn nav_menu_trigger(key: &'static str, glyph: &'static Icon, label: &'static str, open: bool, t: AwTheme) -> El {
     row()
         .center_y()
-        .child(icon(&TOOLS, 16.0).color(t.nav_text).ml(4.0).mr(4.0))
+        .child(icon(glyph, 16.0).color(t.nav_text).ml(4.0).mr(4.0))
         .child(text(label).font(type_::NAV).color(t.nav_text))
         .child(icon(&CARET_DOWN, 10.0).color(t.nav_text).ml(4.0))
         .key(key)
@@ -359,7 +409,7 @@ fn nav_menu_trigger(key: &'static str, label: &'static str, open: bool, t: AwThe
         })
 }
 
-fn menu_route(label: &'static str, route: Route) -> MenuItem {
+fn menu_route(label: impl Into<String>, route: Route) -> MenuItem {
     MenuItem::new(label).on_select(move |s: &mut AppState| {
         s.set_route(route.clone());
         s.open_nav_menu = None;
@@ -386,7 +436,7 @@ fn tools_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<E
     let open = s.open_nav_menu.as_deref() == Some(KEY);
     let devmode = crate::pages::settings::categories::effective_bool(s, "devmode", false);
     let mut menu = Menu::new(KEY)
-        .trigger(nav_menu_trigger(KEY, localized_shell_label(locale, "nav.tools"), open, t))
+        .trigger(nav_menu_trigger(KEY, &TOOLS, localized_shell_label(locale, "nav.tools"), open, t))
         .min_width(220.0)
         .placement(Placement::BottomEnd)
         .item(menu_route(localized_shell_label(locale, "nav.search"), Route::Search))
@@ -413,6 +463,60 @@ fn tools_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<E
         .build(k, layer)
 }
 
+fn activity_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
+    const KEY: &str = "nav-activity-menu";
+    let views = s
+        .core_ready()
+        .map(|core| activity_nav_views(&core.buckets))
+        .unwrap_or_default();
+    if views.len() == 1 {
+        return nav_item(
+            "nav-activity",
+            &CALENDAR_DAY,
+            localized_shell_label(locale, "nav.activity"),
+            activity_route(&views[0].host),
+            &s.route,
+            t,
+        );
+    }
+
+    let open = s.open_nav_menu.as_deref() == Some(KEY);
+    let mut menu = Menu::new(KEY)
+        .trigger(nav_menu_trigger(
+            KEY,
+            &CALENDAR_DAY,
+            localized_shell_label(locale, "nav.activity"),
+            open,
+            t,
+        ))
+        .min_width(220.0)
+        .placement(Placement::BottomStart);
+    if views.is_empty() {
+        let key = if s.core_ready().is_some() {
+            "nav.noActivityReports"
+        } else {
+            "nav.loading"
+        };
+        menu = menu.item(MenuItem::new(localized_shell_label(locale, key)));
+    } else {
+        for view in &views {
+            menu = menu.item(menu_route(view.name.clone(), activity_route(&view.host)));
+        }
+        if views.len() > 1 {
+            menu = menu.separator_keyed("nav-activity-all-separator").item(menu_route(
+                localized_shell_label(locale, "activity.allDevices"),
+                activity_route(crate::model::ALL_DEVICES),
+            ));
+        }
+    }
+    menu
+        .open(open)
+        .on_close(|s: &mut AppState| {
+            s.open_nav_menu = None;
+        })
+        .build(k, layer)
+}
+
 fn nav_kit() -> &'static Kit {
     static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
     KIT.get_or_init(|| Kit::neutral(false))
@@ -420,10 +524,6 @@ fn nav_kit() -> &'static Kit {
 
 pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
     let locale = shell_locale(s);
-    let host = s
-        .core_ready()
-        .map(|core| core.hostname.clone())
-        .unwrap_or_else(|| "unknown".into());
     row()
         .key("top-nav")
         .w_full()
@@ -436,14 +536,7 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
             row()
                 .w(330.0)
                 .center_y()
-                .child(nav_item(
-                    "nav-activity",
-                    &CALENDAR_DAY,
-                    localized_shell_label(&locale, "nav.activity"),
-                    activity_route(&host),
-                    &s.route,
-                    t,
-                ))
+                .child(activity_menu(s, &locale, t, k, layer))
                 .child(nav_item(
                     "nav-timeline",
                     &STREAM,
@@ -707,7 +800,35 @@ pub fn divider(t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{dev_tools_visible, footer_links, localized_shell_label};
+    use super::{activity_nav_views, dev_tools_visible, footer_links, localized_shell_label};
+
+    #[test]
+    fn activity_nav_views_follow_upstream_host_type_rules() {
+        let mut buckets = std::collections::HashMap::new();
+        for (id, bucket_type, host) in [
+            ("aw-watcher-window_laptop", "currentwindow", "laptop"),
+            ("aw-watcher-afk_laptop", "afkstatus", "laptop"),
+            ("aw-watcher-android_phone", "currentwindow", "phone"),
+            ("aw-watcher-window_unknown", "currentwindow", "unknown"),
+        ] {
+            buckets.insert(id.to_string(), aw_models::Bucket {
+                bid: None,
+                id: id.into(),
+                created: None,
+                _type: bucket_type.into(),
+                client: "test".into(),
+                hostname: host.into(),
+                data: Default::default(),
+                metadata: Default::default(),
+                events: None,
+                last_updated: None,
+            });
+        }
+        let views = activity_nav_views(&buckets);
+        assert_eq!(views.len(), 2);
+        assert!(views.iter().any(|view| view.name == "laptop" && view.host == "laptop" && !view.android));
+        assert!(views.iter().any(|view| view.name == "phone (Android)" && view.host == "phone" && view.android));
+    }
 
     #[test]
     fn dev_only_tools_match_upstream_visibility() {
