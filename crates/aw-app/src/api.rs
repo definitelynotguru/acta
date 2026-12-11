@@ -15,38 +15,79 @@ use crate::model::{
 static REQUEST_TIMEOUT: Mutex<Option<std::time::Duration>> =
     Mutex::new(Some(std::time::Duration::from_millis(30_000)));
 
-/// Upstream's `requestTimeout` setting is in seconds and defaults to 30.
-/// Axios multiplies the stored value by 1000, so numeric zero (including a
-/// blank number input's empty-string coercion) disables the request timeout.
-/// Numeric strings are valid because BootstrapVue's number input emits raw
-/// strings. Corrupt non-numeric values conservatively fall back to the
-/// upstream default: reqwest cannot reproduce JavaScript's `NaN` conversion,
-/// and silently disabling every request timeout would be worse.
-///
-/// Returns zero when the timeout is disabled, exactly like axios' millisecond
-/// `timeout` value.
+fn js_radix_number(text: &str, prefix: &str, radix: u32) -> Option<f64> {
+    let digits = text.strip_prefix(prefix)?;
+    if digits.is_empty() || digits.starts_with(['+', '-']) {
+        return None;
+    }
+    match u128::from_str_radix(digits, radix) {
+        Ok(number) => Some(number as f64),
+        Err(err) if err.kind() == &std::num::IntErrorKind::PosOverflow => Some(f64::INFINITY),
+        Err(_) => None,
+    }
+}
+
+fn js_array_string(values: &[serde_json::Value]) -> String {
+    values
+        .iter()
+        .map(|value| match value {
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::Bool(value) => value.to_string(),
+            serde_json::Value::Number(number) => number.to_string(),
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Array(values) => js_array_string(values),
+            serde_json::Value::Object(_) => "[object Object]".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn js_string_number(raw: &str) -> f64 {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0b", 2),
+        ("0B", 2),
+        ("0o", 8),
+        ("0O", 8),
+    ] {
+        if trimmed.starts_with(prefix) {
+            return js_radix_number(trimmed, prefix, radix).unwrap_or(f64::NAN);
+        }
+    }
+    trimmed.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// JavaScript `ToNumber` for the JSON values ActivityWatch's settings API can
+/// store. Ordinary objects have no numeric value; arrays first coerce through
+/// their comma-joined string form.
+fn js_to_number(value: &serde_json::Value) -> f64 {
+    match value {
+        serde_json::Value::Null => 0.0,
+        serde_json::Value::Bool(value) => u8::from(*value) as f64,
+        serde_json::Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        serde_json::Value::String(raw) => js_string_number(raw),
+        serde_json::Value::Array(values) => js_string_number(&js_array_string(values)),
+        serde_json::Value::Object(_) => f64::NAN,
+    }
+}
+
+/// Upstream's `requestTimeout` setting is in seconds and defaults to 30 when
+/// the key is absent. Axios multiplies the stored value by 1000 and assigns it
+/// directly to `XMLHttpRequest.timeout`; WebIDL's unsigned-long conversion
+/// truncates fractions, maps zero/NaN/infinities to zero (disabled), and wraps
+/// finite values modulo 2^32 milliseconds. Numeric strings matter because
+/// BootstrapVue's number input emits raw strings.
 pub fn request_timeout_millis(value: &serde_json::Value) -> u64 {
-    let seconds = match value {
-        serde_json::Value::Number(number) => number.as_f64(),
-        serde_json::Value::String(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                Some(0.0)
-            } else {
-                trimmed.parse::<f64>().ok()
-            }
-        }
-        _ => None,
-    };
-    match seconds {
-        Some(seconds) if seconds.is_finite() && seconds >= 0.0 => {
-            if seconds == 0.0 {
-                0
-            } else {
-                (seconds * 1000.0).round().max(1.0) as u64
-            }
-        }
-        _ => 30_000,
+    let millis = js_to_number(value) * 1000.0;
+    if !millis.is_finite() || millis == 0.0 {
+        0
+    } else {
+        millis.trunc().rem_euclid(4_294_967_296.0) as u64
     }
 }
 
@@ -62,11 +103,10 @@ fn store_request_timeout(millis: u64) {
 }
 
 pub fn update_request_timeout_from_settings(settings: &serde_json::Value) {
-    store_request_timeout(request_timeout_millis(
-        settings
-            .get("requestTimeout")
-            .unwrap_or(&serde_json::Value::Null),
-    ));
+    let millis = settings
+        .get("requestTimeout")
+        .map_or(30_000, request_timeout_millis);
+    store_request_timeout(millis);
 }
 
 pub fn update_request_timeout_value(value: &serde_json::Value) {
@@ -116,20 +156,63 @@ mod tests {
     }
 
     #[test]
-    fn request_timeout_uses_numeric_seconds_and_falls_back_to_upstream_default() {
+    fn request_timeout_uses_numeric_seconds() {
         assert_eq!(super::request_timeout_millis(&serde_json::json!(1.5)), 1500);
         assert_eq!(super::request_timeout_millis(&serde_json::json!("2")), 2000);
+    }
+
+    #[test]
+    fn request_timeout_matches_javascript_and_xhr_unsigned_long_coercion() {
+        // Axios assigns `seconds * 1000` directly to XMLHttpRequest.timeout.
+        // WebIDL unsigned-long conversion truncates fractions, maps every
+        // non-finite number (including NaN from corrupt strings) to zero, and
+        // wraps finite values modulo 2^32 milliseconds.
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(0.0004)), 0);
         assert_eq!(
-            super::request_timeout_millis(&serde_json::json!(null)),
-            30_000
+            super::request_timeout_millis(&serde_json::json!(1.5009)),
+            1500
         );
         assert_eq!(
             super::request_timeout_millis(&serde_json::json!(-1)),
-            30_000
+            4_294_966_296
+        );
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!(4_294_968.296)),
+            1000
         );
         assert_eq!(
             super::request_timeout_millis(&serde_json::json!("not-a-number")),
-            30_000
+            0
+        );
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!("1e999")),
+            0
+        );
+    }
+
+    #[test]
+    fn request_timeout_matches_javascript_value_coercion() {
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(null)), 0);
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!(true)),
+            1000
+        );
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(false)), 0);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!([])), 0);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!([5])), 5000);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!([1, 2])), 0);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!({})), 0);
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!("0x10")),
+            16_000
+        );
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!("0b10")),
+            2_000
+        );
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!("0o10")),
+            8_000
         );
     }
 

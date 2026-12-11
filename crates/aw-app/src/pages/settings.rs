@@ -2074,15 +2074,20 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
 /// Serialize the request-timeout draft like upstream BootstrapVue's
 /// `b-input type="number"`: valid input is the raw string, including zero.
 /// A blank field is also emitted upstream as an empty string (which axios
-/// numerically coerces to zero). Text that cannot represent a non-negative
-/// finite number remains an unwritten local draft in Acta's free-form input.
+/// numerically coerces to zero). Negative values and exponent overflow are
+/// valid HTML number input text too; axios/WebIDL coercion handles them later.
+/// Text outside HTML's floating-point character grammar remains an unwritten
+/// local draft in Acta's free-form input.
 fn request_timeout_input_value(text: &str) -> Option<Value> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Some(json!(""));
     }
+    let number_grammar = trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E'));
     match trimmed.parse::<f64>() {
-        Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => Some(json!(trimmed)),
+        Ok(seconds) if number_grammar && !seconds.is_nan() => Some(json!(trimmed)),
         _ => None,
     }
 }
@@ -2101,7 +2106,6 @@ fn effective_request_timeout_text(s: &AppState) -> String {
     match effective(s, "requestTimeout") {
         Value::Number(number) => number
             .as_f64()
-            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
             .map(format_timeout_seconds)
             .unwrap_or_else(|| "30".to_string()),
         Value::String(raw) => raw,
@@ -2468,7 +2472,8 @@ mod tests {
         assert_eq!(request_timeout_input_value(""), Some(json!("")));
         assert_eq!(request_timeout_input_value("  "), Some(json!("")));
         assert_eq!(request_timeout_input_value("not-a-number"), None);
-        assert_eq!(request_timeout_input_value("-1"), None);
+        assert_eq!(request_timeout_input_value("-1"), Some(json!("-1")));
+        assert_eq!(request_timeout_input_value("1e999"), Some(json!("1e999")));
     }
 
     #[test]
@@ -2486,6 +2491,11 @@ mod tests {
             .overrides
             .insert("requestTimeout".into(), json!(1.5));
         assert_eq!(effective_request_timeout_text(&s), "1.5");
+        s.pages
+            .settings
+            .overrides
+            .insert("requestTimeout".into(), json!(-1));
+        assert_eq!(effective_request_timeout_text(&s), "-1");
     }
 
     #[test]
