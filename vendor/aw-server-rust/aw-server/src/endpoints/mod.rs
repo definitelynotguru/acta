@@ -347,17 +347,20 @@ fn http_date(timestamp: i64) -> String {
         .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string())
 }
 
+fn is_http_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
 fn content_disposition(filename: &str) -> String {
     if filename.is_ascii() {
-        let needs_quotes = filename.is_empty()
-            || filename
-                .chars()
-                .any(|ch| ch.is_ascii_whitespace() || matches!(ch, '"' | '\\' | ';'));
-        if needs_quotes {
+        if is_http_token(filename) {
+            format!("inline; filename={filename}")
+        } else {
             let escaped = filename.replace('\\', "\\\\").replace('"', "\\\"");
             format!("inline; filename=\"{escaped}\"")
-        } else {
-            format!("inline; filename={filename}")
         }
     } else {
         let simple: String = filename
@@ -630,19 +633,52 @@ impl<'r> Responder<'r, 'static> for CustomStaticFileResponse {
     }
 }
 
+fn flask_safe_relative_path(segments: &[&str]) -> Option<PathBuf> {
+    if cfg!(windows)
+        && segments
+            .iter()
+            .any(|segment| segment.contains('\\') || segment.contains(':'))
+    {
+        return None;
+    }
+    let mut normalized = Vec::new();
+    for segment in segments {
+        match *segment {
+            "" | "." => {}
+            ".." => {
+                if matches!(normalized.last(), Some(last) if *last != "..") {
+                    normalized.pop();
+                } else {
+                    normalized.push("..");
+                }
+            }
+            segment => normalized.push(segment),
+        }
+    }
+    if normalized.first() == Some(&"..") {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for segment in normalized {
+        path.push(segment);
+    }
+    Some(path)
+}
+
 #[get("/pages/<name>/<path..>", rank = 2)]
 fn custom_static_file(
     config: &State<AWConfig>,
     name: &str,
     path: Segments<'_, rocket::http::uri::fmt::Path>,
 ) -> CustomStaticFileResponse {
-    let display_path = path.clone().collect::<Vec<_>>().join("/");
+    let segments = path.clone().collect::<Vec<_>>();
+    let display_path = segments.join("/");
     let Some(root) = config.custom_static.get(name) else {
         return CustomStaticFileResponse::Missing(CustomStaticMissing {
             body: custom_static_missing_body(name, &display_path),
         });
     };
-    let Some(relative) = path.to_path_buf(true).ok() else {
+    let Some(relative) = flask_safe_relative_path(&segments) else {
         return CustomStaticFileResponse::Missing(CustomStaticMissing {
             body: flask_default_not_found_body().to_string(),
         });

@@ -2013,6 +2013,9 @@ mod api_tests {
             "font.woff",
             "archive.tar.gz",
             "compressed.gz",
+            "star*.js",
+            "end>.js",
+            "colon:.js",
         ] {
             std::fs::write(tempdir.path().join(file), "x").unwrap();
         }
@@ -2100,6 +2103,46 @@ mod api_tests {
                 response.headers().get_one("Content-Encoding"),
                 encoding,
                 "{file}"
+            );
+        }
+
+        for (url, status, disposition) in [
+            (
+                "/pages/registered/star%2A.js",
+                Status::Ok,
+                Some("inline; filename=star*.js"),
+            ),
+            (
+                "/pages/registered/end%3E.js",
+                Status::Ok,
+                Some("inline; filename=\"end>.js\""),
+            ),
+            (
+                "/pages/registered/colon%3A.js",
+                Status::Ok,
+                Some("inline; filename=\"colon:.js\""),
+            ),
+            ("/pages/registered/../app.js", Status::NotFound, None),
+            (
+                "/pages/registered/a/../app.js",
+                Status::Ok,
+                Some("inline; filename=app.js"),
+            ),
+            (
+                "/pages/registered/./app.js",
+                Status::Ok,
+                Some("inline; filename=app.js"),
+            ),
+        ] {
+            let response = client
+                .get(url)
+                .header(Header::new("Host", "127.0.0.1:5600"))
+                .dispatch();
+            assert_eq!(response.status(), status, "{url}");
+            assert_eq!(
+                response.headers().get_one("Content-Disposition"),
+                disposition,
+                "{url}"
             );
         }
 
