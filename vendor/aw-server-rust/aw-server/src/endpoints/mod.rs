@@ -2,7 +2,7 @@ use rust_embed::RustEmbed;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use rocket::fs::FileServer;
+use rocket::fs::{FileServer, NamedFile};
 use rocket::http::uri::Origin;
 use rocket::http::{ContentType, Status};
 use rocket::request::Request;
@@ -263,7 +263,7 @@ impl<'r> Responder<'r, 'static> for FlaskRedirect {
     fn respond_to(self, _req: &'r Request<'_>) -> response::Result<'static> {
         let body = format!(
             "<!doctype html>\n<html lang=en>\n<title>Redirecting...</title>\n<h1>Redirecting...</h1>\n<p>You should be redirected automatically to the target URL: <a href=\"{0}\">{0}</a>. If not, click the link.\n",
-            html_escape(&self.location)
+            flask_escape(&self.location)
         );
         let len = body.len();
         Response::build()
@@ -273,6 +273,38 @@ impl<'r> Responder<'r, 'static> for FlaskRedirect {
             .sized_body(len, std::io::Cursor::new(body))
             .ok()
     }
+}
+
+struct CustomStaticMissing {
+    body: String,
+}
+
+impl<'r> Responder<'r, 'static> for CustomStaticMissing {
+    fn respond_to(self, _req: &'r Request<'_>) -> response::Result<'static> {
+        let len = self.body.len();
+        Response::build()
+            .status(Status::NotFound)
+            .header(ContentType::HTML)
+            .sized_body(len, std::io::Cursor::new(self.body))
+            .ok()
+    }
+}
+
+fn flask_redirect_location(host: &str, uri: &Origin<'_>) -> String {
+    let mut location = format!("http://{host}{}/", uri.path());
+    if let Some(query) = uri.query() {
+        location.push('?');
+        location.push_str(query.as_str());
+    }
+    location
+}
+
+fn custom_static_missing_body(name: &str, path: &str) -> String {
+    format!(
+        "Static content: {} of watcher: {} not found!",
+        flask_escape(path),
+        flask_escape(name)
+    )
 }
 
 enum CustomStaticIndexResponse {
@@ -289,6 +321,50 @@ impl<'r> Responder<'r, 'static> for CustomStaticIndexResponse {
     }
 }
 
+enum CustomStaticRootResponse {
+    File(NamedFile),
+    Missing(CustomStaticMissing),
+    Redirect(FlaskRedirect),
+}
+
+impl<'r> Responder<'r, 'static> for CustomStaticRootResponse {
+    fn respond_to(self, req: &'r Request<'_>) -> response::Result<'static> {
+        match self {
+            Self::File(file) => file.respond_to(req),
+            Self::Missing(missing) => missing.respond_to(req),
+            Self::Redirect(redirect) => redirect.respond_to(req),
+        }
+    }
+}
+
+#[get("/pages/<name>")]
+async fn custom_static_root(
+    config: &State<AWConfig>,
+    uri: &Origin<'_>,
+    host: RequestHost,
+    name: &str,
+) -> CustomStaticRootResponse {
+    if !uri.path().ends_with('/') {
+        return CustomStaticRootResponse::Redirect(FlaskRedirect {
+            location: flask_redirect_location(&host.0, uri),
+        });
+    }
+
+    let file = config
+        .custom_static
+        .get(name)
+        .map(|dir| Path::new(dir).join("index.html"));
+    if let Some(file) = file {
+        if let Ok(file) = NamedFile::open(file).await {
+            return CustomStaticRootResponse::File(file);
+        }
+    }
+
+    CustomStaticRootResponse::Missing(CustomStaticMissing {
+        body: custom_static_missing_body(name, "index.html"),
+    })
+}
+
 #[get("/pages")]
 fn custom_static_index(
     config: &State<AWConfig>,
@@ -296,12 +372,9 @@ fn custom_static_index(
     host: RequestHost,
 ) -> CustomStaticIndexResponse {
     if !uri.path().ends_with('/') {
-        let mut location = format!("http://{}{}/", host.0, uri.path());
-        if let Some(query) = uri.query() {
-            location.push('?');
-            location.push_str(query.as_str());
-        }
-        return CustomStaticIndexResponse::Redirect(FlaskRedirect { location });
+        return CustomStaticIndexResponse::Redirect(FlaskRedirect {
+            location: flask_redirect_location(&host.0, uri),
+        });
     }
     CustomStaticIndexResponse::Names(Json(custom_static_names(config)))
 }
@@ -349,6 +422,7 @@ pub fn build_rocket(server_state: ServerState, config: AWConfig) -> rocket::Rock
                 root_js,
                 root_static,
                 custom_static_index,
+                custom_static_root,
                 // custom static files
                 root_dark,
                 root_logo,
@@ -429,14 +503,7 @@ fn custom_static_not_found(req: &Request) -> (ContentType, String) {
     } else {
         "index.html".to_string()
     };
-    (
-        ContentType::HTML,
-        format!(
-            "Static content: {} of watcher: {} not found!",
-            flask_escape(&path),
-            flask_escape(name)
-        ),
-    )
+    (ContentType::HTML, custom_static_missing_body(name, &path))
 }
 
 #[catch(422)]

@@ -1898,6 +1898,46 @@ mod api_tests {
     }
 
     #[test]
+    fn registered_custom_static_root_without_trailing_slash_redirects_like_flask() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tempdir.path().join("index.html"), "custom index").unwrap();
+        let state = endpoints::ServerState::new(
+            aw_datastore::Datastore::new_in_memory(false),
+            endpoints::AssetResolver::new(None),
+            "test_id".to_string(),
+        );
+        let mut aw_config = config::AWConfig::default();
+        aw_config.custom_static.insert(
+            "registered".to_string(),
+            tempdir.path().to_string_lossy().into_owned(),
+        );
+        let client =
+            Client::untracked(endpoints::build_rocket(state, aw_config)).expect("valid instance");
+
+        let response = client
+            .get("/pages/registered")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch();
+        assert_eq!(response.status(), Status::PermanentRedirect);
+        assert_eq!(
+            response.headers().get_one("Location"),
+            Some("http://127.0.0.1:5600/pages/registered/")
+        );
+        assert_eq!(response.content_type(), Some(ContentType::HTML));
+        assert_eq!(
+            response.into_string().unwrap(),
+            "<!doctype html>\n<html lang=en>\n<title>Redirecting...</title>\n<h1>Redirecting...</h1>\n<p>You should be redirected automatically to the target URL: <a href=\"http://127.0.0.1:5600/pages/registered/\">http://127.0.0.1:5600/pages/registered/</a>. If not, click the link.\n"
+        );
+
+        let response = client
+            .get("/pages/registered/")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(response.into_string().unwrap(), "custom index");
+    }
+
+    #[test]
     fn missing_custom_static_page_matches_upstream_error() {
         let server = setup_testserver();
         let client = Client::untracked(server).expect("valid instance");
