@@ -1,21 +1,22 @@
 use crate::theme::awtype as type_;
 use chrono::Local;
 use rune::tok::TextStyle;
-use rune::{col, hairline, row, text, text_input, Cx, El, ScrollSpec, TextEdit, Tx};
+use rune::{Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, hairline, row, text, text_input};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use crate::AppState;
 use crate::canonical_queries::{
-    browser_search_query, canonical_events, BaseQueryParams, CanonicalQueryParams,
-    DesktopQueryParams,
+    BaseQueryParams, CanonicalQueryParams, DesktopQueryParams, browser_search_query,
+    canonical_events,
 };
 use crate::pages::query::controls::{
-    alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button, small_button,
-    summary_chart, timeline_chart, ButtonKind, AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP,
-    AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
+    AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP, AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
+    ButtonKind, alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
+    small_button, summary_chart, timeline_chart,
 };
 use crate::pages::query::{
     date_value, event_friendly_duration, friendly_event_time, naive_date, parse_date_field,
@@ -24,7 +25,6 @@ use crate::pages::query::{
 };
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
-use crate::AppState;
 
 pub struct State {
     pub pattern: TextEdit,
@@ -43,6 +43,7 @@ pub struct State {
     pub summary_key: TextEdit,
     pub event_list_expanded: bool,
     pub event_list_limit: usize,
+    pub search_loader: Latest<(Vec<Value>, Vec<Value>, String)>,
 }
 
 impl Default for State {
@@ -65,6 +66,7 @@ impl Default for State {
             summary_key: TextEdit::new("title"),
             event_list_expanded: false,
             event_list_limit: 100,
+            search_loader: Latest::default(),
         }
     }
 }
@@ -157,72 +159,83 @@ pub fn execute_search(s: &mut AppState) {
     let (start, stop) = match (start, stop) {
         (Ok(start), Ok(stop)) => (start, stop),
         (Err(err), _) | (_, Err(err)) => {
+            s.pages.search.search_loader.cancel();
             s.pages.search.error = err;
             s.pages.search.searching = false;
             return;
         }
     };
-    let periods = vec![(start, stop)];
-    let Ok(client) = crate::api::client_for(&s.server_url) else {
-        s.pages.search.error = "invalid server URL".into();
-        s.pages.search.searching = false;
-        return;
-    };
-    let buckets = client.get_buckets().unwrap_or_else(|_| {
-        s.core_ready()
-            .map(|core| core.buckets.clone())
-            .unwrap_or_default()
-    });
-    let bid_window = crate::model::buckets_window(&buckets, &hostname)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| format!("aw-watcher-window_{hostname}"));
-    let bid_afk = crate::model::buckets_afk(&buckets, &hostname)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| format!("aw-watcher-afk_{hostname}"));
-    let browser_buckets = crate::model::buckets_browser(&buckets, &hostname);
+    let fallback_buckets = s
+        .core_ready()
+        .map(|core| core.buckets.clone())
+        .unwrap_or_default();
+    let filter_afk = s.pages.search.filter_afk;
+    s.pages.search.events = None;
+    s.pages.search.browser_events = None;
+    s.pages.search.search_loader.request(
+        (
+            s.server_url.clone(),
+            hostname,
+            pattern,
+            filter_afk,
+            start,
+            stop,
+            fallback_buckets,
+        ),
+        |(server_url, hostname, pattern, filter_afk, start, stop, fallback_buckets)| {
+            let periods = vec![(start, stop)];
+            let buckets = crate::api::client_for(&server_url)
+                .and_then(|client| client.get_buckets().map_err(|err| err.to_string()))
+                .unwrap_or(fallback_buckets);
+            let bid_window = crate::model::buckets_window(&buckets, &hostname)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| format!("aw-watcher-window_{hostname}"));
+            let bid_afk = crate::model::buckets_afk(&buckets, &hostname)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| format!("aw-watcher-afk_{hostname}"));
+            let browser_buckets = crate::model::buckets_browser(&buckets, &hostname);
 
-    let window_query =
-        canonical_window_search_query(&bid_window, &bid_afk, s.pages.search.filter_afk, &pattern);
-    let window_query = querystr_to_array(&window_query).join("\n");
-    let mut errors = Vec::new();
-    let window_result = match crate::api::query(&s.server_url, &window_query, periods.clone()) {
-        Ok(mut result) => result
-            .first_mut()
-            .and_then(Value::as_array_mut)
-            .map(|events| strip_search_category(std::mem::take(events)))
-            .unwrap_or_default(),
-        Err(err) => {
-            errors.push(format!("Window search: {err}"));
-            Vec::new()
-        }
-    };
-    let browser_query = browser_search_query(&browser_buckets, &pattern).join("\n");
-    let browser_result = if browser_query.is_empty() {
-        Vec::new()
-    } else {
-        match crate::api::query(&s.server_url, &browser_query, periods) {
-            Ok(mut result) => result
-                .first_mut()
-                .and_then(Value::as_array_mut)
-                .map(|events| dedup_browser_events(std::mem::take(events)))
-                .unwrap_or_default(),
-            Err(err) => {
-                errors.push(format!("Browser search: {err}"));
+            let window_query =
+                canonical_window_search_query(&bid_window, &bid_afk, filter_afk, &pattern);
+            let window_query = querystr_to_array(&window_query).join("\n");
+            let mut errors = Vec::new();
+            let window_result = match crate::api::query(&server_url, &window_query, periods.clone())
+            {
+                Ok(mut result) => result
+                    .first_mut()
+                    .and_then(Value::as_array_mut)
+                    .map(|events| strip_search_category(std::mem::take(events)))
+                    .unwrap_or_default(),
+                Err(err) => {
+                    errors.push(format!("Window search: {err}"));
+                    Vec::new()
+                }
+            };
+            let browser_query = browser_search_query(&browser_buckets, &pattern).join("\n");
+            let browser_result = if browser_query.is_empty() {
                 Vec::new()
-            }
-        }
-    };
-    let mut window_result = window_result;
-    let mut browser_result = browser_result;
-    sort_desc_timestamp(&mut window_result);
-    sort_desc_timestamp(&mut browser_result);
-    s.pages.search.events = Some(window_result);
-    s.pages.search.browser_events = Some(browser_result);
-    s.pages.search.error = errors.join("; ");
-    s.pages.search.searching = false;
-    s.pages.search.event_list_limit = 100;
+            } else {
+                match crate::api::query(&server_url, &browser_query, periods) {
+                    Ok(mut result) => result
+                        .first_mut()
+                        .and_then(Value::as_array_mut)
+                        .map(|events| dedup_browser_events(std::mem::take(events)))
+                        .unwrap_or_default(),
+                    Err(err) => {
+                        errors.push(format!("Browser search: {err}"));
+                        Vec::new()
+                    }
+                }
+            };
+            let mut window_result = window_result;
+            let mut browser_result = browser_result;
+            sort_desc_timestamp(&mut window_result);
+            sort_desc_timestamp(&mut browser_result);
+            (window_result, browser_result, errors.join("; "))
+        },
+    );
 }
 
 fn event_timestamp(value: &Value) -> &str {
@@ -912,9 +925,11 @@ mod tests {
         assert!(joined.contains("split_url_events(events_b0);"));
         assert!(joined.contains("filter_keyvals_regex(events_b0, \"url\", \"(?i)foo\\d\")"));
         assert!(joined.contains("filter_keyvals_regex(events_b0, \"title\", \"(?i)foo\\d\")"));
-        assert!(statements
-            .last()
-            .is_some_and(|last| last == "RETURN = browser_results;"));
+        assert!(
+            statements
+                .last()
+                .is_some_and(|last| last == "RETURN = browser_results;")
+        );
     }
 
     #[test]
