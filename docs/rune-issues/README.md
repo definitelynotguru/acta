@@ -1,8 +1,8 @@
 # Rune framework findings index
 
-Acta pins Rune revision `76271df103869e47017b6a0a32879c745e18b0ff`. Before filing upstream issues, each finding was checked again against Rune `dev` at `e4a1b8386a5bda1302828b79844c6eaeba7a280b` because Rune is moving quickly.
+Acta pins Rune revision `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`. Before filing upstream issues, each finding was checked against Rune `dev` at `e4a1b8386a5bda1302828b79844c6eaeba7a280b` because Rune is moving quickly.
 
-This directory separates verified framework limitations from Acta implementation gaps. Reproductions under `repros/` target the pinned revision and are historical evidence for the original findings.
+This directory separates verified framework limitations from Acta implementation gaps. Reproductions under `repros/` target the original pinned revision `76271df103869e47017b6a0a32879c745e18b0ff` and are historical evidence for the original findings.
 
 ## Filed upstream issues
 
@@ -46,14 +46,14 @@ Port impact: upstream ActivityWatch `custom_vis` visualizations are server-hoste
 
 ## Superseded original findings
 
-These findings were true at Acta's pinned revision but should not be filed in their original form because current Rune `dev` added relevant APIs:
+These findings were true at Acta's original pinned revision but should not be filed in their original form because current Rune `dev` added relevant APIs:
 
 - **Embedded webview/HTML surface.** Current Rune has the general `El::native_view` host. Applications can attach platform webviews on supported targets and iframes on the web. The remaining Linux gap is filed as #6479. Historical draft: `issue-ready/embedded-webview-surface.md`.
-- **App-local text scale.** Current Rune has `Cx::system_text_scale()` and `Kit::with_text_scale(...)`. Acta still needs a dependency upgrade and implementation work to use them, but the original broad framework gap no longer applies to current `dev`. Historical draft: `issue-ready/root-text-scale.md`.
+- **App-local text scale.** Current Rune has `Cx::system_text_scale()` and `Kit::with_text_scale(...)`. Acta now pins a revision that includes them but still needs implementation work to use them; the original broad framework gap no longer applies to current `dev`. Historical draft: `issue-ready/root-text-scale.md`.
 
 ## Verified non-issues
 
-These were initially suspected but are available in the pinned Rune revision:
+These were initially suspected but are available in both the original and current pinned Rune revisions:
 
 - modal/dialog support: `El::modal`, escape handling, overlays and portals;
 - native open/save file dialogs: `Tx::open_file`, `Tx::open_files`, `Tx::save_file`;
