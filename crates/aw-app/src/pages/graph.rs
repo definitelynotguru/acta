@@ -35,6 +35,13 @@ pub struct State {
     pub query_time_seconds: f64,
     pub error: Option<String>,
     pub drag_origin: Option<(usize, f32, f32)>,
+    /// Current force-simulation energy. Kept outside the worker snapshot so input handlers can
+    /// reheat the already-rendered arrangement exactly like d3's `alphaTarget(0.3).restart()`.
+    pub physics_alpha: f32,
+    pub zoom: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub pan_origin: Option<(f32, f32)>,
     pub loader: Latest<(Vec<Event>, Vec<GNode>, Vec<GLink>, f64, Option<String>)>,
 }
 
@@ -65,6 +72,11 @@ impl Default for State {
             query_time_seconds: 0.0,
             error: None,
             drag_origin: None,
+            physics_alpha: 0.0,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            pan_origin: None,
             loader: Latest::default(),
         }
     }
@@ -79,6 +91,8 @@ pub struct GNode {
     radius: f32,
     x: f32,
     y: f32,
+    vx: f32,
+    vy: f32,
 }
 
 #[derive(Clone)]
@@ -221,6 +235,11 @@ pub fn generate_graph_query(s: &mut AppState) {
     s.pages.graph.links.clear();
     s.pages.graph.error = None;
     s.pages.graph.generated = false;
+    s.pages.graph.physics_alpha = 0.0;
+    s.pages.graph.zoom = 1.0;
+    s.pages.graph.pan_x = 0.0;
+    s.pages.graph.pan_y = 0.0;
+    s.pages.graph.pan_origin = None;
     s.pages.graph.loader.request(
         (
             s.server_url.clone(),
@@ -330,6 +349,8 @@ fn generate_graph(
             radius: 4.0,
             x: 0.0,
             y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
         });
     }
     for (event, category, _color) in &clipped {
@@ -357,7 +378,9 @@ fn generate_graph(
         };
         *link_map.entry((*a, *b)).or_insert(0) += 1;
     }
-    let links = link_map
+    // HashMap iteration order is randomized per process. Sorting the edge list makes both
+    // floating-point force accumulation and the rendered snapshot deterministic.
+    let mut links = link_map
         .into_iter()
         .map(|((source, target), value)| GLink {
             source,
@@ -365,6 +388,7 @@ fn generate_graph(
             value,
         })
         .collect::<Vec<_>>();
+    links.sort_by_key(|link| (link.source, link.target, link.value));
     (nodes, links)
 }
 
@@ -377,81 +401,265 @@ fn circle_points(cx: f32, cy: f32, radius: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-fn layout_graph(nodes: &mut [GNode], links: &[GLink], width: f32) {
-    const H: f32 = 400.0;
-    let w = width;
-    let n = nodes.len();
-    if n == 0 {
-        return;
-    }
-    for (i, node) in nodes.iter_mut().enumerate() {
-        let angle = i as f32 / n as f32 * std::f32::consts::TAU;
-        node.x = 150.0 * angle.cos();
-        node.y = 115.0 * angle.sin();
-    }
-    for _ in 0..220 {
-        let mut fx = vec![0.0f32; n];
-        let mut fy = vec![0.0f32; n];
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let mut dx = nodes[j].x - nodes[i].x;
-                let mut dy = nodes[j].y - nodes[i].y;
-                let mut dist = (dx * dx + dy * dy).sqrt().max(4.0);
-                if dist > 260.0 {
-                    continue;
-                }
-                let overlap = nodes[i].radius + nodes[j].radius + 8.0 - dist;
-                let repulse =
-                    900.0 / (dist * dist) + if overlap > 0.0 { overlap * 0.08 } else { 0.0 };
-                if dist == 0.0 {
-                    dist = 1.0;
-                    dx = 1.0;
-                    dy = 0.0;
-                }
-                let ux = dx / dist;
-                let uy = dy / dist;
-                fx[i] -= ux * repulse;
-                fy[i] -= uy * repulse;
-                fx[j] += ux * repulse;
-                fy[j] += uy * repulse;
-            }
-            fx[i] += -nodes[i].x * 0.025;
-            fy[i] += -nodes[i].y * 0.025;
-        }
-        for link in links {
-            let a = link.source;
-            let b = link.target;
-            if a >= n || b >= n {
-                continue;
-            }
-            let dx = nodes[b].x - nodes[a].x;
-            let dy = nodes[b].y - nodes[a].y;
-            let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-            let desired = 80.0;
-            let strength = if link.value < 10 {
-                0.01
-            } else {
-                (1.0 / (2.0 + link.value as f32)).sqrt()
-            };
-            let force = (dist - desired) * strength * 0.08;
-            fx[a] += dx / dist * force;
-            fy[a] += dy / dist * force;
-            fx[b] -= dx / dist * force;
-            fy[b] -= dy / dist * force;
-        }
-        for i in 0..n {
-            nodes[i].x =
-                (nodes[i].x + fx[i].clamp(-8.0, 8.0)).clamp(-w / 2.0 + 35.0, w / 2.0 - 35.0);
-            nodes[i].y =
-                (nodes[i].y + fy[i].clamp(-8.0, 8.0)).clamp(-H / 2.0 + 24.0, H / 2.0 - 24.0);
-        }
+const ALPHA_MIN: f32 = 0.001;
+// d3-force's default decay reaches alphaMin after 300 ticks.
+const ALPHA_DECAY: f32 = 0.022_762_78;
+const VELOCITY_DECAY: f32 = 0.6;
+const MANY_BODY_STRENGTH: f32 = -30.0;
+const LINK_DISTANCE: f32 = 30.0;
+const COLLISION_STRENGTH: f32 = 1.0;
+
+/// d3-force's deterministic phyllotactic starting positions. Unlike random placement this
+/// makes a regenerated graph stable across frames, platforms, and process restarts.
+fn phyllotaxis_position(index: usize) -> (f32, f32) {
+    const INITIAL_RADIUS: f32 = 10.0;
+    const GOLDEN_ANGLE: f32 = 2.399_963_1;
+    let radius = INITIAL_RADIUS * (index as f32 + 0.5).sqrt();
+    let angle = index as f32 * GOLDEN_ANGLE;
+    (radius * angle.cos(), radius * angle.sin())
+}
+
+fn upstream_link_strength(value: usize) -> f32 {
+    // ForceGraph.vue: low-value links push apart, high-value links pull together.
+    if value < 10 {
+        0.01
+    } else {
+        (1.0 / (2.0 + value as f32)).sqrt()
     }
 }
 
-fn force_graph(nodes: &[GNode], links: &[GLink], width: f32, t: AwTheme) -> El {
+/// Advance the local d3-like force model by one tick and return the cooled alpha.
+///
+/// The implementation intentionally keeps the upstream force parameters rather than the old
+/// ad-hoc 80px springs: negative many-body charge, 30px links, centering, collision radii,
+/// velocity decay, and d3's alpha decay. All-pairs charge is exact for these small category
+/// graphs where d3 otherwise uses a Barnes-Hut approximation.
+fn simulation_tick(nodes: &mut [GNode], links: &[GLink], pinned: Option<usize>, alpha: f32) -> f32 {
+    let n = nodes.len();
+    if n == 0 || alpha < ALPHA_MIN {
+        return 0.0;
+    }
+    let pinned_position = pinned.and_then(|index| nodes.get(index).map(|node| (node.x, node.y)));
+
+    // d3 first advances alpha toward its target. While a node is pinned upstream's drag handler
+    // uses alphaTarget(0.3); after release the target returns to zero.
+    let target = if pinned.is_some() { 0.3 } else { 0.0 };
+    let alpha = alpha + (target - alpha) * ALPHA_DECAY;
+
+    // Link force. This follows d3-force/src/link.js including its use of position+velocity,
+    // degree bias, 30px default distance, and velocity (not positional) updates.
+    let mut degree = vec![0usize; n];
+    for link in links {
+        if link.source < n && link.target < n {
+            degree[link.source] += 1;
+            degree[link.target] += 1;
+        }
+    }
+    for link in links {
+        let a = link.source;
+        let b = link.target;
+        if a >= n || b >= n || a == b {
+            continue;
+        }
+        let (mut dx, mut dy) = {
+            let source = &nodes[a];
+            let target_node = &nodes[b];
+            (
+                target_node.x + target_node.vx - source.x - source.vx,
+                target_node.y + target_node.vy - source.y - source.vy,
+            )
+        };
+        if dx == 0.0 && dy == 0.0 {
+            let angle = (a * 31 + b * 17) as f32 * 0.618_034;
+            dx = angle.cos() * 0.01;
+            dy = angle.sin() * 0.01;
+        }
+        let dist = (dx * dx + dy * dy).sqrt().max(0.000_1);
+        let strength = upstream_link_strength(link.value);
+        let force = (dist - LINK_DISTANCE) / dist * alpha * strength;
+        dx *= force;
+        dy *= force;
+        let target_bias = degree[a] as f32 / (degree[a] + degree[b]).max(1) as f32;
+        nodes[b].vx -= dx * target_bias;
+        nodes[b].vy -= dy * target_bias;
+        nodes[a].vx += dx * (1.0 - target_bias);
+        nodes[a].vy += dy * (1.0 - target_bias);
+    }
+
+    // Negative many-body charge. Exact pairwise evaluation is used instead of Barnes-Hut;
+    // category graphs are small and exact evaluation is deterministic. As in d3, the vector is
+    // divided by squared distance, so acceleration magnitude falls off as 1/distance.
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let mut dx = nodes[j].x - nodes[i].x;
+            let mut dy = nodes[j].y - nodes[i].y;
+            if dx == 0.0 && dy == 0.0 {
+                let angle = (i * 31 + j * 17) as f32 * 0.618_034;
+                dx = angle.cos() * 0.01;
+                dy = angle.sin() * 0.01;
+            }
+            let mut dist2 = dx * dx + dy * dy;
+            if dist2 < 1.0 {
+                dist2 = dist2.sqrt();
+            }
+            let force = MANY_BODY_STRENGTH * alpha / dist2.max(0.000_1);
+            nodes[i].vx += dx * force;
+            nodes[i].vy += dy * force;
+            nodes[j].vx -= dx * force;
+            nodes[j].vy -= dy * force;
+        }
+    }
+
+    // forceCenter translates the whole cloud by its mean offset every tick. It intentionally
+    // does not scale by alpha in d3.
+    let mean_x = nodes.iter().map(|node| node.x).sum::<f32>() / n as f32;
+    let mean_y = nodes.iter().map(|node| node.y).sum::<f32>() / n as f32;
+    for node in nodes.iter_mut() {
+        node.x -= mean_x;
+        node.y -= mean_y;
+    }
+
+    // forceCollide with strength 1 and one iteration. It also updates velocities, using each
+    // node's predicted position (`x + vx`) and inverse-radius-squared weights.
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let ri = nodes[i].radius;
+            let rj = nodes[j].radius;
+            let radius_sum = ri + rj;
+            let xi = nodes[i].x + nodes[i].vx;
+            let yi = nodes[i].y + nodes[i].vy;
+            let xj = nodes[j].x + nodes[j].vx;
+            let yj = nodes[j].y + nodes[j].vy;
+            let mut dx = xi - xj;
+            let mut dy = yi - yj;
+            if dx == 0.0 && dy == 0.0 {
+                let angle = (i * 31 + j * 17) as f32 * 0.618_034;
+                dx = angle.cos() * 0.01;
+                dy = angle.sin() * 0.01;
+            }
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist >= radius_sum || dist == 0.0 {
+                continue;
+            }
+            let force = (radius_sum - dist) / dist * COLLISION_STRENGTH;
+            dx *= force;
+            dy *= force;
+            let ri2 = ri * ri;
+            let rj2 = rj * rj;
+            let weight_i = rj2 / (ri2 + rj2);
+            nodes[i].vx += dx * weight_i;
+            nodes[i].vy += dy * weight_i;
+            nodes[j].vx -= dx * (1.0 - weight_i);
+            nodes[j].vy -= dy * (1.0 - weight_i);
+        }
+    }
+
+    // Position integration happens only after all forces. `fx/fy` pinning is enforced here in
+    // d3 too, after the center force has had its usual effect on every other node.
+    for i in 0..n {
+        if pinned == Some(i)
+            && let Some((x, y)) = pinned_position
+        {
+            nodes[i].x = x;
+            nodes[i].y = y;
+            nodes[i].vx = 0.0;
+            nodes[i].vy = 0.0;
+            continue;
+        }
+        nodes[i].vx *= VELOCITY_DECAY;
+        nodes[i].vy *= VELOCITY_DECAY;
+        nodes[i].x += nodes[i].vx;
+        nodes[i].y += nodes[i].vy;
+    }
+    alpha
+}
+
+fn reheat_physics(
+    nodes: &mut [GNode],
+    links: &[GLink],
+    pinned: Option<usize>,
+    alpha: &mut f32,
+    steps: usize,
+) {
+    *alpha = alpha.max(0.3);
+    for _ in 0..steps {
+        *alpha = simulation_tick(nodes, links, pinned, *alpha);
+    }
+}
+
+/// Central-poll integration point for live reheating. A central owner can call this every
+/// poll; it advances one frame and rearms a 60 Hz wake while the simulation is warm.
+pub fn poll_graph_physics(s: &mut AppState, tx: &mut Tx) -> bool {
+    let state = &mut s.pages.graph;
+    if state.nodes.is_empty() || state.physics_alpha < ALPHA_MIN {
+        return false;
+    }
+    let pinned = state.drag_origin.map(|(index, _, _)| index);
+    state.physics_alpha =
+        simulation_tick(&mut state.nodes, &state.links, pinned, state.physics_alpha);
+    if state.physics_alpha >= ALPHA_MIN {
+        tx.wake_after(std::time::Duration::from_millis(16));
+    }
+    tx.instant();
+    true
+}
+
+fn layout_graph(nodes: &mut [GNode], links: &[GLink], _width: f32) {
+    if nodes.is_empty() {
+        return;
+    }
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let (x, y) = phyllotaxis_position(index);
+        node.x = x;
+        node.y = y;
+        node.vx = 0.0;
+        node.vy = 0.0;
+    }
+    let mut alpha = 1.0;
+    // Bake the same 300-tick cool-down d3 reaches by default. Input can later reheat this
+    // deterministic snapshot instead of restarting from random positions.
+    for _ in 0..300 {
+        alpha = simulation_tick(nodes, links, None, alpha);
+    }
+}
+
+fn zoom_camera(
+    zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+    pointer_x: f32,
+    pointer_y: f32,
+    center_x: f32,
+    center_y: f32,
+    factor: f32,
+) -> (f32, f32, f32) {
+    let old_zoom = zoom.max(f32::EPSILON);
+    let zoom = (zoom * factor).clamp(0.35, 4.0);
+    // Keep the graph-space point beneath the pointer stationary, the standard canvas zoom.
+    let world_x = (pointer_x - center_x - pan_x) / old_zoom;
+    let world_y = (pointer_y - center_y - pan_y) / old_zoom;
+    (
+        zoom,
+        pointer_x - center_x - world_x * zoom,
+        pointer_y - center_y - world_y * zoom,
+    )
+}
+
+fn force_graph(
+    nodes: &[GNode],
+    links: &[GLink],
+    width: f32,
+    zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+    t: AwTheme,
+) -> El {
     const H: f32 = 400.0;
     let w = width.clamp(240.0, 640.0);
     let laid_out = nodes.to_vec();
+    let zoom = zoom.clamp(0.35, 4.0);
+    let screen_x = |x: f32| w / 2.0 + pan_x + x * zoom;
+    let screen_y = |y: f32| H / 2.0 + pan_y + y * zoom;
     let mut shape = Shape::new();
     shape = shape.rect([0.0, 0.0, w, H], t.surface);
     for link in links {
@@ -461,21 +669,22 @@ fn force_graph(nodes: &[GNode], links: &[GLink], width: f32, t: AwTheme) -> El {
         let a = &laid_out[link.source];
         let b = &laid_out[link.target];
         shape = shape.line(
-            [w / 2.0 + a.x, H / 2.0 + a.y],
-            [w / 2.0 + b.x, H / 2.0 + b.y],
-            1.5 * (link.value as f32).sqrt(),
+            [screen_x(a.x), screen_y(a.y)],
+            [screen_x(b.x), screen_y(b.y)],
+            1.5 * (link.value as f32).sqrt() * zoom.clamp(0.55, 2.0),
             LineCap::Round,
             rgb(153, 153, 153).alpha(0.6),
         );
     }
     for node in &laid_out {
-        let cx = w / 2.0 + node.x;
-        let cy = H / 2.0 + node.y;
-        shape = shape.fill(circle_points(cx, cy, node.radius), node.color);
+        let cx = screen_x(node.x);
+        let cy = screen_y(node.y);
+        let radius = node.radius * zoom;
+        shape = shape.fill(circle_points(cx, cy, radius), node.color);
         shape = shape.stroke_with(
-            circle_points(cx, cy, node.radius),
+            circle_points(cx, cy, radius),
             true,
-            1.5,
+            1.5 * zoom.clamp(0.55, 1.8),
             LineCap::Round,
             Color::WHITE,
         );
@@ -487,35 +696,70 @@ fn force_graph(nodes: &[GNode], links: &[GLink], width: f32, t: AwTheme) -> El {
         .h(H)
         .border(1.0, rgb(85, 85, 85));
     root = root.child(canvas(shape.view_box(w, H)).size(w, H).absolute(0.0, 0.0));
+
+    // Empty-graph drags pan the viewport. Node handles are later siblings and therefore win
+    // their hit areas, while labels remain non-interactive as upstream's pointer-events:none.
+    root = root.child(
+        el().key("graph-pan-surface")
+            .absolute(0.0, 0.0)
+            .size(w, H)
+            .hit()
+            .cursor(rune::Cursor::Grab)
+            .on_drag(
+                move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| match drag.phase {
+                    rune::Phase::Down => {
+                        s.pages.graph.pan_origin = Some((s.pages.graph.pan_x, s.pages.graph.pan_y));
+                    }
+                    rune::Phase::Move => {
+                        if let Some((origin_x, origin_y)) = s.pages.graph.pan_origin {
+                            s.pages.graph.pan_x = origin_x + drag.dx;
+                            s.pages.graph.pan_y = origin_y + drag.dy;
+                            tx.instant();
+                        }
+                    }
+                    rune::Phase::Up => {
+                        s.pages.graph.pan_origin = None;
+                    }
+                },
+            ),
+    );
+
     for node in &laid_out {
-        let cx = w / 2.0 + node.x;
-        let cy = H / 2.0 + node.y;
+        let cx = screen_x(node.x);
+        let cy = screen_y(node.y);
+        let radius = node.radius * zoom;
+        let label_width = 74.0;
         let left = cx
             + if node.x > 0.0 {
-                -(node.radius + 3.0) - 74.0
+                -(radius + 3.0) - label_width
             } else {
-                node.radius + 3.0
+                radius + 3.0
             };
         root = root.child(
             text(node.label.clone())
-                .font(rune::tok::TextStyle::new(10.0, 400.0).lh(12.0))
+                .font(
+                    rune::tok::TextStyle::new(10.0 * zoom.sqrt().clamp(0.85, 1.5), 400.0).lh(12.0),
+                )
                 .color(t.text)
                 .absolute(left.max(2.0), cy - 6.0)
-                .w(74.0)
+                .w(label_width)
                 .truncate()
                 .label(node.title.clone()),
         );
     }
-    // d3-drag pins nodes while they are dragged. Rune has no physics engine here, but
-    // direct dragging still preserves the user's manual arrangement in the snapshot.
+
+    // d3-drag pins the subject while dragged, reheats the simulation to 0.3, and releases the
+    // pin at the end. Each input move advances a small synchronous burst so neighbors visibly
+    // react even in hosts where central animation polling is not wired yet.
     for (index, node) in laid_out.iter().enumerate() {
-        let radius = node.radius + 5.0;
-        let cx = w / 2.0 + node.x;
-        let cy = H / 2.0 + node.y;
+        let radius = node.radius * zoom + 5.0;
+        let cx = screen_x(node.x);
+        let cy = screen_y(node.y);
         root = root.child(
             el().key(format!("graph-node-drag-{index}"))
                 .role("button")
                 .label(format!("Drag {}", node.title))
+                .help(node.title.clone())
                 .cursor(rune::Cursor::Pointer)
                 .size(radius * 2.0, radius * 2.0)
                 .absolute(cx - radius, cy - radius)
@@ -524,38 +768,85 @@ fn force_graph(nodes: &[GNode], links: &[GLink], width: f32, t: AwTheme) -> El {
                         rune::Phase::Down => {
                             if let Some(node) = s.pages.graph.nodes.get(index) {
                                 s.pages.graph.drag_origin = Some((index, node.x, node.y));
-                            }
-                        }
-                        rune::Phase::Move => {
-                            if let Some((origin_index, origin_x, origin_y)) =
-                                s.pages.graph.drag_origin
-                                && origin_index == index
-                                && let Some(node) = s.pages.graph.nodes.get_mut(index)
-                            {
-                                let x = origin_x + drag.dx;
-                                let y = origin_y + drag.dy;
-                                node.x = x.clamp(-w / 2.0 + node.radius, w / 2.0 - node.radius);
-                                node.y = y.clamp(-H / 2.0 + node.radius, H / 2.0 - node.radius);
+                                s.pages.graph.physics_alpha = s.pages.graph.physics_alpha.max(0.3);
                                 tx.instant();
                             }
                         }
-                        rune::Phase::Up => {
-                            if drag.cancelled()
-                                && let Some((origin_index, origin_x, origin_y)) =
-                                    s.pages.graph.drag_origin
+                        rune::Phase::Move => {
+                            let state = &mut s.pages.graph;
+                            if let Some((origin_index, origin_x, origin_y)) = state.drag_origin
                                 && origin_index == index
-                                && let Some(node) = s.pages.graph.nodes.get_mut(index)
+                            {
+                                if let Some(node) = state.nodes.get_mut(index) {
+                                    node.x = origin_x + drag.dx / zoom;
+                                    node.y = origin_y + drag.dy / zoom;
+                                    node.vx = 0.0;
+                                    node.vy = 0.0;
+                                }
+                                reheat_physics(
+                                    &mut state.nodes,
+                                    &state.links,
+                                    Some(index),
+                                    &mut state.physics_alpha,
+                                    2,
+                                );
+                                tx.instant();
+                                tx.wake_after(std::time::Duration::from_millis(16));
+                                tx.request_poll();
+                            }
+                        }
+                        rune::Phase::Up => {
+                            let state = &mut s.pages.graph;
+                            if drag.cancelled()
+                                && let Some((origin_index, origin_x, origin_y)) = state.drag_origin
+                                && origin_index == index
+                                && let Some(node) = state.nodes.get_mut(index)
                             {
                                 node.x = origin_x;
                                 node.y = origin_y;
+                                node.vx = 0.0;
+                                node.vy = 0.0;
+                                state.physics_alpha = 0.0;
+                            } else {
+                                // A release removes the pin but leaves alpha warm. The short burst
+                                // gives immediate neighbor separation; `poll_graph_physics` can
+                                // continue the same state at frame rate when centrally wired.
+                                reheat_physics(
+                                    &mut state.nodes,
+                                    &state.links,
+                                    None,
+                                    &mut state.physics_alpha,
+                                    8,
+                                );
+                                tx.wake_after(std::time::Duration::from_millis(16));
+                                tx.request_poll();
                             }
-                            s.pages.graph.drag_origin = None;
+                            state.drag_origin = None;
+                            tx.instant();
                         }
                     },
                 ),
         );
     }
-    root
+    root.on_wheel(move |s: &mut AppState, ev, tx: &mut Tx| {
+        let factor = if ev.dy < 0.0 { 1.18 } else { 0.86 };
+        let state = &mut s.pages.graph;
+        let (next_zoom, next_pan_x, next_pan_y) = zoom_camera(
+            state.zoom,
+            state.pan_x,
+            state.pan_y,
+            ev.x,
+            ev.y,
+            w / 2.0,
+            H / 2.0,
+            factor,
+        );
+        state.zoom = next_zoom;
+        state.pan_x = next_pan_x;
+        state.pan_y = next_pan_y;
+        tx.instant();
+        true
+    })
 }
 
 fn input_shell(child: El, t: AwTheme) -> El {
@@ -829,7 +1120,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             let graph_frame = el()
                 .key("graph-width-frame")
                 .w_full()
-                .child(force_graph(&nodes, &links, width, t))
+                .child(force_graph(
+                    &nodes,
+                    &links,
+                    width,
+                    state.zoom,
+                    state.pan_x,
+                    state.pan_y,
+                    t,
+                ))
                 .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
                     if (s.pages.graph.graph_width - w).abs() > 0.5 {
                         s.pages.graph.graph_width = w;
@@ -921,5 +1220,98 @@ mod tests {
         assert_eq!(nodes.len(), 2);
         assert_eq!(links.len(), 2);
         assert!(links.iter().all(|link| link.value == 1));
+    }
+
+    fn physics_node(x: f32, y: f32, radius: f32) -> GNode {
+        GNode {
+            label: "node".into(),
+            title: "node".into(),
+            color: Color::WHITE,
+            seconds: 0.0,
+            radius,
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+        }
+    }
+
+    #[test]
+    fn phyllotaxis_and_baked_layout_are_deterministic() {
+        assert_eq!(phyllotaxis_position(0), phyllotaxis_position(0));
+        assert_ne!(phyllotaxis_position(0), phyllotaxis_position(1));
+
+        let events = vec![
+            (event_at(0, 10), vec!["A".into()]),
+            (event_at(10, 10), vec!["B".into()]),
+            (event_at(20, 10), vec!["C".into()]),
+            (event_at(30, 10), vec!["A".into()]),
+        ];
+        let (mut a_nodes, a_links) = generate_graph(&events, 3, false, &[]);
+        let (mut b_nodes, b_links) = generate_graph(&events, 3, false, &[]);
+        layout_graph(&mut a_nodes, &a_links, 640.0);
+        layout_graph(&mut b_nodes, &b_links, 640.0);
+        for (a, b) in a_nodes.iter().zip(&b_nodes) {
+            assert_eq!(a.x.to_bits(), b.x.to_bits());
+            assert_eq!(a.y.to_bits(), b.y.to_bits());
+        }
+    }
+
+    #[test]
+    fn reheated_link_moves_neighbor_but_not_pinned_node() {
+        let mut nodes = vec![physics_node(0.0, 0.0, 2.0), physics_node(100.0, 0.0, 2.0)];
+        let links = vec![GLink {
+            source: 0,
+            target: 1,
+            value: 20,
+        }];
+        let before = nodes[1].x;
+        let mut alpha = 0.3;
+        alpha = simulation_tick(&mut nodes, &links, Some(0), alpha);
+        assert_eq!(nodes[0].x, 0.0);
+        assert_eq!(nodes[0].y, 0.0);
+        assert!(
+            nodes[1].vx < 0.0 || nodes[1].x < before,
+            "neighbor did not react: x={} vx={}",
+            nodes[1].x,
+            nodes[1].vx
+        );
+        assert!((alpha - 0.3).abs() < 0.0001);
+    }
+
+    #[test]
+    fn collision_overlap_pushes_unpinned_neighbor() {
+        let mut nodes = vec![physics_node(0.0, 0.0, 10.0), physics_node(10.0, 0.0, 10.0)];
+        let before = nodes[1].x;
+        simulation_tick(&mut nodes, &[], Some(0), 0.3);
+        assert!(
+            nodes[1].vx > 0.0 || nodes[1].x > before,
+            "collision did not push neighbor: x={} vx={}",
+            nodes[1].x,
+            nodes[1].vx
+        );
+        assert_eq!((nodes[0].x, nodes[0].y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn zoom_camera_keeps_world_point_under_pointer() {
+        let pointer = [210.0, 130.0];
+        let center = [320.0, 200.0];
+        let (z0, px0, py0) = (1.4, 30.0, -20.0);
+        let world_x = (pointer[0] - center[0] - px0) / z0;
+        let world_y = (pointer[1] - center[1] - py0) / z0;
+        let (z1, px1, py1) = zoom_camera(
+            z0, px0, py0, pointer[0], pointer[1], center[0], center[1], 1.2,
+        );
+        assert!((center[0] + px1 + world_x * z1 - pointer[0]).abs() < 0.001);
+        assert!((center[1] + py1 + world_y * z1 - pointer[1]).abs() < 0.001);
+    }
+
+    #[test]
+    fn upstream_link_strength_matches_transition_threshold() {
+        assert_eq!(upstream_link_strength(1), 0.01);
+        assert_eq!(upstream_link_strength(9), 0.01);
+        assert!((upstream_link_strength(10) - (1.0f32 / 12.0).sqrt()).abs() < 0.0001);
+        assert!(upstream_link_strength(100) < upstream_link_strength(10));
     }
 }
