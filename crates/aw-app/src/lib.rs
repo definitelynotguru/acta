@@ -757,6 +757,25 @@ pub(crate) fn resolved_theme_dark(setting: &str, system_dark: bool) -> bool {
     }
 }
 
+pub(crate) fn route_uses_full_container(route: &Route) -> bool {
+    matches!(route, Route::Timeline | Route::Trends { .. })
+}
+
+/// Resolve upstream's contentWidth setting to the outer content max width.
+/// Automatic mode (`0`) preserves Bootstrap's normal 1140px container while
+/// full-container routes remain fluid. Invalid persisted values fall back to
+/// automatic rather than clamping user data into a valid but unintended width.
+pub(crate) fn resolved_content_width(setting: f64, full_container: bool) -> Option<f32> {
+    let valid_custom = setting.fract() == 0.0 && (600.0..=2400.0).contains(&setting);
+    if valid_custom {
+        Some(setting as f32)
+    } else if full_container {
+        None
+    } else {
+        Some(1140.0)
+    }
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
     shell::shell(s, cx, theme(resolved_theme_dark(&setting, cx.system_dark())))
@@ -953,8 +972,8 @@ pub fn spec() -> AppSpec<AppState> {
 mod tests {
     use super::{
         AppState, category_navigation_guard_needed, configured_landing_route,
-        next_visible_clock_wake, resolved_theme_dark, unsaved_category_close_response,
-        visible_clock_slot,
+        next_visible_clock_wake, resolved_content_width, resolved_theme_dark,
+        unsaved_category_close_response, visible_clock_slot,
     };
     use crate::routes::Route;
 
@@ -1055,6 +1074,16 @@ mod tests {
             state.pages.query.query_code.text,
             crate::pages::query::DEFAULT_QUERY
         );
+    }
+
+    #[test]
+    fn content_width_uses_route_defaults_in_automatic_mode() {
+        assert_eq!(resolved_content_width(0.0, false), Some(1140.0));
+        assert_eq!(resolved_content_width(0.0, true), None);
+        assert_eq!(resolved_content_width(900.0, false), Some(900.0));
+        assert_eq!(resolved_content_width(900.0, true), Some(900.0));
+        assert_eq!(resolved_content_width(599.0, false), Some(1140.0));
+        assert_eq!(resolved_content_width(900.5, false), Some(1140.0));
     }
 
     #[test]
