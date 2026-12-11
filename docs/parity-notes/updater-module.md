@@ -16,7 +16,8 @@
 - macOS `.app` replacement extracts a verified tarball, moves the current bundle aside as a backup, copies the replacement, and restores the backup on failure;
 - AppImage replacement atomically writes a sibling executable and renames it over the target;
 - raw AppImage artifacts and `.tar.gz` artifacts containing exactly one `.AppImage` are accepted, with executable permission preservation;
-- deb/rpm bytes are magic-validated and installed through the upstream privilege chain: `pkexec`, zenity/kdialog plus `sudo -S`, then terminal `sudo`.
+- deb/rpm bytes are magic-validated and installed through the upstream privilege chain: `pkexec`, zenity/kdialog plus `sudo -S`, then terminal `sudo`;
+- Windows exe/MSI and zipped NSIS/MSI artifacts are extracted as needed and launched through `ShellExecuteW` with upstream passive-install/restart argument escaping, after which the running process exits so the installer owns the update.
 
 `crates/aw-app/src/updater_ui.rs` wires the Rune shell flow: one-shot startup check, automatic download notification or manual prompt, the small always-on-top progress window, installing/ready/error states, and an explicit restart action through Rune relaunch. Install completion never restarts automatically, matching aw-tauri's user-visible confirmation flow.
 
@@ -40,10 +41,10 @@ Development/portable builds with no public key are ineligible for self-update. T
 ## Remaining gaps
 
 - No release-signing key generation/storage or release publication workflow exists yet. Until that exists, packaged builds cannot safely enable the updater.
-- Windows NSIS/MSI execution intentionally returns explicit unsupported errors. Tauri's implementation includes zip extraction, ShellExecute argument escaping, process exit, and installer-managed restart behavior that still needs platform validation rather than untested guesses.
+- Windows NSIS/MSI execution is compile-checked for `x86_64-pc-windows-msvc` but not runtime-validated on a real Windows installation because this machine is macOS.
 - Linux deb/rpm installation is implemented but has not been runtime-validated on real Debian/RPM systems because this machine is macOS.
 - macOS admin-permission fallback for bundles not writable by the user is not implemented; replacement failure is surfaced in the updater error state.
-- Windows restart behavior has an upstream ambiguity: aw-tauri copy says restart is manual, while parts of the plugin's Windows path exit after launching installers. Acta currently uses explicit user-confirmed relaunch after a successful install.
+- Windows restart behavior intentionally follows the underlying Tauri plugin rather than aw-tauri's contradictory copy: after a successful installer handoff the process exits and installer arguments request relaunch. On macOS/Linux, successful replacement returns to the progress UI and restart is explicit.
 - Research-update keys/endpoints remain packaging-time inputs and are not yet part of Acta's release process.
 - The updater window is a close Rune-native approximation of aw-tauri's 420x240 progress UI, not a pixel-verified replica.
 
@@ -52,7 +53,7 @@ Development/portable builds with no public key are ineligible for self-update. T
 Latest focused validation:
 
 - 33 updater core/runtime/UI tests passed;
-- 7 installer tests passed, including macOS bundle replacement, AppImage replacement/permissions/tarball extraction, and Linux package validation;
+- 8 installer tests passed, including macOS bundle replacement, AppImage replacement/permissions/tarball extraction, Linux package validation, and Windows artifact detection; a minimal crate containing the exact installer module also passed `cargo check --target x86_64-pc-windows-msvc`;
 - route/landing-page tests passed 4/4.
 
 The updater is compiled into `aw-app`; earlier notes about it being a standalone unintegrated module are obsolete.

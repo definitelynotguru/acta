@@ -222,6 +222,269 @@ fn install_with_sudo_password(
     Ok(status.success())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowsArtifactBytes {
+    Zip,
+    NsisExe,
+    Msi,
+    Invalid,
+}
+
+pub fn windows_artifact_bytes(bytes: &[u8]) -> WindowsArtifactBytes {
+    if bytes.starts_with(b"PK\x03\x04") {
+        WindowsArtifactBytes::Zip
+    } else if bytes.starts_with(b"MZ") {
+        WindowsArtifactBytes::NsisExe
+    } else if bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        WindowsArtifactBytes::Msi
+    } else {
+        WindowsArtifactBytes::Invalid
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_install {
+    use super::{windows_artifact_bytes, InstallError, WindowsArtifactBytes};
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
+    use std::io::{Cursor, Write};
+    use std::path::PathBuf;
+    use windows_sys::w;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOW};
+
+    enum WindowsUpdaterType {
+        Nsis { path: PathBuf },
+        Msi { path: PathBuf },
+    }
+
+    trait PathExt {
+        fn wrap_in_quotes(&self) -> Self;
+    }
+
+    impl PathExt for PathBuf {
+        fn wrap_in_quotes(&self) -> Self {
+            let mut path = OsString::from("\"");
+            path.push(self.as_os_str());
+            path.push("\"");
+            PathBuf::from(path)
+        }
+    }
+
+    fn encode_wide(string: impl AsRef<OsStr>) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        string
+            .as_ref()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    // Adapted from tauri-plugin-updater, itself adapted from Rust's Windows
+    // argument escaping. `/` additionally forces quoting because NSIS treats
+    // it as the start of an installer flag.
+    fn escape_nsis_current_exe_arg(arg: impl AsRef<OsStr>) -> OsString {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let arg = arg.as_ref();
+        let mut cmd: Vec<u16> = Vec::new();
+        let quote = arg
+            .as_encoded_bytes()
+            .iter()
+            .any(|c| *c == b' ' || *c == b'\t' || *c == b'/')
+            || arg.is_empty();
+        if quote {
+            cmd.push('"' as u16);
+        }
+        let mut backslashes = 0usize;
+        for x in arg.encode_wide() {
+            if x == '\\' as u16 {
+                backslashes += 1;
+            } else {
+                if x == '"' as u16 {
+                    cmd.extend((0..=backslashes).map(|_| '\\' as u16));
+                }
+                backslashes = 0;
+            }
+            cmd.push(x);
+        }
+        if quote {
+            cmd.extend((0..backslashes).map(|_| '\\' as u16));
+            cmd.push('"' as u16);
+        }
+        OsString::from_wide(&cmd)
+    }
+
+    fn escape_msi_property_arg(arg: impl AsRef<OsStr>) -> String {
+        let mut arg = arg.as_ref().to_string_lossy().to_string();
+        if arg.is_empty() {
+            return "\"\"\"\"".to_string();
+        }
+        if !arg.contains(' ') && !arg.contains('"') {
+            return arg;
+        }
+        if arg.contains('"') {
+            arg = arg.replace('"', r#""""""#);
+        }
+        if arg.starts_with('-') {
+            if let Some((a1, a2)) = arg.split_once('=') {
+                format!("{a1}=\"\"{a2}\"\"")
+            } else {
+                format!("\"\"{arg}\"\"")
+            }
+        } else {
+            format!("\"\"{arg}\"\"")
+        }
+    }
+
+    fn io_error(action: &'static str, err: impl std::fmt::Display) -> InstallError {
+        InstallError::CommandFailed {
+            action,
+            message: err.to_string(),
+        }
+    }
+
+    fn make_temp_dir() -> Result<PathBuf, InstallError> {
+        Ok(tempfile::Builder::new()
+            .prefix("acta-updater-")
+            .tempdir()
+            .map_err(|err| io_error("create Windows updater directory", err))?
+            .keep())
+    }
+
+    fn write_to_temp(bytes: &[u8], extension: &str) -> Result<PathBuf, InstallError> {
+        let temp_dir = make_temp_dir()?;
+        let path = temp_dir.join(format!("acta-installer{extension}"));
+        let mut file = fs::File::create(&path)
+            .map_err(|err| io_error("create Windows installer file", err))?;
+        file.write_all(bytes)
+            .map_err(|err| io_error("write Windows installer file", err))?;
+        Ok(path)
+    }
+
+    fn extract_zip(bytes: &[u8]) -> Result<WindowsUpdaterType, InstallError> {
+        let temp_dir = make_temp_dir()?;
+        let mut extractor = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|err| io_error("read Windows installer zip", err))?;
+        extractor
+            .extract(&temp_dir)
+            .map_err(|err| io_error("extract Windows installer zip", err))?;
+        for entry in fs::read_dir(&temp_dir)
+            .map_err(|err| io_error("read extracted Windows installer directory", err))?
+        {
+            let path = entry
+                .map_err(|err| io_error("read extracted Windows installer entry", err))?
+                .path();
+            match path.extension().and_then(OsStr::to_str) {
+                Some("exe") => return Ok(WindowsUpdaterType::Nsis { path }),
+                Some("msi") => {
+                    return Ok(WindowsUpdaterType::Msi {
+                        path: path.wrap_in_quotes(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Err(InstallError::InvalidArtifact(
+            "Windows zip contains no .exe or .msi installer",
+        ))
+    }
+
+    fn extract(bytes: &[u8]) -> Result<WindowsUpdaterType, InstallError> {
+        match windows_artifact_bytes(bytes) {
+            WindowsArtifactBytes::Zip => extract_zip(bytes),
+            WindowsArtifactBytes::NsisExe => Ok(WindowsUpdaterType::Nsis {
+                path: write_to_temp(bytes, ".exe")?,
+            }),
+            WindowsArtifactBytes::Msi => Ok(WindowsUpdaterType::Msi {
+                path: write_to_temp(bytes, ".msi")?.wrap_in_quotes(),
+            }),
+            WindowsArtifactBytes::Invalid => Err(InstallError::InvalidArtifact(
+                "Windows artifact is not a zip, exe, or msi",
+            )),
+        }
+    }
+
+    fn updater_parameters(updater_type: &WindowsUpdaterType) -> OsString {
+        let current_args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        match updater_type {
+            WindowsUpdaterType::Nsis { .. } => {
+                let mut installer_args: Vec<&OsStr> = vec![OsStr::new("/P"), OsStr::new("/UPDATE")];
+                let escaped_args = current_args
+                    .iter()
+                    .map(escape_nsis_current_exe_arg)
+                    .collect::<Vec<_>>();
+                installer_args.push(OsStr::new("/R"));
+                installer_args.push(OsStr::new("/ARGS"));
+                installer_args.extend(escaped_args.iter().map(OsString::as_os_str));
+                installer_args.join(OsStr::new(" "))
+            }
+            WindowsUpdaterType::Msi { path, .. } => {
+                let launch_args = format!(
+                    "LAUNCHAPPARGS=\"{}\"",
+                    current_args
+                        .iter()
+                        .map(escape_msi_property_arg)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                let installer_args: Vec<&OsStr> = vec![
+                    OsStr::new("/i"),
+                    path.as_os_str(),
+                    OsStr::new("/passive"),
+                    OsStr::new("/promptrestart"),
+                    OsStr::new("AUTOLAUNCHAPP=True"),
+                    OsStr::new(&launch_args),
+                ];
+                installer_args.join(OsStr::new(" "))
+            }
+        }
+    }
+
+    pub fn install(bytes: &[u8]) -> Result<(), InstallError> {
+        let updater_type = extract(bytes)?;
+        let file = match &updater_type {
+            WindowsUpdaterType::Nsis { path } => path.as_os_str().to_os_string(),
+            WindowsUpdaterType::Msi { .. } => std::env::var("SYSTEMROOT").as_ref().map_or_else(
+                |_| OsString::from("msiexec.exe"),
+                |p| OsString::from(format!("{p}\\System32\\msiexec.exe")),
+            ),
+        };
+        let parameters = updater_parameters(&updater_type);
+        let file_wide = encode_wide(file);
+        let parameters_wide = encode_wide(parameters);
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                w!("open"),
+                file_wide.as_ptr(),
+                parameters_wide.as_ptr(),
+                std::ptr::null(),
+                SW_SHOW,
+            )
+        };
+        if result as isize <= 32 {
+            return Err(io_error(
+                "launch Windows installer",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        // Tauri exits after successfully handing ownership to the installer:
+        // the running executable must not keep the installation target open.
+        std::process::exit(0);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_windows_update(bytes: &[u8]) -> Result<(), InstallError> {
+    windows_install::install(bytes)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_windows_update(_bytes: &[u8]) -> Result<(), InstallError> {
+    Err(InstallError::Unsupported(
+        "Windows installer execution is only available on Windows",
+    ))
+}
+
 pub fn install_verified_download(
     download: &VerifiedDownload,
     current_executable: &Path,
@@ -236,12 +499,9 @@ pub fn install_verified_download(
             let payload = appimage_payload(&download.bytes)?;
             replace_appimage(&payload, target)
         }
-        InstallMethod::RunNsisInstaller => Err(InstallError::Unsupported(
-            "Windows NSIS installer execution is not implemented",
-        )),
-        InstallMethod::RunMsiInstaller => Err(InstallError::Unsupported(
-            "Windows MSI installer execution is not implemented",
-        )),
+        InstallMethod::RunNsisInstaller | InstallMethod::RunMsiInstaller => {
+            install_windows_update(&download.bytes)
+        }
         InstallMethod::SystemPackageManager => install_linux_package(
             &download.bytes,
             download.install_plan.artifact_kind,
@@ -577,6 +837,26 @@ mod tests {
         assert!(!is_deb_package(b"not-a-deb"));
         assert!(is_rpm_package(b"\xed\xab\xee\xdbrest"));
         assert!(!is_rpm_package(b"not-an-rpm"));
+    }
+
+    #[test]
+    fn windows_artifact_magic_distinguishes_zip_nsis_and_msi() {
+        assert_eq!(
+            windows_artifact_bytes(b"PK\x03\x04rest"),
+            WindowsArtifactBytes::Zip
+        );
+        assert_eq!(
+            windows_artifact_bytes(b"MZrest"),
+            WindowsArtifactBytes::NsisExe
+        );
+        assert_eq!(
+            windows_artifact_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1rest"),
+            WindowsArtifactBytes::Msi
+        );
+        assert_eq!(
+            windows_artifact_bytes(b"unknown"),
+            WindowsArtifactBytes::Invalid
+        );
     }
 
     #[test]
