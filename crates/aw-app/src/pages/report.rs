@@ -203,6 +203,7 @@ struct PreparedReport {
 }
 
 fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
+    let locale = crate::effective_locale(s);
     let state = &s.pages.report;
     let Some(core) = s.core_ready() else {
         return Err(crate::i18n::tr(&crate::effective_locale(s), "common.requestFailed").into());
@@ -214,7 +215,7 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
         .cloned()
         .unwrap_or_default();
     let Some((window_bucket, afk_bucket)) = host_buckets(core, &host) else {
-        return Err("No window-watcher bucket found for the selected host.".into());
+        return Err(crate::i18n::tr(&locale, "report.noWindowBucket").into());
     };
     let (fallback_start, fallback_end) = local_day_range(Local::now());
     let start = parse_day(&state.start.text, false).unwrap_or(fallback_start);
@@ -228,7 +229,7 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
     let (rules_value, filter_paths) = if state.mode_index == 1 {
         let pattern = state.pattern.text.trim().to_string();
         if pattern.is_empty() {
-            return Err("Choose a category or enter a regular expression.".into());
+            return Err(crate::i18n::tr(&locale, "report.chooseCategory").into());
         }
         (
             json!([[["searched"], {"type":"regex","regex":pattern}]]),
@@ -258,7 +259,7 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
             })
             .collect::<Vec<_>>();
         if selected.is_empty() {
-            return Err("Choose a category or enter a regular expression.".into());
+            return Err(crate::i18n::tr(&locale, "report.chooseCategory").into());
         }
         let rules = selected
             .iter()

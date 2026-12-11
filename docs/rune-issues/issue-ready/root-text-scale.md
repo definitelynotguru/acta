@@ -1,3 +1,5 @@
+> Status: superseded in current Rune `dev` by `Cx::system_text_scale()` and `Kit::with_text_scale(...)`. This is the historical pinned-revision draft.
+
 # Issue: no app-local root text scale independent of page zoom
 
 ## Summary

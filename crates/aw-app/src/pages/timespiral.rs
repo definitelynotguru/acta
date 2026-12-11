@@ -381,7 +381,7 @@ fn timespiral_shape(
     let height = width;
     let Some((events, scales)) = spiral_model(events, width) else {
         return el().w_full().h(80.0).center().child(
-            text("No events in the selected period.")
+            text(crate::i18n::tr(locale, "timespiral.noEvents"))
                 .font(type_::BODY)
                 .color(t.text_muted),
         );
@@ -757,7 +757,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
         if let Some(error) = &s.pages.timespiral.error {
             root = root.child(
-                warning_alert(format!("Could not load timespiral events: {error}"), t).mt(8.0),
+                warning_alert(
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "timespiral.loadError"),
+                        &[("error", error.as_str())],
+                    ),
+                    t,
+                )
+                .mt(8.0),
             );
         }
         if s.pages.timespiral.loader.is_pending() {
@@ -768,7 +775,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .mt(8.0)
                     .child(text("◌").font(type_::BODY).color(t.text_muted))
                     .child(
-                        text("Loading timespiral events…")
+                        text(crate::i18n::tr(&locale, "timespiral.loading"))
                             .font(type_::LABEL)
                             .color(t.text_muted),
                     ),

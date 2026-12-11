@@ -1,3 +1,5 @@
+> Status: filed upstream as [anomalyco/rune#6476](https://github.com/anomalyco/rune/issues/6476). This is the historical pinned-revision draft.
+
 # Issue: no proportional positioning for out-of-flow children
 
 ## Summary

@@ -272,11 +272,11 @@ pub(crate) fn apply_views_reload_answer(
 /// Small busy label shown while a views save/reload worker is in flight; the
 /// `saving` flag already inertly guards every conflicting control, matching
 /// how upstream's awaited save/discard blocks further editing.
-fn busy_text(state: &super::State, t: AwTheme) -> El {
+fn busy_text(state: &super::State, locale: &str, t: AwTheme) -> El {
     let label = if state.views_save_loader.is_pending() {
-        "Saving…"
+        crate::i18n::tr(locale, "activityView.saving")
     } else if state.views_reload_loader.is_pending() {
-        "Reloading…"
+        crate::i18n::tr(locale, "activityView.reloading")
     } else {
         ""
     };
@@ -907,11 +907,14 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         .center()
         .child(canvas(shape.view_box(SIZE, SIZE)).size(SIZE, SIZE))
         .child(
-            text("Window activity by time of day")
-                .font(type_::LABEL)
-                .color(t.text_muted)
-                .align(Align::Center)
-                .w_full(),
+            text(crate::i18n::tr(
+                data.locale,
+                "ui.sunburstClock.windowActivityByTimeOfDay",
+            ))
+            .font(type_::LABEL)
+            .color(t.text_muted)
+            .align(Align::Center)
+            .w_full(),
         )
 }
 
@@ -1398,18 +1401,26 @@ fn custom_vis_body(element: &ViewElement, data: &ActivityData<'_>, t: AwTheme) -
         .w_full()
         .gap(6.0)
         .child(text(title).font(type_::H5).color(t.text))
-        .child(text(format!("Watcher: {watcher}")).font(type_::BODY).color(t.text_muted))
+        .child(
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(data.locale, "ui.activity.customVisualizationWatcher"),
+                &[("watcher", watcher)],
+            ))
+            .font(type_::BODY)
+            .color(t.text_muted),
+        )
         .child(warning(
-            "Custom visualizations are server-hosted HTML pages. This native shell cannot embed the upstream iframe.",
+            crate::i18n::tr(data.locale, "ui.activity.customVisualizationIframeNote"),
             t,
         ))
         .child({
             let open_link = link.clone();
-            text("Open custom visualization in browser")
+            let open_label = crate::i18n::tr(data.locale, "ui.activity.openCustomVisualization");
+            text(open_label)
                 .font(type_::BODY)
                 .color(t.primary)
                 .role("link")
-                .label("Open custom visualization in browser")
+                .label(open_label)
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
@@ -1418,7 +1429,13 @@ fn custom_vis_body(element: &ViewElement, data: &ActivityData<'_>, t: AwTheme) -
                     let _ = tx.open_url(&open_link);
                 })
         })
-        .child(text(link).font(META_SMALL).color(t.text_muted).wrap().w_full())
+        .child(
+            text(link)
+                .font(META_SMALL)
+                .color(t.text_muted)
+                .wrap()
+                .w_full(),
+        )
 }
 
 fn missing(kind: &str, locale: &str, t: AwTheme) -> El {
@@ -1546,7 +1563,10 @@ fn visualization_body(
             bucket_data_body(element, view_id, index, data, state, t, kit, overlays)
         }
         _ => warning(
-            format!("Unknown visualization type \"{}\".", element.kind),
+            crate::i18n::interpolate(
+                crate::i18n::tr(data.locale, "ui.activity.unknownVisualization"),
+                &[("type", element.kind.as_str())],
+            ),
             t,
         ),
     }
@@ -1739,14 +1759,16 @@ pub fn render_activity_view(
     }
     if view.elements.is_empty() {
         out = out.child(
-            text(format!(
-                "\"{}\" has no visualizations yet.{}",
-                view.name,
-                if editing {
-                    " Use Add visualization below."
-                } else {
-                    " Use Edit view to add some."
-                }
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(
+                    data.locale,
+                    if editing {
+                        "activity.emptyViewEdit"
+                    } else {
+                        "activity.emptyViewView"
+                    },
+                ),
+                &[("name", view.name.as_str())],
             ))
             .font(type_::BODY)
             .color(t.text_muted)
@@ -1891,7 +1913,7 @@ pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El
         .center_y()
         .gap(8.0)
         .child(spacer())
-        .child(busy_text(state, t))
+        .child(busy_text(state, locale, t))
         .child(action_button(
             "empty-view-save",
             crate::i18n::tr(locale, "activityView.save"),
@@ -1938,7 +1960,7 @@ pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El
             },
         ));
     out.child(buttons).child(
-        text("Restore defaults is not saved until you click Save.")
+        text(crate::i18n::tr(locale, "activityView.restoreUnsavedNote"))
             .font(META_SMALL)
             .color(t.text_muted),
     )
@@ -1996,7 +2018,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             )
             .child(name_input)
             .child(spacer())
-            .child(busy_text(state, t))
+            .child(busy_text(state, locale, t))
             .child(action_button(
                 format!("view-save-{}", view.id),
                 crate::i18n::tr(locale, "activityView.save"),
@@ -2016,7 +2038,9 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                         .find(|view| view.id == view_id)
                         .is_some_and(|view| view.name.trim().is_empty());
                     if name_empty {
-                        s.pages.activity.save_error = "View name is missing".into();
+                        s.pages.activity.save_error =
+                            crate::i18n::tr(&crate::effective_locale(s), "activity.errMissingName")
+                                .into();
                         return;
                     }
                     start_save_views(s, ViewsSaveKind::Edit);
@@ -2073,7 +2097,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                 },
             ));
         let mut out = col().w_full().child(buttons).child(danger_row).child(
-            text("Layout changes, Restore defaults and Remove are not saved until you click Save.")
+            text(crate::i18n::tr(locale, "activityView.unsavedChangesNote"))
                 .font(META_SMALL)
                 .color(t.text_muted)
                 .mt(4.0),
@@ -2130,7 +2154,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                             ))
                             .child(action_button(
                                 format!("cancel-remove-{}", view.id),
-                                crate::i18n::tr(locale, "activityView.cancel"),
+                                "Cancel",
                                 t.surface,
                                 t.text,
                                 t.border,
@@ -2221,7 +2245,7 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
                 .child(input_box(
                     "new-view-name".into(),
                     &state.new_view_name,
-                    "My view",
+                    crate::i18n::tr(locale, "activity.viewNamePlaceholder"),
                     280.0,
                     t,
                     |s: &mut AppState| &mut s.pages.activity.new_view_name,
@@ -2230,10 +2254,10 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
         .child(
             row()
                 .gap(8.0)
-                .child(busy_text(state, t))
+                .child(busy_text(state, locale, t))
                 .child(action_button(
                     "new-view-create",
-                    "Create",
+                    crate::i18n::tr(locale, "activity.create"),
                     rgb(25, 135, 84),
                     Color::WHITE,
                     rgb(25, 135, 84),
@@ -2372,8 +2396,11 @@ pub fn custom_vis_panel(
                             let watcher = s.pages.activity.custom_vis_watcher.text.clone();
                             let title = s.pages.activity.custom_vis_title.text.clone();
                             let Some(index) = s.pages.activity.custom_vis_pending_element else {
-                                s.pages.activity.custom_vis_error =
-                                    "No visualization is waiting for custom settings.".into();
+                                s.pages.activity.custom_vis_error = crate::i18n::tr(
+                                    &crate::effective_locale(s),
+                                    "ui.activity.noPendingVisualization",
+                                )
+                                .into();
                                 return;
                             };
                             if watcher.trim().is_empty() || title.trim().is_empty() {
@@ -2405,7 +2432,7 @@ pub fn custom_vis_panel(
                 ))
                 .child(action_button(
                     "custom-vis-cancel",
-                    crate::i18n::tr(locale, "activityView.cancel"),
+                    "Cancel",
                     t.surface,
                     t.text,
                     t.border,

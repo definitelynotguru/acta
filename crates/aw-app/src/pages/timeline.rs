@@ -342,15 +342,28 @@ pub(crate) fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
     }
 }
 
-fn parse_edit_datetime(text: &str) -> Result<DateTime<Utc>, String> {
+fn parse_edit_datetime(
+    text: &str,
+    invalid_datetime: &'static str,
+) -> Result<DateTime<Utc>, String> {
     DateTime::parse_from_rfc3339(text.trim())
         .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|err| format!("Invalid datetime \"{text}\": {err}"))
+        .map_err(|err| {
+            let error = err.to_string();
+            crate::i18n::interpolate(
+                invalid_datetime,
+                &[("text", text), ("error", error.as_str())],
+            )
+        })
 }
 
-fn build_edit_event(draft: &EditDraft) -> Result<Event, String> {
-    let start = parse_edit_datetime(&draft.start.text)?;
-    let end = parse_edit_datetime(&draft.end.text)?;
+fn build_edit_event(
+    draft: &EditDraft,
+    invalid_datetime: &'static str,
+    invalid_number: &'static str,
+) -> Result<Event, String> {
+    let start = parse_edit_datetime(&draft.start.text, invalid_datetime)?;
+    let end = parse_edit_datetime(&draft.end.text, invalid_datetime)?;
     let duration = end - start;
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
@@ -362,12 +375,16 @@ fn build_edit_event(draft: &EditDraft) -> Result<Event, String> {
                     text.trim()
                         .parse::<f64>()
                         .map(|value| serde_json::json!(value))
-                        .map_err(|_| format!("Invalid number for {key}"))?
+                        .map_err(|_| {
+                            crate::i18n::interpolate(invalid_number, &[("key", key.as_str())])
+                        })?
                 } else {
                     text.trim()
                         .parse::<i64>()
                         .map(|value| serde_json::json!(value))
-                        .map_err(|_| format!("Invalid number for {key}"))?
+                        .map_err(|_| {
+                            crate::i18n::interpolate(invalid_number, &[("key", key.as_str())])
+                        })?
                 }
             }
             serde_json::Value::String(_) => serde_json::Value::String(text),
@@ -433,6 +450,8 @@ fn editor_text_input(
 }
 
 fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme, locale: &str) -> El {
+    let invalid_datetime = crate::i18n::tr(locale, "ui.eventEditor.invalidDatetime");
+    let invalid_number = crate::i18n::tr(locale, "ui.eventEditor.invalidNumber");
     let mut rows = col().px(16.0).py(12.0).gap(6.0);
     if let Some(error) = &draft.error {
         let retry_bucket_id = draft.bucket_id.clone();
@@ -474,7 +493,7 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme, locale: &str
                 .gap(8.0)
                 .child(text("◌").font(type_::BODY).color(t.text_muted))
                 .child(
-                    text("Applying event mutation…")
+                    text(crate::i18n::tr(locale, "ui.timeline.applyingMutation"))
                         .font(type_::LABEL)
                         .color(t.text_muted),
                 ),
@@ -560,8 +579,8 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme, locale: &str
             )),
     );
     if let (Ok(start), Ok(end)) = (
-        parse_edit_datetime(&draft.start.text),
-        parse_edit_datetime(&draft.end.text),
+        parse_edit_datetime(&draft.start.text, invalid_datetime),
+        parse_edit_datetime(&draft.end.text, invalid_datetime),
     ) {
         rows = rows.child(
             row()
@@ -721,7 +740,7 @@ fn timeline_editor_modal(draft: &EditDraft, busy: bool, t: AwTheme, locale: &str
                         let Some(draft) = s.pages.timeline.edit.clone() else {
                             return;
                         };
-                        match build_edit_event(&draft) {
+                        match build_edit_event(&draft, invalid_datetime, invalid_number) {
                             Ok(event) => {
                                 let bucket_id = draft.bucket_id.clone();
                                 start_edit_mutation(
@@ -3077,7 +3096,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if let Some(error) = &state.range_events_error {
         root = root.child(
             warning_alert(
-                format!("Some buckets could not be loaded for this range:\n{error}"),
+                crate::i18n::interpolate(
+                    crate::i18n::tr(locale, "ui.timeline.bucketLoadError"),
+                    &[("error", error.as_str())],
+                ),
                 t,
             )
             .mt(8.0),

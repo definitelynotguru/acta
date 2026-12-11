@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use aw_client_rust::blocking::AwClient;
@@ -13,39 +12,71 @@ use crate::model::{
     resolve_host_selection, sorted_hosts,
 };
 
-static REQUEST_TIMEOUT_MILLIS: AtomicU64 = AtomicU64::new(30_000);
+static REQUEST_TIMEOUT: Mutex<Option<std::time::Duration>> =
+    Mutex::new(Some(std::time::Duration::from_millis(30_000)));
 
-/// Upstream's `requestTimeout` setting is in seconds and defaults to 30. The
-/// store does not validate corrupt persisted values, but Acta's settings input
-/// only writes positive numbers; invalid legacy data conservatively falls back
-/// to the default rather than disabling every request timeout.
+/// Upstream's `requestTimeout` setting is in seconds and defaults to 30.
+/// Axios multiplies the stored value by 1000, so numeric zero (including a
+/// blank number input's empty-string coercion) disables the request timeout.
+/// Numeric strings are valid because BootstrapVue's number input emits raw
+/// strings. Corrupt non-numeric values conservatively fall back to the
+/// upstream default: reqwest cannot reproduce JavaScript's `NaN` conversion,
+/// and silently disabling every request timeout would be worse.
+///
+/// Returns zero when the timeout is disabled, exactly like axios' millisecond
+/// `timeout` value.
 pub fn request_timeout_millis(value: &serde_json::Value) -> u64 {
     let seconds = match value {
         serde_json::Value::Number(number) => number.as_f64(),
-        serde_json::Value::String(raw) => raw.trim().parse::<f64>().ok(),
+        serde_json::Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Some(0.0)
+            } else {
+                trimmed.parse::<f64>().ok()
+            }
+        }
         _ => None,
     };
-    seconds
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-        .map(|seconds| (seconds * 1000.0).round().max(1.0) as u64)
-        .unwrap_or(30_000)
+    match seconds {
+        Some(seconds) if seconds.is_finite() && seconds >= 0.0 => {
+            if seconds == 0.0 {
+                0
+            } else {
+                (seconds * 1000.0).round().max(1.0) as u64
+            }
+        }
+        _ => 30_000,
+    }
+}
+
+fn store_request_timeout(millis: u64) {
+    let timeout = if millis == 0 {
+        None
+    } else {
+        Some(std::time::Duration::from_millis(millis))
+    };
+    *REQUEST_TIMEOUT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = timeout;
 }
 
 pub fn update_request_timeout_from_settings(settings: &serde_json::Value) {
-    let millis = request_timeout_millis(
+    store_request_timeout(request_timeout_millis(
         settings
             .get("requestTimeout")
             .unwrap_or(&serde_json::Value::Null),
-    );
-    REQUEST_TIMEOUT_MILLIS.store(millis, Ordering::Relaxed);
+    ));
 }
 
 pub fn update_request_timeout_value(value: &serde_json::Value) {
-    REQUEST_TIMEOUT_MILLIS.store(request_timeout_millis(value), Ordering::Relaxed);
+    store_request_timeout(request_timeout_millis(value));
 }
 
-fn configured_request_timeout() -> std::time::Duration {
-    std::time::Duration::from_millis(REQUEST_TIMEOUT_MILLIS.load(Ordering::Relaxed))
+fn configured_request_timeout() -> Option<std::time::Duration> {
+    *REQUEST_TIMEOUT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 pub fn client_for(server_url: &str) -> Result<AwClient, String> {
@@ -61,7 +92,7 @@ pub fn client_for(server_url: &str) -> Result<AwClient, String> {
         .find(|(key, _)| key == "token")
         .map(|(_, value)| value.into_owned())
         .filter(|value| !value.is_empty());
-    AwClient::new_with_protocol_unlocked_timeout(
+    AwClient::new_with_protocol_unlocked_optional_timeout(
         url.scheme(),
         host,
         port,
@@ -92,11 +123,24 @@ mod tests {
             super::request_timeout_millis(&serde_json::json!(null)),
             30_000
         );
-        assert_eq!(super::request_timeout_millis(&serde_json::json!(0)), 30_000);
         assert_eq!(
             super::request_timeout_millis(&serde_json::json!(-1)),
             30_000
         );
+        assert_eq!(
+            super::request_timeout_millis(&serde_json::json!("not-a-number")),
+            30_000
+        );
+    }
+
+    #[test]
+    fn zero_and_blank_request_timeout_disable_the_request_timeout() {
+        assert_eq!(super::request_timeout_millis(&serde_json::json!(0)), 0);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!("0")), 0);
+        // BootstrapVue emits an empty string for a blank number input, which
+        // JavaScript numeric multiplication coerces to zero before axios sees it.
+        assert_eq!(super::request_timeout_millis(&serde_json::json!("")), 0);
+        assert_eq!(super::request_timeout_millis(&serde_json::json!("  ")), 0);
     }
 
     #[test]

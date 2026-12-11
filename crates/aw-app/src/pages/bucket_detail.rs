@@ -1579,7 +1579,17 @@ fn editor_modal(
                             if !draft.ready {
                                 return;
                             }
-                            match build_event(&draft) {
+                            match build_event(
+                                &draft,
+                                crate::i18n::tr(
+                                    &crate::effective_locale(s),
+                                    "ui.eventEditor.invalidStart",
+                                ),
+                                crate::i18n::tr(
+                                    &crate::effective_locale(s),
+                                    "ui.eventEditor.invalidEnd",
+                                ),
+                            ) {
                                 Ok(event) => {
                                     if let Route::Bucket { id } = s.route.clone() {
                                         start_edit_mutation(
@@ -1690,10 +1700,13 @@ fn vue_number_input_value(text: &str) -> serde_json::Value {
     }
 }
 
-fn build_event(draft: &EditDraft) -> Result<Event, String> {
-    let start =
-        parse_dt(&draft.start.text).map_err(|_| "Start must be a valid datetime.".to_string())?;
-    let end = parse_dt(&draft.end.text).map_err(|_| "End must be a valid datetime.".to_string())?;
+fn build_event(
+    draft: &EditDraft,
+    invalid_start: &'static str,
+    invalid_end: &'static str,
+) -> Result<Event, String> {
+    let start = parse_dt(&draft.start.text).map_err(|_| invalid_start.to_string())?;
+    let end = parse_dt(&draft.end.text).map_err(|_| invalid_end.to_string())?;
     // EventEditor.vue performs no start/end ordering validation: its computed
     // setter simply writes the resulting (possibly negative) duration and the
     // server response is the authority. Keep that behavior rather than adding
@@ -1909,13 +1922,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .fill(rgb(248, 215, 218))
                     .border(1.0, rgb(245, 198, 203))
                     .child(
-                        text(format!("Failed to load buckets: {error}"))
-                            .font(type_::BODY)
-                            .color(rgb(114, 28, 36)),
+                        text(crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "ui.bucketDetail.loadError"),
+                            &[("error", error.as_str())],
+                        ))
+                        .font(type_::BODY)
+                        .color(rgb(114, 28, 36)),
                     ),
             ),
             _ => page.child(
-                text("Loading bucket...")
+                text(crate::i18n::tr(&locale, "ui.bucketDetail.loading"))
                     .font(type_::BODY)
                     .color(t.text_muted)
                     .mt(14.0),
@@ -2611,6 +2627,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 mod tests {
     use super::*;
 
+    fn build_test_event(draft: &EditDraft) -> Result<Event, String> {
+        build_event(
+            draft,
+            "Start must be a valid datetime.",
+            "End must be a valid datetime.",
+        )
+    }
+
     #[test]
     fn date_range_end_is_inclusive_and_capped() {
         let mut state = State::default();
@@ -2648,7 +2672,7 @@ mod tests {
             error: None,
             ready: true,
         };
-        let event = build_event(&draft).expect("event");
+        let event = build_test_event(&draft).expect("event");
         assert_eq!(event.id, Some(7));
         assert_eq!(event.duration, Duration::seconds(2));
         assert_eq!(event.data.get("running"), Some(&serde_json::json!(true)));
@@ -2670,7 +2694,7 @@ mod tests {
             error: None,
             ready: true,
         };
-        let event = build_event(&draft).expect("event");
+        let event = build_test_event(&draft).expect("event");
         assert_eq!(event.data.get("nested"), Some(&nested));
     }
 
@@ -2685,15 +2709,15 @@ mod tests {
             ready: true,
         };
         assert_eq!(
-            build_event(&draft).unwrap_err(),
+            build_test_event(&draft).unwrap_err(),
             "Start must be a valid datetime."
         );
 
         draft.start.replace_text("2024-01-01T00:00:02+00:00");
-        let event = build_event(&draft).expect("upstream permits reversed datetimes");
+        let event = build_test_event(&draft).expect("upstream permits reversed datetimes");
         assert_eq!(event.duration, Duration::zero());
         draft.end.replace_text("2024-01-01T00:00:00+00:00");
-        let event = build_event(&draft).expect("upstream permits negative durations");
+        let event = build_test_event(&draft).expect("upstream permits negative durations");
         assert_eq!(event.duration, Duration::seconds(-2));
     }
 

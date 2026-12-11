@@ -98,6 +98,21 @@ impl AwClient {
         )?)
     }
 
+    /// Blocking variant of
+    /// [`AsyncAwClient::new_with_protocol_unlocked_optional_timeout`].
+    pub fn new_with_protocol_unlocked_optional_timeout(
+        protocol: &str,
+        host: &str,
+        port: u16,
+        name: &str,
+        api_key: Option<String>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<AwClient, Box<dyn Error>> {
+        Self::from_async(AsyncAwClient::new_with_protocol_unlocked_optional_timeout(
+            protocol, host, port, name, api_key, timeout,
+        )?)
+    }
+
     fn from_async(async_client: AsyncAwClient) -> Result<AwClient, Box<dyn Error>> {
         Ok(AwClient {
             baseurl: async_client.baseurl.clone(),

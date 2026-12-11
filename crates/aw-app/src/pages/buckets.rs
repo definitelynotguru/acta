@@ -1418,7 +1418,11 @@ pub(crate) fn apply_export_write_answer(
     s.pages.buckets.exporting = false;
     match result {
         Ok(()) => {
-            s.pages.buckets.notice = Some(format!("Exported {}", request.filename));
+            let locale = crate::effective_locale(s);
+            s.pages.buckets.notice = Some(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "buckets.exportedFile"),
+                &[("filename", request.filename.as_str())],
+            ));
         }
         Err(err) => {
             let locale = crate::effective_locale(s);
@@ -2475,7 +2479,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .mt(14.0)
                     .child(Spinner::new().size(16.0).color(t.text_muted).build(&kit))
                     .child(
-                        text("Loading buckets…")
+                        text(crate::i18n::tr(&locale, "buckets.loading"))
                             .font(type_::BODY)
                             .color(t.text_muted),
                     ),

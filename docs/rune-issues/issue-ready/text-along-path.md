@@ -1,3 +1,5 @@
+> Status: filed upstream as [anomalyco/rune#6478](https://github.com/anomalyco/rune/issues/6478). This is the historical pinned-revision draft.
+
 # Issue: no public shaped text-on-a-path layout
 
 ## Summary

@@ -162,6 +162,38 @@ pub fn write_nested(s: &mut AppState, key: &str, inner: &str, value: Value) {
     write_setting(s, key, object);
 }
 
+/// Internal marker for the in-memory `rule.type === null` parents upstream
+/// synthesizes. It is never serialized: explicit `none` rules and regex rules
+/// are both cleaned to their upstream wire shape instead.
+const GENERATED_PARENT_RULE_MARKER: &str = "_activitywatch_rune_generated_parent";
+
+fn generated_parent(path: &[String]) -> CatEdit {
+    let mut extra_rule = serde_json::Map::new();
+    extra_rule.insert(GENERATED_PARENT_RULE_MARKER.into(), json!(true));
+    CatEdit {
+        name: path.to_vec(),
+        rule_none: true,
+        regex: String::new(),
+        ignore_case: false,
+        color: None,
+        extra_rule,
+        extra_data: serde_json::Map::new(),
+    }
+}
+
+/// Port of upstream `isEmptyCategoryParent`: only a generated `null`-rule
+/// parent with no stored metadata may be silently replaced by a move.
+pub fn is_empty_category_parent(cat: &CatEdit) -> bool {
+    cat.rule_none
+        && cat
+            .extra_rule
+            .get(GENERATED_PARENT_RULE_MARKER)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        && cat.color.is_none()
+        && cat.extra_data.values().all(Value::is_null)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatEdit {
     pub name: Vec<String>,
@@ -170,23 +202,51 @@ pub struct CatEdit {
     pub regex: String,
     pub ignore_case: bool,
     pub color: Option<String>,
-    /// Rule fields this editor does not expose yet (`priority`, `select_keys`,
-    /// `weight`, ...). They round-trip unchanged so editing one category never
-    /// silently strips advanced upstream data.
+    /// Rule fields not represented by first-class struct members (`priority`,
+    /// `select_keys`, `weight` and unknown upstream extensions). They round-trip
+    /// according to the modal's submit rules so editing never silently strips data.
     pub extra_rule: serde_json::Map<String, Value>,
     /// Data fields besides color (`score`, `private`, ...), preserved for the
     /// same reason.
     pub extra_data: serde_json::Map<String, Value>,
 }
 
+fn integer_json(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value.as_f64().and_then(|number| {
+            if number.is_finite()
+                && number.fract() == 0.0
+                && number >= i64::MIN as f64
+                && number <= i64::MAX as f64
+            {
+                Some(number as i64)
+            } else {
+                None
+            }
+        })
+    })
+}
+
 impl CatEdit {
     /// Explicit rule rank, mirroring upstream `categoryRank`'s
     /// `rule.priority ?? rule.weight` read (integer only).
     pub fn priority(&self) -> Option<i64> {
-        self.extra_rule
-            .get("priority")
-            .or_else(|| self.extra_rule.get("weight"))
-            .and_then(Value::as_i64)
+        // `rule.priority ?? rule.weight`: null and absent fall back; any other
+        // present malformed value shadows weight.
+        match self.extra_rule.get("priority") {
+            Some(Value::Null) | None => self.extra_rule.get("weight").and_then(integer_json),
+            Some(priority) => integer_json(priority),
+        }
+    }
+
+    /// The modal's slightly different `priorityFromRule` legacy read: only an
+    /// absent `priority` key falls back to weight; even present null does not.
+    pub fn modal_priority(&self) -> Option<i64> {
+        if self.extra_rule.contains_key("priority") {
+            self.extra_rule.get("priority").and_then(integer_json)
+        } else {
+            self.extra_rule.get("weight").and_then(integer_json)
+        }
     }
 
     /// The rule's `select_keys` in upstream normalized form: non-empty unique
@@ -224,7 +284,9 @@ impl CatEdit {
         let mut rule = if self.rule_none {
             serde_json::Map::new()
         } else {
-            self.extra_rule.clone()
+            let mut rule = self.extra_rule.clone();
+            rule.remove(GENERATED_PARENT_RULE_MARKER);
+            rule
         };
         if self.rule_none {
             rule.insert("type".into(), json!("none"));
@@ -276,6 +338,9 @@ impl CatEdit {
         let rule_type = rule.get("type").and_then(Value::as_str).unwrap_or("none");
         let rule_none = rule_type != "regex";
         let mut extra_rule = rule.as_object().cloned().unwrap_or_default();
+        if rule.get("type").is_some_and(Value::is_null) {
+            extra_rule.insert(GENERATED_PARENT_RULE_MARKER.into(), json!(true));
+        }
         extra_rule.remove("type");
         extra_rule.remove("regex");
         extra_rule.remove("ignore_case");
@@ -570,9 +635,14 @@ pub struct EditorState {
     pub collapsed: HashSet<String>,
     pub editing: Option<String>,
     pub edit_name: TextEdit,
+    pub edit_rule_none: bool,
     pub edit_regex: TextEdit,
     pub edit_ignore_case: bool,
-    pub edit_color: Option<String>,
+    pub edit_match_fields: Vec<String>,
+    pub edit_priority: TextEdit,
+    pub edit_color: TextEdit,
+    pub edit_inherit_score: bool,
+    pub edit_score: TextEdit,
     pub status: String,
     /// Latest-wins worker for ordinary settings values written through
     /// `write_setting`/`write_nested`.
@@ -598,9 +668,14 @@ impl Default for EditorState {
             collapsed: HashSet::new(),
             editing: None,
             edit_name: TextEdit::new(""),
+            edit_rule_none: true,
             edit_regex: TextEdit::new(""),
             edit_ignore_case: false,
-            edit_color: None,
+            edit_match_fields: Vec::new(),
+            edit_priority: TextEdit::new(""),
+            edit_color: TextEdit::new(""),
+            edit_inherit_score: true,
+            edit_score: TextEdit::new(""),
             status: String::new(),
             settings_write_loader: Latest::default(),
             classes_write_loader: Latest::default(),
@@ -635,6 +710,40 @@ impl EditorState {
         self.classes = None;
         self.editing = None;
         self.status = crate::i18n::tr(locale, "settings.notifications.saved").into();
+    }
+
+    /// Populate the inline editor exactly as upstream `resetModal` does.
+    pub fn begin_edit(&mut self, key: String, cat: &CatEdit) {
+        self.edit_name = TextEdit::new(cat.name.join(" ➤ "));
+        self.edit_rule_none = cat.rule_none;
+        self.edit_regex = TextEdit::new(cat.regex.clone());
+        self.edit_ignore_case = cat.ignore_case;
+        self.edit_match_fields = cat.select_keys().unwrap_or_default();
+        self.edit_priority = TextEdit::new(
+            cat.modal_priority()
+                .map(|priority| priority.to_string())
+                .unwrap_or_default(),
+        );
+        self.edit_color = TextEdit::new(cat.color.clone().unwrap_or_default());
+        let stored_score = cat.extra_data.get("score");
+        self.edit_inherit_score = match stored_score {
+            None | Some(Value::Null) => true,
+            Some(_) => false,
+        };
+        let score_text = match stored_score {
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::String(text)) => match parse_category_score_str(text) {
+                // Vue's input presents the parsed numeric legacy string, not the
+                // original padding or comma-decimal spelling.
+                Some(score) => score.to_string(),
+                // Malformed legacy values remain visible for explicit correction.
+                None => text.clone(),
+            },
+            Some(other) if !other.is_null() => other.to_string(),
+            _ => String::new(),
+        };
+        self.edit_score = TextEdit::new(score_text);
+        self.editing = Some(key);
     }
 }
 
@@ -720,6 +829,310 @@ pub fn regex_is_broad(pattern: &str) -> bool {
     re.is_match(&probe)
 }
 
+/// JavaScript `Number(text)` for the numeric forms relevant to upstream form
+/// input: decimal/exponent notation and unsigned hex/binary/octal literals.
+fn js_number_value(text: &str) -> Option<f64> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return u64::from_str_radix(hex, 16)
+            .ok()
+            .map(|number| number as f64);
+    }
+    if let Some(binary) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        return u64::from_str_radix(binary, 2)
+            .ok()
+            .map(|number| number as f64);
+    }
+    if let Some(octal) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
+        return u64::from_str_radix(octal, 8)
+            .ok()
+            .map(|number| number as f64);
+    }
+    text.parse::<f64>().ok()
+}
+
+/// Input semantics of upstream `priorityFromInput`: outer `None` means invalid;
+/// inner `None` means the field was empty and the priority must be removed.
+pub fn priority_from_input(value: &str) -> Option<Option<i64>> {
+    if value.trim().is_empty() {
+        return Some(None);
+    }
+    let number: f64 = js_number_value(value.trim())?;
+    if number.is_finite() && number.fract() == 0.0 && number >= 0.0 && number <= i64::MAX as f64 {
+        Some(Some(number as i64))
+    } else {
+        None
+    }
+}
+
+/// Port of upstream `parseCategoryScore` for text input. Numeric strings are
+/// accepted for legacy data; ambiguous grouped thousands such as "1,000" stay
+/// invalid, while ordinary comma decimals such as "1,5" are accepted.
+pub fn parse_category_score_str(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let grouped_thousands = regex::Regex::new(r"^[+-]?[1-9]\d{0,2},\d{3}(?:[eE][+-]?\d+)?$")
+        .ok()?
+        .is_match(trimmed);
+    if grouped_thousands {
+        return None;
+    }
+    let normalized = if !trimmed.contains('.') && trimmed.matches(',').count() == 1 {
+        trimmed.replacen(',', ".", 1)
+    } else {
+        trimmed.to_string()
+    };
+    js_number_value(&normalized).filter(|number| number.is_finite())
+}
+
+/// `parseCategoryScore` for a stored JSON value.
+pub fn parse_category_score_value(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64().filter(|number| number.is_finite()),
+        Value::String(text) => parse_category_score_str(text),
+        _ => None,
+    }
+}
+
+fn normalize_select_key_list(keys: &[String]) -> Option<Vec<String>> {
+    let mut unique = Vec::new();
+    for key in keys {
+        if !key.is_empty() && !unique.iter().any(|existing| existing == key) {
+            unique.push(key.clone());
+        }
+    }
+    if unique.is_empty() {
+        None
+    } else {
+        Some(unique)
+    }
+}
+
+fn path_starts_with(path: &[String], prefix: &[String]) -> bool {
+    path.len() >= prefix.len() && path[..prefix.len()] == prefix[..]
+}
+
+/// Parse the inline editor's compact path representation. The canonical
+/// delimiter includes its surrounding spaces, so leading/trailing whitespace
+/// inside real category-name segments is preserved. The compact form without
+/// spaces is accepted as a convenience for hand editing.
+fn parse_arrow_path(text: &str) -> Vec<String> {
+    if text.contains(" ➤ ") {
+        text.split(" ➤ ").map(str::to_string).collect()
+    } else if text.contains('➤') {
+        text.split('➤')
+            .map(|part| part.trim().to_string())
+            .collect()
+    } else {
+        vec![text.to_string()]
+    }
+}
+
+/// Everything the inline editor submits. This mirrors the upstream modal's
+/// normalized submit model; unlike the stored `CatEdit`, score text is kept
+/// separate so malformed legacy text can be corrected rather than inherited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CategoryDraft {
+    pub name: Vec<String>,
+    pub rule_none: bool,
+    pub regex: String,
+    pub ignore_case: bool,
+    pub color: Option<String>,
+    pub select_keys: Vec<String>,
+    pub priority_input: String,
+    /// `None` means inherit; `Some` is the explicit input text.
+    pub score_input: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CategoryUpdateError {
+    EmptyName,
+    InvalidRegex,
+    InvalidPriority,
+    InvalidScore,
+    InvalidParent,
+    NameCollision { path: Vec<String>, descendant: bool },
+}
+
+/// Find the first upstream submit collision. The whole moving subtree is
+/// checked, while generated empty parents at destination paths may be replaced.
+pub fn find_name_collision(
+    classes: &[CatEdit],
+    edited_key: &str,
+    new_name: &[String],
+) -> Option<(Vec<String>, bool)> {
+    let own = classes
+        .iter()
+        .find(|cat| cat.key() == edited_key)?
+        .name
+        .clone();
+    let depth = own.len();
+    let is_moving = |cat: &CatEdit| {
+        cat.name == own || (cat.name.len() > depth && path_starts_with(&cat.name, &own))
+    };
+    let mut destinations = vec![new_name.to_vec()];
+    for cat in classes
+        .iter()
+        .filter(|cat| is_moving(cat) && cat.name != own)
+    {
+        destinations.push(
+            new_name
+                .iter()
+                .cloned()
+                .chain(cat.name[depth..].iter().cloned())
+                .collect(),
+        );
+    }
+    for (index, destination) in destinations.iter().enumerate() {
+        if classes.iter().any(|cat| {
+            !is_empty_category_parent(cat) && !is_moving(cat) && cat.name == *destination
+        }) {
+            return Some((destination.clone(), index > 0));
+        }
+    }
+    None
+}
+
+/// Apply the upstream `updateClass` mutation, including validation performed
+/// by `CategoryEditModal.handleSubmit`. This operates at the existing public
+/// path-key seam of this editor (it has no upstream numeric ids).
+pub fn apply_category_update(
+    classes: &mut Vec<CatEdit>,
+    edited_key: &str,
+    draft: &CategoryDraft,
+) -> Result<(), CategoryUpdateError> {
+    if draft.name.is_empty() || draft.name.iter().any(|part| part.is_empty()) {
+        return Err(CategoryUpdateError::EmptyName);
+    }
+    if !draft.rule_none && (draft.regex.is_empty() || !valid_rule_regex(&draft.regex)) {
+        return Err(CategoryUpdateError::InvalidRegex);
+    }
+    let priority = if draft.rule_none {
+        Some(None)
+    } else {
+        priority_from_input(&draft.priority_input)
+    };
+    let Some(priority) = priority else {
+        return Err(CategoryUpdateError::InvalidPriority);
+    };
+    let score = match &draft.score_input {
+        None => None,
+        Some(input) => match parse_category_score_str(input) {
+            Some(score) => Some(score),
+            None => return Err(CategoryUpdateError::InvalidScore),
+        },
+    };
+    let Some(own) = classes
+        .iter()
+        .find(|cat| cat.key() == edited_key)
+        .map(|cat| cat.name.clone())
+    else {
+        return Err(CategoryUpdateError::InvalidParent);
+    };
+    // The upstream parent select contains only existing category prefixes and
+    // never the category itself or one of its descendants. The compact inline
+    // editor accepts the same complete path as text, so enforce exactly that
+    // domain here rather than inventing new hierarchy nodes through spelling.
+    let parent = &draft.name[..draft.name.len() - 1];
+    let parent_exists = parent.is_empty()
+        || classes
+            .iter()
+            .any(|cat| (1..=cat.name.len()).any(|len| cat.name[..len] == parent[..]));
+    if !parent_exists
+        || (draft.name.len() >= own.len()
+            && path_starts_with(&draft.name, &own)
+            && draft.name != own)
+    {
+        return Err(CategoryUpdateError::InvalidParent);
+    }
+    if let Some((path, descendant)) = find_name_collision(classes, edited_key, &draft.name) {
+        return Err(CategoryUpdateError::NameCollision { path, descendant });
+    }
+
+    // Drop only generated destination placeholders outside the moving subtree;
+    // their children and metadata stay untouched, as upstream `updateClass` does.
+    let depth = own.len();
+    let is_moving = |cat: &CatEdit| {
+        cat.name == own || (cat.name.len() > depth && path_starts_with(&cat.name, &own))
+    };
+    let mut destinations = vec![draft.name.clone()];
+    for cat in classes
+        .iter()
+        .filter(|cat| is_moving(cat) && cat.name != own)
+    {
+        destinations.push(
+            draft.name[..]
+                .iter()
+                .cloned()
+                .chain(cat.name[depth..].iter().cloned())
+                .collect(),
+        );
+    }
+    classes.retain(|cat| {
+        !is_empty_category_parent(cat) || is_moving(cat) || !destinations.contains(&cat.name)
+    });
+
+    let Some(index) = classes.iter().position(|cat| cat.key() == edited_key) else {
+        return Err(CategoryUpdateError::InvalidParent);
+    };
+    {
+        let cat = &mut classes[index];
+        cat.name = draft.name.clone();
+        cat.color = draft.color.clone();
+        if draft.rule_none {
+            // Upstream submits exactly `{type: 'none'}` for a none rule.
+            cat.rule_none = true;
+            cat.regex.clear();
+            cat.ignore_case = false;
+            cat.extra_rule.clear();
+        } else {
+            cat.rule_none = false;
+            cat.regex = draft.regex.clone();
+            cat.ignore_case = draft.ignore_case;
+            cat.extra_rule.remove(GENERATED_PARENT_RULE_MARKER);
+            match normalize_select_key_list(&draft.select_keys) {
+                Some(keys) => {
+                    cat.extra_rule.insert("select_keys".into(), json!(keys));
+                }
+                None => {
+                    cat.extra_rule.remove("select_keys");
+                }
+            }
+            // Priority replaces legacy weight outright on every regex submit.
+            cat.extra_rule.remove("weight");
+            match priority {
+                Some(value) => {
+                    cat.extra_rule.insert("priority".into(), json!(value));
+                }
+                None => {
+                    cat.extra_rule.remove("priority");
+                }
+            }
+        }
+        match score {
+            Some(value) => {
+                cat.extra_data.insert("score".into(), json!(value));
+            }
+            None => {
+                cat.extra_data.remove("score");
+            }
+        }
+    }
+
+    // Renaming a parent renames only strictly deeper paths with the exact old
+    // prefix, never same-length siblings (#702).
+    if own != draft.name {
+        for child in classes.iter_mut() {
+            if child.name.len() > depth && path_starts_with(&child.name, &own) {
+                let tail = child.name[depth..].to_vec();
+                child.name = draft.name.iter().cloned().chain(tail).collect();
+            }
+        }
+    }
+    Ok(())
+}
+
 // ── Category sets ───────────────────────────────────────────────────────────
 //
 // Port of the multi-set model in upstream `util/classes.ts` and
@@ -778,15 +1191,7 @@ pub fn create_missing_parents(classes: &[CatEdit]) -> Vec<CatEdit> {
             let key = name_key(parent);
             if !names.contains(&key) {
                 names.insert(key);
-                out.push(CatEdit {
-                    name: parent.to_vec(),
-                    rule_none: true,
-                    regex: String::new(),
-                    ignore_case: false,
-                    color: None,
-                    extra_rule: serde_json::Map::new(),
-                    extra_data: serde_json::Map::new(),
-                });
+                out.push(generated_parent(parent));
             }
         }
         index += 1;
@@ -1213,11 +1618,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     if editor.editing.as_deref() == Some(key_for_edit.as_str()) {
                         editor.editing = None;
                     } else {
-                        editor.edit_name = TextEdit::new(cat_for_edit.name.join(" ➤ "));
-                        editor.edit_regex = TextEdit::new(cat_for_edit.regex.clone());
-                        editor.edit_ignore_case = cat_for_edit.ignore_case;
-                        editor.edit_color = cat_for_edit.color.clone();
-                        editor.editing = Some(key_for_edit.clone());
+                        editor.begin_edit(key_for_edit.clone(), &cat_for_edit);
                     }
                 },
             ))
@@ -1248,7 +1649,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             name = retry;
                             counter += 1;
                         }
-                        classes.push(CatEdit {
+                        let new_cat = CatEdit {
                             name: name.clone(),
                             rule_none: false,
                             regex: regex_placeholder.into(),
@@ -1256,14 +1657,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             color: None,
                             extra_rule: serde_json::Map::new(),
                             extra_data: serde_json::Map::new(),
-                        });
+                        };
+                        classes.push(new_cat.clone());
                         editor.dirty = true;
                         let new_key = name.join("\u{1}");
-                        editor.edit_name = TextEdit::new(name.join(" ➤ "));
-                        editor.edit_regex = TextEdit::new(regex_placeholder);
-                        editor.edit_ignore_case = false;
-                        editor.edit_color = None;
-                        editor.editing = Some(new_key);
+                        editor.begin_edit(new_key, &new_cat);
                     }
                 },
             ));
@@ -1322,6 +1720,20 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .color(t.text_muted)
                                 .w(46.0),
                         )
+                        .child(small_button(
+                            format!("rule-type-{key}"),
+                            if editor.edit_rule_none {
+                                crate::i18n::tr(&locale, "ui.categoryEditor.none")
+                            } else {
+                                crate::i18n::tr(&locale, "ui.categoryEditor.regularExpression")
+                            },
+                            t,
+                            false,
+                            |s: &mut AppState, _tx: &mut Tx| {
+                                let editor = &mut s.pages.category_builder.editor;
+                                editor.edit_rule_none = !editor.edit_rule_none;
+                            },
+                        ))
                         .child(
                             el().border(1.0, t.border)
                                 .radius(4.0)
@@ -1362,6 +1774,155 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             .color(t.text_muted),
                         ),
                 );
+
+            if !editor.edit_rule_none {
+                // Match-field checkboxes. Canonical upstream keys come first;
+                // unknown stored keys remain visible so editing never drops them.
+                let mut field_names = vec!["app".to_string(), "title".to_string()];
+                for key in &editor.edit_match_fields {
+                    if !field_names.contains(key) {
+                        field_names.push(key.clone());
+                    }
+                }
+                let mut fields_row = row().center_y().gap(6.0).child(
+                    text(crate::i18n::tr(&locale, "ui.categoryEditor.matchFields"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(46.0),
+                );
+                for field in field_names {
+                    let selected = editor.edit_match_fields.iter().any(|key| key == &field);
+                    let label = format!("{} {}", if selected { "☑" } else { "☐" }, field);
+                    let field_for_press = field.clone();
+                    fields_row = fields_row.child(small_button(
+                        format!("match-field-{key}-{field}"),
+                        label,
+                        t,
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            let fields = &mut s.pages.category_builder.editor.edit_match_fields;
+                            if let Some(index) =
+                                fields.iter().position(|key| key == &field_for_press)
+                            {
+                                fields.remove(index);
+                            } else {
+                                fields.push(field_for_press.clone());
+                            }
+                        },
+                    ));
+                }
+                edit_col = edit_col.child(fields_row).child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "ui.categoryEditor.matchFieldsHelp",
+                    ))
+                    .font(type_::SMALL)
+                    .color(t.text_muted),
+                );
+
+                edit_col = edit_col.child(
+                    row()
+                        .center_y()
+                        .gap(8.0)
+                        .child(
+                            text(crate::i18n::tr(&locale, "settings.categorization.priority"))
+                                .font(type_::LABEL)
+                                .color(t.text_muted)
+                                .w(46.0),
+                        )
+                        .child(
+                            el().border(1.0, t.border)
+                                .radius(4.0)
+                                .px(7.0)
+                                .py(4.0)
+                                .w(90.0)
+                                .child(
+                                    rune::text_input(&editor.edit_priority, type_::BODY)
+                                        .key(format!("edit-priority-{key}"))
+                                        .label(crate::i18n::tr(
+                                            &locale,
+                                            "settings.categorization.priority",
+                                        ))
+                                        .single_line()
+                                        .on_edit(rune::edit_access(|s: &mut AppState| {
+                                            &mut s.pages.category_builder.editor.edit_priority
+                                        })),
+                                ),
+                        )
+                        .child(
+                            text(crate::i18n::tr(
+                                &locale,
+                                "settings.categorization.priorityDefault",
+                            ))
+                            .font(type_::SMALL)
+                            .color(t.text_muted),
+                        ),
+                );
+                if priority_from_input(&editor.edit_priority.text).is_none() {
+                    edit_col = edit_col.child(
+                        text(crate::i18n::tr(
+                            &locale,
+                            "settings.categorization.priorityInteger",
+                        ))
+                        .font(type_::SMALL)
+                        .color(t.danger),
+                    );
+                }
+            }
+
+            // Productivity score: inherited unless explicitly enabled, with
+            // malformed legacy input rejected rather than silently discarded.
+            let inherit_score = editor.edit_inherit_score;
+            let mut score_row = row()
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text(crate::i18n::tr(&locale, "ui.categoryEditor.score"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted)
+                        .w(46.0),
+                )
+                .child(toggle_switch(
+                    format!("edit-inherit-score-{key}"),
+                    inherit_score,
+                    t,
+                    |s: &mut AppState, _tx: &mut Tx| {
+                        let editor = &mut s.pages.category_builder.editor;
+                        editor.edit_inherit_score = !editor.edit_inherit_score;
+                    },
+                ))
+                .child(
+                    text(crate::i18n::tr(&locale, "ui.categoryEditor.inheritScore"))
+                        .font(type_::LABEL)
+                        .color(t.text_muted),
+                );
+            if !inherit_score {
+                score_row = score_row.child(
+                    el().border(1.0, t.border)
+                        .radius(4.0)
+                        .px(7.0)
+                        .py(4.0)
+                        .w(90.0)
+                        .child(
+                            rune::text_input(&editor.edit_score, type_::BODY)
+                                .key(format!("edit-score-{key}"))
+                                .label(crate::i18n::tr(&locale, "ui.categoryEditor.score"))
+                                .single_line()
+                                .on_edit(rune::edit_access(|s: &mut AppState| {
+                                    &mut s.pages.category_builder.editor.edit_score
+                                })),
+                        ),
+                );
+            }
+            edit_col = edit_col.child(score_row);
+            if !inherit_score && parse_category_score_str(&editor.edit_score.text).is_none() {
+                edit_col = edit_col.child(
+                    text(crate::i18n::tr(&locale, "ui.categoryEditor.invalidScore"))
+                        .font(type_::SMALL)
+                        .color(t.danger),
+                );
+            }
+
             // Color palette
             let mut palette_row = row().center_y().gap(5.0).child(
                 text(crate::i18n::tr(&locale, "ui.categoryEditor.color"))
@@ -1371,7 +1932,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             );
             for hex in PALETTE {
                 let hex = *hex;
-                let selected = editor.edit_color.as_deref() == Some(hex);
+                let selected = editor.edit_color.text == hex;
                 palette_row = palette_row.child(
                     el().key(format!("swatch-{hex}"))
                         .size(18.0, 18.0)
@@ -1383,28 +1944,49 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         )
                         .cursor(Cursor::Pointer)
                         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.category_builder.editor.edit_color = Some(hex.to_string());
+                            s.pages.category_builder.editor.edit_color = TextEdit::new(hex);
                         }),
                 );
             }
+            palette_row = palette_row.child(
+                el().border(1.0, t.border)
+                    .radius(4.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .w(105.0)
+                    .child(
+                        rune::text_input(&editor.edit_color, type_::BODY)
+                            .key(format!("edit-color-{key}"))
+                            .label(crate::i18n::tr(&locale, "ui.categoryEditor.color"))
+                            .single_line()
+                            .on_edit(rune::edit_access(|s: &mut AppState| {
+                                &mut s.pages.category_builder.editor.edit_color
+                            })),
+                    ),
+            );
             palette_row = palette_row.child(small_button(
                 format!("clear-color-{key}"),
                 crate::i18n::tr(&locale, "ui.categoryEditor.inheritColor"),
                 t,
                 false,
                 |s: &mut AppState, _tx: &mut Tx| {
-                    s.pages.category_builder.editor.edit_color = None;
+                    s.pages.category_builder.editor.edit_color = TextEdit::new("");
                 },
             ));
             edit_col = edit_col.child(palette_row);
             let editing_regex = editor.edit_regex.text.clone();
-            if !valid_rule_regex(&editing_regex) {
+            if !editor.edit_rule_none
+                && (editing_regex.is_empty() || !valid_rule_regex(&editing_regex))
+            {
                 edit_col = edit_col.child(
                     text(crate::i18n::tr(&locale, "settings.activePattern.invalid"))
                         .font(type_::SMALL)
                         .color(t.danger),
                 );
-            } else if !editing_regex.trim().is_empty() && regex_is_broad(&editing_regex) {
+            } else if !editor.edit_rule_none
+                && !editing_regex.trim().is_empty()
+                && regex_is_broad(&editing_regex)
+            {
                 edit_col = edit_col.child(
                     text(crate::i18n::tr(&locale, "settings.activePattern.tooBroad"))
                         .font(type_::SMALL)
@@ -1427,59 +2009,74 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .ensure_loaded(server_classes);
                             let locale = crate::effective_locale(s);
                             let editor = &mut s.pages.category_builder.editor;
-                            let new_name: Vec<String> = editor
-                                .edit_name
-                                .text
-                                .split('➤')
-                                .map(|part| part.trim().to_string())
-                                .filter(|part| !part.is_empty())
-                                .collect();
-                            if new_name.is_empty() {
-                                editor.status = "Name must not be empty".into();
-                                return;
-                            }
-                            if !valid_rule_regex(&editor.edit_regex.text) {
-                                editor.status =
-                                    crate::i18n::tr(&locale, "settings.activePattern.invalid")
-                                        .into();
-                                return;
-                            }
-                            editor.status.clear();
-                            if let Some(classes) = &mut editor.classes {
-                                let old_name = classes
-                                    .iter()
-                                    .find(|c| c.key() == key_for_apply)
-                                    .map(|c| c.name.clone());
-                                if let Some(cat) =
-                                    classes.iter_mut().find(|c| c.key() == key_for_apply)
-                                {
-                                    cat.name = new_name.clone();
-                                    cat.regex = editor.edit_regex.text.clone();
-                                    cat.rule_none = editor.edit_regex.text.trim().is_empty();
-                                    cat.ignore_case = editor.edit_ignore_case;
-                                    cat.color = editor.edit_color.clone();
-                                    editor.dirty = true;
-                                }
-                                // Upstream `updateClass`: renaming a parent renames its
-                                // children too, matching only strictly deeper paths with
-                                // the exact old prefix (never same-length siblings, #702).
-                                if let Some(old_name) = old_name {
-                                    let depth = old_name.len();
-                                    if old_name != new_name {
-                                        for child in classes.iter_mut() {
-                                            if child.name.len() > depth
-                                                && child.name[..depth] == old_name[..]
-                                            {
-                                                let tail: Vec<String> =
-                                                    child.name[depth..].to_vec();
-                                                child.name =
-                                                    new_name.iter().cloned().chain(tail).collect();
-                                            }
-                                        }
+                            let new_name = parse_arrow_path(&editor.edit_name.text);
+                            let draft = CategoryDraft {
+                                name: new_name,
+                                rule_none: editor.edit_rule_none,
+                                regex: editor.edit_regex.text.clone(),
+                                ignore_case: editor.edit_ignore_case,
+                                color: {
+                                    if editor.edit_color.text.is_empty() {
+                                        None
+                                    } else {
+                                        Some(editor.edit_color.text.clone())
                                     }
+                                },
+                                select_keys: editor.edit_match_fields.clone(),
+                                priority_input: editor.edit_priority.text.clone(),
+                                score_input: if editor.edit_inherit_score {
+                                    None
+                                } else {
+                                    Some(editor.edit_score.text.clone())
+                                },
+                            };
+                            let result = editor.classes.as_mut().map(|classes| {
+                                apply_category_update(classes, &key_for_apply, &draft)
+                            });
+                            match result {
+                                Some(Ok(())) => {
+                                    editor.dirty = true;
+                                    editor.status.clear();
+                                    editor.editing = None;
+                                }
+                                Some(Err(CategoryUpdateError::InvalidRegex)) => {
+                                    editor.status =
+                                        crate::i18n::tr(&locale, "settings.activePattern.invalid")
+                                            .into();
+                                }
+                                Some(Err(CategoryUpdateError::InvalidPriority)) => {
+                                    editor.status = crate::i18n::tr(
+                                        &locale,
+                                        "settings.categorization.priorityInteger",
+                                    )
+                                    .into();
+                                }
+                                Some(Err(CategoryUpdateError::InvalidScore)) => {
+                                    editor.status =
+                                        crate::i18n::tr(&locale, "ui.categoryEditor.invalidScore")
+                                            .into();
+                                }
+                                Some(Err(CategoryUpdateError::NameCollision {
+                                    path,
+                                    descendant,
+                                })) => {
+                                    editor.status = if descendant {
+                                        format!(
+                                            "A descendant would collide with {}",
+                                            path.join(" > ")
+                                        )
+                                    } else {
+                                        crate::i18n::tr(&locale, "ui.categoryEditor.nameTaken")
+                                            .into()
+                                    };
+                                }
+                                Some(Err(CategoryUpdateError::InvalidParent)) => {
+                                    editor.status = "Invalid parent category".into();
+                                }
+                                Some(Err(CategoryUpdateError::EmptyName)) | None => {
+                                    editor.status = "Name must not be empty".into();
                                 }
                             }
-                            editor.editing = None;
                         },
                     ))
                     .child(small_button(
@@ -1571,7 +2168,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         name = vec![format!("New category ({counter})")];
                         counter += 1;
                     }
-                    classes.push(CatEdit {
+                    let new_cat = CatEdit {
                         name: name.clone(),
                         rule_none: false,
                         regex: "FILL ME".into(),
@@ -1579,14 +2176,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         color: None,
                         extra_rule: serde_json::Map::new(),
                         extra_data: serde_json::Map::new(),
-                    });
+                    };
+                    classes.push(new_cat.clone());
                     editor.dirty = true;
                     let key = name.join("\u{1}");
-                    editor.edit_name = TextEdit::new(name.join(" ➤ "));
-                    editor.edit_regex = TextEdit::new("FILL ME");
-                    editor.edit_ignore_case = false;
-                    editor.edit_color = None;
-                    editor.editing = Some(key);
+                    editor.begin_edit(key, &new_cat);
                 }
             },
         ))
@@ -2204,6 +2798,244 @@ mod tests {
             .insert("select_keys".into(), json!(["app", "app", ""]));
         assert_eq!(c.priority(), Some(3));
         assert_eq!(c.select_keys(), Some(vec!["app".to_string()]));
+
+        let mut integer_float = cat("code");
+        integer_float
+            .extra_rule
+            .insert("priority".into(), json!(4.0));
+        assert_eq!(integer_float.priority(), Some(4));
+        integer_float.extra_rule.insert("weight".into(), json!(3));
+        assert_eq!(integer_float.priority(), Some(4));
+        integer_float
+            .extra_rule
+            .insert("priority".into(), json!(null));
+        assert_eq!(integer_float.priority(), Some(3));
+    }
+
+    fn draft_for(path: &[&str]) -> super::CategoryDraft {
+        super::CategoryDraft {
+            name: path.iter().map(|part| part.to_string()).collect(),
+            rule_none: false,
+            regex: "cargo|vim".into(),
+            ignore_case: false,
+            color: None,
+            select_keys: Vec::new(),
+            priority_input: String::new(),
+            score_input: None,
+        }
+    }
+
+    #[test]
+    fn priority_input_matches_upstream_validation_and_removal() {
+        assert_eq!(super::priority_from_input(""), Some(None));
+        assert_eq!(super::priority_from_input("  "), Some(None));
+        assert_eq!(super::priority_from_input("2"), Some(Some(2)));
+        assert_eq!(super::priority_from_input("2.0"), Some(Some(2)));
+        assert_eq!(super::priority_from_input("1e2"), Some(Some(100)));
+        assert_eq!(super::priority_from_input("0x10"), Some(Some(16)));
+        assert_eq!(super::priority_from_input("+0x10"), None);
+        assert_eq!(super::priority_from_input("1.5"), None);
+        assert_eq!(super::priority_from_input("-1"), None);
+        assert_eq!(super::priority_from_input("abc"), None);
+    }
+
+    #[test]
+    fn category_score_parser_matches_legacy_upstream_strings() {
+        assert_eq!(super::parse_category_score_str("5"), Some(5.0));
+        assert_eq!(super::parse_category_score_str("-1.5"), Some(-1.5));
+        assert_eq!(super::parse_category_score_str("1,5"), Some(1.5));
+        assert_eq!(super::parse_category_score_str("1,000"), None);
+        assert_eq!(super::parse_category_score_str(""), None);
+        assert_eq!(super::parse_category_score_value(&json!("5")), Some(5.0));
+        assert_eq!(super::parse_category_score_value(&json!(2.5)), Some(2.5));
+    }
+
+    #[test]
+    fn regex_update_normalizes_fields_and_preserves_unknown_rule_data() {
+        let mut work = catpath(&["Work"]);
+        work.extra_rule.insert("weight".into(), json!(8));
+        work.extra_rule.insert("custom".into(), json!("keep"));
+        work.extra_rule
+            .insert("select_keys".into(), json!(["title"]));
+        work.extra_data.insert("private".into(), json!(true));
+        let key = work.key();
+        let mut classes = vec![work];
+        let mut draft = draft_for(&["Work"]);
+        draft.ignore_case = true;
+        draft.select_keys = vec!["app".into(), "app".into(), String::new(), "title".into()];
+        draft.priority_input = "3".into();
+        draft.score_input = Some("1,5".into());
+        draft.color = Some("#123456".into());
+
+        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+
+        let work = &classes[0];
+        assert_eq!(work.priority(), Some(3));
+        assert!(!work.extra_rule.contains_key("weight"));
+        assert_eq!(
+            work.select_keys(),
+            Some(vec!["app".to_string(), "title".to_string()])
+        );
+        assert_eq!(work.extra_rule["custom"], json!("keep"));
+        assert_eq!(work.score(), Some(&json!(1.5)));
+        assert_eq!(work.extra_data["private"], json!(true));
+        assert_eq!(work.color.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn empty_match_fields_and_priority_remove_existing_values() {
+        let mut work = catpath(&["Work"]);
+        work.extra_rule.insert("priority".into(), json!(2));
+        work.extra_rule.insert("select_keys".into(), json!(["app"]));
+        let key = work.key();
+        let mut classes = vec![work];
+
+        super::apply_category_update(&mut classes, &key, &draft_for(&["Work"])).unwrap();
+
+        assert!(!classes[0].extra_rule.contains_key("priority"));
+        assert!(!classes[0].extra_rule.contains_key("select_keys"));
+    }
+
+    #[test]
+    fn none_rule_submit_strips_rule_extras_and_inherited_score() {
+        let mut work = catpath(&["Work"]);
+        work.regex = "code".into();
+        work.rule_none = false;
+        work.extra_rule.insert("priority".into(), json!(2));
+        work.extra_rule.insert("select_keys".into(), json!(["app"]));
+        work.extra_data.insert("score".into(), json!(5));
+        work.extra_data.insert("private".into(), json!(true));
+        let key = work.key();
+        let mut classes = vec![work];
+        let mut draft = draft_for(&["Work"]);
+        draft.rule_none = true;
+
+        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+
+        assert!(classes[0].rule_none);
+        assert!(classes[0].extra_rule.is_empty());
+        assert!(!classes[0].extra_data.contains_key("score"));
+        assert_eq!(classes[0].extra_data["private"], json!(true));
+        assert_eq!(classes[0].to_json()["rule"], json!({"type":"none"}));
+    }
+
+    #[test]
+    fn explicit_empty_regex_is_invalid_but_none_accepts_it() {
+        let classes = vec![catpath(&["Work"])];
+        let key = classes[0].key();
+        let mut invalid = classes.clone();
+        let mut draft = draft_for(&["Work"]);
+        draft.regex.clear();
+        assert_eq!(
+            super::apply_category_update(&mut invalid, &key, &draft),
+            Err(super::CategoryUpdateError::InvalidRegex)
+        );
+        assert_eq!(invalid, classes);
+
+        let mut valid_none = classes;
+        draft.rule_none = true;
+        super::apply_category_update(&mut valid_none, &key, &draft).unwrap();
+        assert!(valid_none[0].rule_none);
+    }
+
+    #[test]
+    fn color_inheritance_removes_explicit_value_and_custom_values_round_trip() {
+        let mut work = catpath(&["Work"]);
+        work.color = Some("#fff000".into());
+        let key = work.key();
+        let mut classes = vec![work];
+        super::apply_category_update(&mut classes, &key, &draft_for(&["Work"])).unwrap();
+        assert_eq!(classes[0].color, None);
+
+        let mut draft = draft_for(&["Work"]);
+        draft.color = Some("rgba(1, 2, 3, 0.5)".into());
+        super::apply_category_update(&mut classes, &key, &draft).unwrap();
+        assert_eq!(classes[0].color.as_deref(), Some("rgba(1, 2, 3, 0.5)"));
+        assert_eq!(
+            classes[0].to_json()["data"]["color"],
+            json!("rgba(1, 2, 3, 0.5)")
+        );
+    }
+
+    #[test]
+    fn moving_parent_renames_only_strict_descendants() {
+        let classes = vec![catpath(&["Work"]), catpath(&["Work", "Programming"])];
+        let key = classes[0].key();
+        let mut classes = classes;
+        super::apply_category_update(&mut classes, &key, &draft_for(&["Office"])).unwrap();
+        assert!(classes.iter().any(|cat| cat.name == ["Office"]));
+        assert!(
+            classes
+                .iter()
+                .any(|cat| cat.name == ["Office", "Programming"])
+        );
+    }
+
+    #[test]
+    fn descendant_destination_collision_is_rejected() {
+        let classes = vec![
+            catpath(&["Work"]),
+            catpath(&["Work", "Programming"]),
+            catpath(&["Office", "Programming"]),
+        ];
+        let key = classes[0].key();
+        let mut classes = classes;
+        let err = super::apply_category_update(&mut classes, &key, &draft_for(&["Office"]));
+        assert_eq!(
+            err,
+            Err(super::CategoryUpdateError::NameCollision {
+                path: vec!["Office".into(), "Programming".into()],
+                descendant: true,
+            })
+        );
+    }
+
+    #[test]
+    fn generated_empty_parent_at_destination_is_replaced() {
+        let generated = super::generated_parent(&["Media".to_string()]);
+        assert!(super::is_empty_category_parent(&generated));
+        let classes = vec![generated, catpath(&["Media", "Video"]), catpath(&["Work"])];
+        let key = classes[2].key();
+        let mut classes = classes;
+        super::apply_category_update(&mut classes, &key, &draft_for(&["Media"])).unwrap();
+        assert_eq!(
+            classes.iter().filter(|cat| cat.name == ["Media"]).count(),
+            1
+        );
+        assert!(classes.iter().any(|cat| cat.name == ["Media", "Video"]));
+    }
+
+    #[test]
+    fn rule_less_parent_with_metadata_is_a_real_collision() {
+        let mut media = catpath(&["Media"]);
+        media.color = Some("#fff000".into());
+        let classes = vec![media, catpath(&["Work"])];
+        let key = classes[1].key();
+        let mut classes = classes;
+        let err = super::apply_category_update(&mut classes, &key, &draft_for(&["Media"]));
+        assert!(matches!(
+            err,
+            Err(super::CategoryUpdateError::NameCollision {
+                descendant: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn nonexistent_or_self_nested_parent_is_rejected() {
+        let classes = vec![catpath(&["Work"])];
+        let key = classes[0].key();
+        let mut moved = classes.clone();
+        assert_eq!(
+            super::apply_category_update(&mut moved, &key, &draft_for(&["New parent", "Work"])),
+            Err(super::CategoryUpdateError::InvalidParent)
+        );
+        let mut nested = classes;
+        assert_eq!(
+            super::apply_category_update(&mut nested, &key, &draft_for(&["Work", "Child"])),
+            Err(super::CategoryUpdateError::InvalidParent)
+        );
     }
 
     #[test]

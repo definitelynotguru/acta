@@ -1,3 +1,5 @@
+> Status: filed upstream as [anomalyco/rune#6477](https://github.com/anomalyco/rune/issues/6477). This is the historical pinned-revision draft.
+
 # `Latest` cannot expose landed-but-untaken answers to headless settle logic
 
 ## Summary

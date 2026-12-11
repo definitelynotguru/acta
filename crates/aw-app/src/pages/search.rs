@@ -154,8 +154,9 @@ pub fn execute_search(s: &mut AppState) {
     } else {
         s.pages.search.hostname.clone()
     };
-    let start = parse_date_field(s.pages.search.startdate.value());
-    let stop = parse_date_field(s.pages.search.enddate.value());
+    let locale = crate::effective_locale(s);
+    let start = parse_date_field(s.pages.search.startdate.value(), &locale);
+    let stop = parse_date_field(s.pages.search.enddate.value(), &locale);
     let (start, stop) = match (start, stop) {
         (Ok(start), Ok(stop)) => (start, stop),
         (Err(err), _) | (_, Err(err)) => {
@@ -170,6 +171,8 @@ pub fn execute_search(s: &mut AppState) {
         .map(|core| core.buckets.clone())
         .unwrap_or_default();
     let filter_afk = s.pages.search.filter_afk;
+    let window_error = crate::i18n::tr(&locale, "extraViews.search.windowError");
+    let browser_error = crate::i18n::tr(&locale, "extraViews.search.browserError");
     s.pages.search.events = None;
     s.pages.search.browser_events = None;
     s.pages.search.search_loader.request(
@@ -181,8 +184,20 @@ pub fn execute_search(s: &mut AppState) {
             start,
             stop,
             fallback_buckets,
+            window_error,
+            browser_error,
         ),
-        |(server_url, hostname, pattern, filter_afk, start, stop, fallback_buckets)| {
+        |(
+            server_url,
+            hostname,
+            pattern,
+            filter_afk,
+            start,
+            stop,
+            fallback_buckets,
+            window_error,
+            browser_error,
+        )| {
             let periods = vec![(start, stop)];
             let buckets = crate::api::client_for(&server_url)
                 .and_then(|client| client.get_buckets().map_err(|err| err.to_string()))
@@ -209,7 +224,10 @@ pub fn execute_search(s: &mut AppState) {
                     .map(|events| strip_search_category(std::mem::take(events)))
                     .unwrap_or_default(),
                 Err(err) => {
-                    errors.push(format!("Window search: {err}"));
+                    errors.push(crate::i18n::interpolate(
+                        window_error,
+                        &[("error", err.as_str())],
+                    ));
                     Vec::new()
                 }
             };
@@ -224,7 +242,10 @@ pub fn execute_search(s: &mut AppState) {
                         .map(|events| dedup_browser_events(std::mem::take(events)))
                         .unwrap_or_default(),
                     Err(err) => {
-                        errors.push(format!("Browser search: {err}"));
+                        errors.push(crate::i18n::interpolate(
+                            browser_error,
+                            &[("error", err.as_str())],
+                        ));
                         Vec::new()
                     }
                 }
@@ -243,7 +264,7 @@ fn event_timestamp(value: &Value) -> &str {
 }
 
 /// Browser rows use upstream `shortdate` + `shorttime` (`YYYY-MM-DD HH:mm`).
-fn event_short_datetime(value: &Value) -> String {
+fn event_short_datetime(value: &Value, locale: &str) -> String {
     let timestamp = event_timestamp(value);
     chrono::DateTime::parse_from_rfc3339(timestamp)
         .map(|dt| {
@@ -251,7 +272,10 @@ fn event_short_datetime(value: &Value) -> String {
                 .format("%Y-%m-%d %H:%M")
                 .to_string()
         })
-        .unwrap_or_else(|_| "Invalid date Invalid date".into())
+        .unwrap_or_else(|_| {
+            let invalid = crate::i18n::tr(locale, "extraViews.search.invalidDate");
+            format!("{invalid} {invalid}")
+        })
 }
 
 fn event_duration(value: &Value) -> String {
@@ -571,7 +595,7 @@ fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .hover_fill(t.surface_muted)
                 .child(
-                    text(event_short_datetime(event))
+                    text(event_short_datetime(event, locale))
                         .font(type_::BODY)
                         .color(t.text)
                         .role("cell")
@@ -1080,13 +1104,16 @@ mod tests {
     #[test]
     fn invalid_browser_timestamp_uses_moment_invalid_date_text() {
         let event = json!({"timestamp": "not a timestamp"});
-        assert_eq!(event_short_datetime(&event), "Invalid date Invalid date");
+        assert_eq!(
+            event_short_datetime(&event, "en"),
+            "Invalid date Invalid date"
+        );
     }
 
     #[test]
     fn browser_short_datetime_uses_minutes_not_seconds() {
         let event = json!({"timestamp": "2026-01-02T03:04:05Z"});
-        let rendered = event_short_datetime(&event);
+        let rendered = event_short_datetime(&event, "en");
         assert_eq!(rendered.len(), "YYYY-MM-DD HH:mm".len());
         assert!(!rendered.ends_with(":05"));
     }

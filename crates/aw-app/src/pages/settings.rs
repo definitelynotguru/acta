@@ -2021,7 +2021,7 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
         "requestTimeout",
         90.0,
         &st.in_request_timeout,
-        format!("{}", effective_f64(s, "requestTimeout", 30.0) as i64),
+        effective_request_timeout_text(s),
         s,
         t,
     );
@@ -2069,6 +2069,44 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
             ),
             t,
         ))
+}
+
+/// Serialize the request-timeout draft like upstream BootstrapVue's
+/// `b-input type="number"`: valid input is the raw string, including zero.
+/// A blank field is also emitted upstream as an empty string (which axios
+/// numerically coerces to zero). Text that cannot represent a non-negative
+/// finite number remains an unwritten local draft in Acta's free-form input.
+fn request_timeout_input_value(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(json!(""));
+    }
+    match trimmed.parse::<f64>() {
+        Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => Some(json!(trimmed)),
+        _ => None,
+    }
+}
+
+fn format_timeout_seconds(seconds: f64) -> String {
+    if seconds.fract() == 0.0 && seconds >= i64::MIN as f64 && seconds <= i64::MAX as f64 {
+        format!("{}", seconds as i64)
+    } else {
+        format!("{seconds}")
+    }
+}
+
+/// Display the value the upstream input would receive. User edits are raw
+/// numeric strings, while the store's initial/default value is numeric.
+fn effective_request_timeout_text(s: &AppState) -> String {
+    match effective(s, "requestTimeout") {
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(format_timeout_seconds)
+            .unwrap_or_else(|| "30".to_string()),
+        Value::String(raw) => raw,
+        _ => "30".to_string(),
+    }
 }
 
 /// Validate and persist a text-input setting after each edit, the way the
@@ -2149,10 +2187,8 @@ fn commit_text(s: &mut AppState, dom_key: &str) {
             }
         }
         "requestTimeout" => {
-            if let Ok(seconds) = trimmed.parse::<f64>() {
-                if seconds > 0.0 {
-                    write_setting(s, "requestTimeout", json!(seconds));
-                }
+            if let Some(value) = request_timeout_input_value(trimmed) {
+                write_setting(s, "requestTimeout", value);
             }
         }
         _ => {}
@@ -2218,10 +2254,7 @@ pub(crate) fn sync_clean_inputs(s: &mut AppState) {
             "always_active_pattern",
             effective_str(s, "always_active_pattern", ""),
         ),
-        (
-            "requestTimeout",
-            format!("{}", effective_f64(s, "requestTimeout", 30.0) as i64),
-        ),
+        ("requestTimeout", effective_request_timeout_text(s)),
     ];
     let privacy_value = effective(s, "privacy_filters");
     let privacy_text = if privacy_value
@@ -2426,6 +2459,33 @@ mod tests {
         s.pages.settings.privacy_dirty = true;
         sync_clean_inputs(&mut s);
         assert_eq!(s.pages.settings.in_privacy.text, "[{\"enabled\":true}]");
+    }
+
+    #[test]
+    fn request_timeout_input_accepts_positive_zero_and_blank_like_upstream() {
+        assert_eq!(request_timeout_input_value("1.5"), Some(json!("1.5")));
+        assert_eq!(request_timeout_input_value("0"), Some(json!("0")));
+        assert_eq!(request_timeout_input_value(""), Some(json!("")));
+        assert_eq!(request_timeout_input_value("  "), Some(json!("")));
+        assert_eq!(request_timeout_input_value("not-a-number"), None);
+        assert_eq!(request_timeout_input_value("-1"), None);
+    }
+
+    #[test]
+    fn request_timeout_display_preserves_upstream_numeric_strings() {
+        let mut s = AppState::new("http://127.0.0.1:5600".into());
+        s.core = Load::Ready(crate::fixtures::core_fixture());
+        assert_eq!(effective_request_timeout_text(&s), "30");
+        s.pages
+            .settings
+            .overrides
+            .insert("requestTimeout".into(), json!("0"));
+        assert_eq!(effective_request_timeout_text(&s), "0");
+        s.pages
+            .settings
+            .overrides
+            .insert("requestTimeout".into(), json!(1.5));
+        assert_eq!(effective_request_timeout_text(&s), "1.5");
     }
 
     #[test]

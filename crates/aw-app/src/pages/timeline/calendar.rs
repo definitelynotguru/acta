@@ -901,7 +901,7 @@ pub(super) fn calendar_view(
     )));
     if events.is_empty() && !cal.selected_bucket.is_empty() {
         body = body.child(
-            text("No events longer than 10 seconds in this bucket and query range.")
+            text(crate::i18n::tr(locale, "ui.calendar.noEvents"))
                 .font(type_::SMALL.italic())
                 .color(t.text_muted)
                 .px(12.0)

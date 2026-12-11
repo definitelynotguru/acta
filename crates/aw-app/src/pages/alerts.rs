@@ -585,7 +585,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(button(
                 "alerts-check",
                 if check_busy {
-                    String::from("Checking…")
+                    crate::i18n::tr(&locale, "ui.alerts.checking").to_string()
                 } else {
                     crate::i18n::tr(&locale, "ui.alerts.check").to_string()
                 },
@@ -658,7 +658,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(input("alert-goal", &state.goal, "", 655.0, t, |s: &mut AppState| &mut s.pages.alerts.goal))
                 .child(el().w(65.0).h(38.0).center().border(1.0, t.border).fill(t.surface_muted).child(text(crate::i18n::tr(&locale, "ui.alerts.minutes")).font(type_::LABEL).color(t.text_muted))))
             .child(row().child(button("alert-add", if saving {
-                        String::from("Saving…")
+                        crate::i18n::tr(&locale, "ui.alerts.saving").to_string()
                     } else {
                         format!("+ {}", crate::i18n::tr(&locale, "ui.alerts.add"))
                     }, t.success, !saving, t, |s: &mut AppState, _tx| {

@@ -1734,9 +1734,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .fill(crate::theme::rgb(248, 215, 218))
                     .border(1.0, crate::theme::rgb(245, 198, 203))
                     .child(
-                        text(format!("Failed to load activity data: {error}"))
-                            .font(type_::BODY)
-                            .color(crate::theme::rgb(114, 28, 36)),
+                        text(crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "activity.loadError"),
+                            &[("error", error.as_str())],
+                        ))
+                        .font(type_::BODY)
+                        .color(crate::theme::rgb(114, 28, 36)),
                     ),
             ),
             _ => page.child(
@@ -2958,7 +2961,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             if !state.editing {
                 root = root.child(
                     col().w_full().py(10.0).child(
-                        text("No views are saved on this dashboard. Create one with New view.")
+                        text(crate::i18n::tr(&locale, "activity.noViews"))
                             .font(type_::BODY)
                             .color(t.text_muted)
                             .wrap()

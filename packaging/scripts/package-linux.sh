@@ -76,4 +76,31 @@ if [[ "${AW_BUILD_APPIMAGE:-0}" == "1" ]]; then
     )
 fi
 
+# deb/rpm generation is explicit: the writers are host-neutral and deterministic,
+# but runtime installation still needs validation on the relevant Linux family
+# before a release operator chooses to publish these updater artifacts.
+linux_package_formats=()
+if [[ "${AW_BUILD_DEB:-0}" == "1" || "${AW_BUILD_LINUX_PACKAGES:-0}" == "1" ]]; then
+    linux_package_formats+=(deb)
+fi
+if [[ "${AW_BUILD_RPM:-0}" == "1" || "${AW_BUILD_LINUX_PACKAGES:-0}" == "1" ]]; then
+    linux_package_formats+=(rpm)
+fi
+if (( ${#linux_package_formats[@]} > 0 )); then
+    edition="${AW_EDITION:-standard}"
+    case "$edition" in
+        standard|research) ;;
+        *) die "AW_EDITION must be standard or research when building Linux packages" ;;
+    esac
+    package_version="${VERSION%-research}"
+    formats_csv="$(IFS=,; printf '%s' "${linux_package_formats[*]}")"
+    python3 "$(packaging_dir)/scripts/build_linux_packages.py" \
+        --appdir "$APPDIR" \
+        --version "$package_version" \
+        --arch "$ARCH" \
+        --edition "$edition" \
+        --output-dir "$DIST_DIR" \
+        --formats "$formats_csv"
+fi
+
 echo "Linux AppDir/tar layout: $APPDIR"

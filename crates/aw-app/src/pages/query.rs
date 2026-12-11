@@ -37,19 +37,23 @@ pub fn naive_date(value: DateValue) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(value.year(), value.month() as u32, value.day() as u32)
 }
 
-pub fn parse_date_field(value: Option<DateValue>) -> Result<chrono::DateTime<Utc>, String> {
+pub fn parse_date_field(
+    value: Option<DateValue>,
+    locale: &str,
+) -> Result<chrono::DateTime<Utc>, String> {
+    let invalid_date = crate::i18n::tr(locale, "ui.query.invalidDate");
     let Some(value) = value else {
-        return Err("Invalid date. Use the date picker or complete every date segment.".into());
+        return Err(crate::i18n::tr(locale, "ui.query.invalidDateIncomplete").into());
     };
-    let date = naive_date(value).ok_or_else(|| "Invalid date.".to_string())?;
+    let date = naive_date(value).ok_or_else(|| invalid_date.to_string())?;
     let naive = date
         .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| "Invalid date.".to_string())?;
+        .ok_or_else(|| invalid_date.to_string())?;
     Local
         .from_local_datetime(&naive)
         .single()
         .map(|dt| dt.with_timezone(&Utc))
-        .ok_or_else(|| "The selected date cannot be resolved in local time.".to_string())
+        .ok_or_else(|| crate::i18n::tr(locale, "ui.query.unresolvableDate").to_string())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -616,8 +620,8 @@ pub fn execute_query(s: &mut AppState) {
         );
     }
     let (start, end) = match (
-        parse_date_field(s.pages.query.startdate.value()),
-        parse_date_field(s.pages.query.enddate.value()),
+        parse_date_field(s.pages.query.startdate.value(), &locale),
+        parse_date_field(s.pages.query.enddate.value(), &locale),
     ) {
         (Ok(start), Ok(end)) => (start, end),
         (Err(err), _) | (_, Err(err)) => {
@@ -2131,7 +2135,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-update",
-                crate::i18n::tr(&locale, "common.cancel"),
+                "Cancel",
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2177,14 +2181,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(panel(
             "Update Query",
             "Update Query",
-            text(crate::i18n::interpolate(
-                crate::i18n::tr(&locale, "ui.query.updateConfirm"),
-                &[("name", &selected_name)],
-            ))
-            .font(type_::BODY)
-            .color(t.text)
-            .wrap()
-            .w_full(),
+            text(format!("Update saved query \"{selected_name}\"?"))
+                .font(type_::BODY)
+                .color(t.text)
+                .wrap()
+                .w_full(),
             actions,
             t,
             true,
@@ -2197,7 +2198,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-save",
-                crate::i18n::tr(&locale, "common.cancel"),
+                "Cancel",
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2287,7 +2288,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-rename",
-                crate::i18n::tr(&locale, "common.cancel"),
+                "Cancel",
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2374,7 +2375,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(7.0)
             .child(button(
                 "query-cancel-delete",
-                crate::i18n::tr(&locale, "common.cancel"),
+                "Cancel",
                 ButtonKind::Secondary,
                 saved_query_pending,
                 t,
@@ -2386,7 +2387,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(button(
                 "query-confirm-delete",
-                crate::i18n::tr(&locale, "common.delete"),
+                "Delete",
                 ButtonKind::Danger,
                 saved_query_pending,
                 t,
@@ -2414,9 +2415,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(panel(
             "Delete Query",
             "Delete Query",
-            text(crate::i18n::interpolate(
-                crate::i18n::tr(&locale, "ui.query.deleteConfirm"),
-                &[("name", &delete_name)],
+            text(format!(
+                "Delete saved query \"{delete_name}\"? This cannot be undone."
             ))
             .font(type_::BODY)
             .color(t.text)
@@ -2513,7 +2513,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 |s, _| execute_query(s),
             ))
             .child(if state.query_loader.is_pending() {
-                text("Running query…").font(type_::BODY).color(t.text_muted)
+                text(crate::i18n::tr(&locale, "ui.query.running"))
+                    .font(type_::BODY)
+                    .color(t.text_muted)
             } else {
                 text(
                     count

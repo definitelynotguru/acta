@@ -17,8 +17,8 @@ use crate::canonical_queries::{
 use crate::model::{buckets_afk, buckets_android, buckets_window, data_string, event_seconds};
 use crate::pages::query::{date_value, naive_date};
 use crate::pages::settings::categories::{
-    EditorState, default_classes, effective, parse_classes, regex_is_broad, save_classes,
-    valid_rule_regex, write_setting,
+    EditorState, effective, load_editor_state, regex_is_broad, save_classes, valid_rule_regex,
+    write_setting,
 };
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
@@ -55,6 +55,16 @@ pub struct State {
     pub events: Vec<aw_models::Event>,
     pub load_error: Option<String>,
     pub no_activity_buckets: bool,
+    /// Once bucket/settings loading has completed, upstream keeps the options
+    /// button enabled for the component lifetime even if a later refresh fails.
+    pub buckets_ready: bool,
+    /// Retry was pressed while the shared core snapshot itself had failed.
+    /// Upstream shows its loading state immediately while that reload is in flight.
+    pub core_retry_pending: bool,
+    /// Upstream awaits the category save and only then calls `fetchWords`.
+    /// Writes are worker-backed here, so the refetch is deferred until the
+    /// write answer has been applied to settings.
+    pub refetch_after_save: bool,
 }
 
 impl Default for State {
@@ -81,6 +91,9 @@ impl Default for State {
             events: Vec::new(),
             load_error: None,
             no_activity_buckets: false,
+            buckets_ready: false,
+            core_retry_pending: false,
+            refetch_after_save: false,
         }
     }
 }
@@ -104,21 +117,81 @@ enum WordsPlan {
 struct WordEntry {
     word: String,
     seconds: f64,
-    examples: Vec<(String, String, f64)>,
+    events: Vec<aw_models::Event>,
+}
+
+/// Lodash `escapeRegExp`, used by upstream when pre-filling rule drafts. It
+/// escapes a smaller set than `regex::escape`: in particular `-`, `/`, `:`,
+/// `#`, `&` and `~` remain untouched.
+fn lodash_escape_regexp(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// Upstream `validateRegex` rejects exactly the empty string before compiling;
+/// whitespace is a valid regex there. `valid_rule_regex` alone treats empty as
+/// the category editor's valid `none` shorthand, so modal drafts need this
+/// stricter form.
+fn valid_nonempty_rule_regex(pattern: &str) -> bool {
+    !pattern.is_empty() && valid_rule_regex(pattern)
+}
+
+fn category_path_key(name: &[String]) -> String {
+    // Upstream compares category values as deep arrays. JSON encoding keeps
+    // segment boundaries exact even when a segment contains the control
+    // separator used by the tree editor's internal `CatEdit::key` shorthand.
+    serde_json::to_string(name).unwrap_or_default()
+}
+
+fn sorted_category_select_entries(
+    mut classes: Vec<crate::pages::settings::categories::CatEdit>,
+) -> Vec<crate::pages::settings::categories::CatEdit> {
+    // upstream `allCategoriesSelect` first `uniqBy`s JSON-encoded paths, then
+    // `_.sortBy(entries, 'text')` using the `A > B` display path.
+    let mut seen = std::collections::HashSet::new();
+    classes.retain(|cat| seen.insert(serde_json::to_string(&cat.name).unwrap_or_default()));
+    classes.sort_by(|a, b| {
+        let a = a.name.join(" > ").encode_utf16().collect::<Vec<_>>();
+        let b = b.name.join(" > ").encode_utf16().collect::<Vec<_>>();
+        // JavaScript string comparison orders UTF-16 code units, not Unicode
+        // scalar values; this matters across the BMP boundary.
+        a.cmp(&b)
+    });
+    classes
 }
 
 fn effective_classes(s: &AppState) -> Vec<crate::pages::settings::categories::CatEdit> {
-    let classes = parse_classes(&effective(s, "classes"));
-    if classes.is_empty() {
-        default_classes()
-    } else {
-        classes
-    }
+    // Upstream CategoryBuilder always works with the category store's merged
+    // active sets after `load()`, including synthesized parent rows. The legacy
+    // flat setting is only the fallback inside that loader, not a parallel
+    // interpretation.
+    load_editor_state(s).classes
 }
 
-fn classes_for_query(s: &AppState) -> Categories {
-    effective_classes(s)
+fn rule_type_is_null(class: &crate::pages::settings::categories::CatEdit) -> bool {
+    // categories.rs represents upstream's in-memory `rule.type === null` with
+    // this internal marker; unlike an explicit `none` rule, null rows are
+    // omitted from `classes_for_query` entirely.
+    class
+        .extra_rule
+        .get("_activitywatch_rune_generated_parent")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn categories_for_query(classes: Vec<crate::pages::settings::categories::CatEdit>) -> Categories {
+    classes
         .into_iter()
+        .filter(|class| !rule_type_is_null(class))
         .map(|class| {
             let value = class.to_json();
             let name = value
@@ -132,13 +205,22 @@ fn classes_for_query(s: &AppState) -> Categories {
                 })
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| vec!["Uncategorized".to_string()]);
-            let rule = value
+            let mut rule = value
                 .get("rule")
                 .cloned()
                 .unwrap_or_else(|| json!({"type":"none"}));
+            // upstream `classes_for_query` sends a blank regex as `none` so
+            // every server implementation treats it as unmatchable.
+            if !class.rule_none && class.regex.is_empty() {
+                rule = json!({"type":"none"});
+            }
             (name, rule)
         })
         .collect()
+}
+
+fn classes_for_query(s: &AppState) -> Categories {
+    categories_for_query(effective_classes(s))
 }
 
 fn prefer_known_hostnames(hosts: &[String]) -> Vec<String> {
@@ -163,15 +245,21 @@ fn prefer_known_hostnames(hosts: &[String]) -> Vec<String> {
 }
 
 fn sole_or_only_hostname(hosts: &[String]) -> Option<String> {
-    let known = hosts
+    // fetchWords first applies `hosts.filter(Boolean)`, then accepts either
+    // the sole known host or the sole legacy host (which may be "unknown").
+    let present = hosts
         .iter()
-        .filter(|host| !host.is_empty() && host.as_str() != "unknown")
+        .filter(|host| !host.is_empty())
+        .collect::<Vec<_>>();
+    let known = present
+        .iter()
+        .filter(|host| host.as_str() != "unknown")
         .collect::<Vec<_>>();
     if known.len() == 1 {
-        return Some((*known[0]).clone());
+        return Some((**known[0]).clone());
     }
-    if hosts.len() == 1 {
-        hosts.first().cloned()
+    if present.len() == 1 {
+        Some((*present[0]).clone())
     } else {
         None
     }
@@ -260,6 +348,30 @@ pub fn ensure_words(s: &mut AppState) {
     if !matches!(s.route, crate::routes::Route::CategoryBuilder) {
         return;
     }
+    let class_write_settled = {
+        let editor = &s.pages.category_builder.editor;
+        s.pages.category_builder.refetch_after_save && !editor.classes_write_loader.is_pending()
+    };
+    if class_write_settled {
+        // `mark_saved` clears the local tree only after a successful write.
+        // A failed write leaves it dirty, and upstream does not refetch then.
+        let saved_cleanly = s.pages.category_builder.editor.classes.is_none();
+        let state = &mut s.pages.category_builder;
+        state.refetch_after_save = false;
+        if saved_cleanly {
+            state.requested_key = None;
+            state.words_key = None;
+        }
+    }
+    let core_refresh_pending = s.force_refresh || s.core_loader.is_pending();
+    let core_retry_settled = s.core_ready().is_some()
+        || (matches!(s.core, crate::model::Load::Error(_)) && !core_refresh_pending);
+    if core_retry_settled {
+        s.pages.category_builder.core_retry_pending = false;
+    }
+    if s.core_ready().is_some() {
+        s.pages.category_builder.buckets_ready = true;
+    }
     if s.pages.category_builder.hostname.is_empty() {
         let sole = s
             .core_ready()
@@ -345,26 +457,33 @@ pub fn apply_words_answer(
 }
 
 pub fn retry_words(s: &mut AppState) {
+    let core_failed = matches!(s.core, crate::model::Load::Error(_));
     let state = &mut s.pages.category_builder;
     state.requested_key = None;
     state.words_key = None;
+    state.core_retry_pending = core_failed;
+    // A normal upstream retry simply re-issues the query. When the shared core
+    // snapshot itself failed (or never loaded), force that reload too because
+    // this architecture does not retain the webui's independent bucket store.
+    s.force_refresh = core_failed || !state.buckets_ready;
     ensure_words(s);
+}
+
+fn js_string_len(text: &str) -> usize {
+    // JavaScript string.length counts UTF-16 code units. Rust `str::len`
+    // counts bytes, which would incorrectly keep short non-ASCII words that
+    // upstream filters out.
+    text.encode_utf16().count()
 }
 
 /// Port of `util/categorization.ts` `findCommonPhrases`: words and dominant
 /// bigrams in uncategorized event titles, weighted by duration.
 fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<WordEntry> {
-    let mut events = events.to_vec();
-    // Android-style events have an app but no title; upstream falls back to
-    // the app field there, which data_string handles per event below.
-    events.sort_by_key(|event| event.timestamp);
-    let uncategorized: Vec<_> = events;
-
     let split = regex::Regex::new(r"[\s\-,()\[\]/:]").unwrap();
-    let mut words: HashMap<String, (f64, Vec<(String, String, f64)>, usize)> = HashMap::new();
-    let mut bigrams: HashMap<String, (f64, usize, Vec<(String, String, f64)>)> = HashMap::new();
+    let mut words: HashMap<String, (f64, Vec<aw_models::Event>, usize)> = HashMap::new();
+    let mut bigrams: HashMap<String, (f64, usize, Vec<aw_models::Event>)> = HashMap::new();
     let mut next_order = 0usize;
-    for event in &uncategorized {
+    for event in events {
         let seconds = event_seconds(event);
         let text_of = {
             let title = data_string(event, "title").unwrap_or("");
@@ -379,7 +498,7 @@ fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<W
         // yields the `cargo test` bigram while `workspace` remains a standalone word).
         let parts: Vec<&str> = split.split(&text_of).collect();
         for part in &parts {
-            if part.len() <= 2 || ignored.iter().any(|word| word == part) {
+            if js_string_len(part) <= 2 || ignored.iter().any(|word| word == part) {
                 continue;
             }
             let order = next_order;
@@ -388,15 +507,11 @@ fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<W
                 (0.0, Vec::new(), order)
             });
             entry.0 += seconds;
-            entry.1.push((
-                data_string(event, "app").unwrap_or("").to_string(),
-                text_of.clone(),
-                seconds,
-            ));
+            entry.1.push(event.clone());
         }
         for index in 0..parts.len().saturating_sub(1) {
             let (w1, w2) = (parts[index], parts[index + 1]);
-            if w1.len() <= 2 || w2.len() <= 2 {
+            if js_string_len(w1) <= 2 || js_string_len(w2) <= 2 {
                 continue;
             }
             if ignored.iter().any(|word| word == w1 || word == w2) {
@@ -408,27 +523,28 @@ fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<W
                 (0.0, order, Vec::new())
             });
             entry.0 += seconds;
-            entry.2.push((
-                data_string(event, "app").unwrap_or("").to_string(),
-                text_of.clone(),
-                seconds,
-            ));
+            entry.2.push(event.clone());
         }
     }
 
-    // Promote bigrams dominating both constituent words (>50%).
+    // Promote bigrams dominating both constituent words (>50%). Iterate the
+    // bigrams in first-seen order like a JavaScript Map. A promoted bigram is
+    // appended to the word map at promotion time, not where its first example
+    // occurred; that ordering is observable for equal-duration ties because
+    // upstream's Array.sort is stable.
     let original: HashMap<String, f64> = words.iter().map(|(w, e)| (w.clone(), e.0)).collect();
-    for (bigram, (seconds, order, bigram_examples)) in &bigrams {
+    let mut ordered_bigrams: Vec<_> = bigrams.iter().collect();
+    ordered_bigrams.sort_by_key(|(_, (_, order, _))| *order);
+    for (bigram, (seconds, _, bigram_events)) in ordered_bigrams {
         let mut parts = bigram.splitn(2, ' ');
         let (w1, w2) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let (Some(&d1), Some(&d2)) = (original.get(w1), original.get(w2)) else {
             continue;
         };
-        if d1 <= 0.0 || d2 <= 0.0 {
-            continue;
-        }
         if seconds / d1 > 0.5 && seconds / d2 > 0.5 {
-            words.insert(bigram.clone(), (*seconds, bigram_examples.clone(), *order));
+            let order = next_order;
+            next_order += 1;
+            words.insert(bigram.clone(), (*seconds, bigram_events.clone(), order));
             if let Some(entry) = words.get_mut(w1) {
                 entry.0 -= seconds;
             }
@@ -445,10 +561,10 @@ fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<W
     let mut entries: Vec<WordEntry> = words
         .into_iter()
         .filter(|(_, (seconds, _, _))| *seconds > 60.0)
-        .map(|(word, (seconds, examples, _))| WordEntry {
+        .map(|(word, (seconds, events, _))| WordEntry {
             word,
             seconds,
-            examples,
+            events,
         })
         .collect();
     entries.sort_by(|a, b| {
@@ -457,6 +573,55 @@ fn find_common_phrases(events: &[aw_models::Event], ignored: &[String]) -> Vec<W
             .then_with(|| ranks.get(&a.word).cmp(&ranks.get(&b.word)))
     });
     entries
+}
+
+fn open_create_rule_modal(state: &mut State, word: &str) {
+    let escaped = lodash_escape_regexp(word);
+    state.editor.edit_name.replace_text(word);
+    state.editor.edit_regex.replace_text(&escaped);
+    state.editor.edit_rule_none = false;
+    state.editor.edit_ignore_case = false;
+    state.editor.edit_match_fields.clear();
+    state.editor.edit_priority.replace_text("");
+    state.editor.edit_color.replace_text("");
+    state.editor.edit_inherit_score = true;
+    state.editor.edit_score.replace_text("");
+    state.editor.status.clear();
+    state.creating_word = Some(word.to_string());
+}
+
+fn open_append_rule_modal(state: &mut State, word: &str) {
+    state.append_draft.replace_text(&lodash_escape_regexp(word));
+    // Upstream does not reset `append.category` when opening, cancelling or
+    // completing this modal; the selection is component state and therefore
+    // persists for the page.
+    state.editor.status.clear();
+    state.append_open = Some(word.to_string());
+}
+
+/// Port of upstream `showEvents`: group examples by the whole JSON `data`
+/// object, sum durations inside each group, and keep first-seen group order.
+/// Upstream uses `JSON.stringify(event.data)` as the key. Serde maps do not
+/// retain source key insertion order, but serializing the map is the closest
+/// canonical representation available at this seam and still keys on every
+/// data field rather than just app/title.
+fn grouped_event_rows(events: &[aw_models::Event]) -> Vec<(String, f64)> {
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    let mut rows: Vec<(String, f64)> = Vec::new();
+    for event in events {
+        let key = serde_json::to_string(&event.data).unwrap_or_default();
+        let seconds = event_seconds(event);
+        if let Some(&index) = positions.get(&key) {
+            rows[index].1 += seconds;
+        } else {
+            let title = data_string(event, "title").unwrap_or("");
+            let app = data_string(event, "app").unwrap_or("");
+            let shown = if title.is_empty() { app } else { title }.to_string();
+            positions.insert(key, rows.len());
+            rows.push((shown, seconds));
+        }
+    }
+    rows
 }
 
 fn word_button(
@@ -504,7 +669,81 @@ fn outline_button(
     )
 }
 
-fn modal_frame(title: &'static str, t: AwTheme, body: El, buttons: El) -> El {
+fn link_button(
+    key: String,
+    label: impl Into<String>,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .child(text(label).font(type_::LABEL).color(t.primary))
+        .on_press(on_press)
+}
+
+fn disabled_outline_button(key: String, label: impl Into<String>, t: AwTheme) -> El {
+    let label = label.into();
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .disabled(true)
+        .h(31.0)
+        .px(8.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, rgb(52, 58, 64))
+        .fill(t.surface)
+        .child(text(label).font(type_::LABEL).color(rgb(52, 58, 64)))
+}
+
+/// Bootstrap modal OK button. When validation fails upstream sets
+/// `ok-disabled`, leaving the primary colour in place but removing focus and
+/// activation; mirror that rather than relying only on a handler-side guard.
+fn primary_modal_button(
+    key: String,
+    label: impl Into<String>,
+    t: AwTheme,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let button = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .h(31.0)
+        .px(8.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, t.primary)
+        .fill(t.primary)
+        .child(text(label).font(type_::LABEL).color(rgb(255, 255, 255)));
+    if enabled {
+        button
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(t.primary)
+            .on_press(on_press)
+    } else {
+        button.disabled(true)
+    }
+}
+
+fn modal_frame(
+    title: &'static str,
+    t: AwTheme,
+    body: El,
+    buttons: El,
+    on_close: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
     el().key("category-builder-modal-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(rune::Color {
@@ -529,7 +768,17 @@ fn modal_frame(title: &'static str, t: AwTheme, body: El, buttons: El) -> El {
                         .px(16.0)
                         .py(12.0)
                         .child(text(title).font(type_::H5).color(t.text))
-                        .child(text("×").font(type_::H5).color(t.text_muted)),
+                        .child(
+                            el().key("category-builder-modal-close")
+                                .role("button")
+                                .label("Close")
+                                .focusable(true)
+                                .focus_on_press()
+                                .press_on_return()
+                                .cursor(Cursor::Pointer)
+                                .child(text("×").font(type_::H5).color(t.text_muted))
+                                .on_press(on_close),
+                        ),
                 )
                 .child(crate::shell::divider(t))
                 .child(body)
@@ -603,8 +852,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
     let start_label = date_label(st.startdate.value());
     let stop_label = date_label(st.stopdate.value());
-    let loading = st.words_loader.is_pending()
+    let loading = matches!(s.core, crate::model::Load::Loading)
+        || st.core_retry_pending
+        || st.words_loader.is_pending()
         || (st.requested_key.is_some() && st.requested_key != st.words_key);
+    let core_error = matches!(s.core, crate::model::Load::Error(_));
     let kit = Kit::neutral(false);
     let mut overlays = Vec::new();
     let host_options = hosts
@@ -626,7 +878,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .build(&kit, &mut overlays);
 
     let mut list = col().w_full();
-    if entries.is_empty() {
+    if entries.is_empty() && ignored.is_empty() {
         list = list.child(
             text(tr("ui.categoryBuilder.noWords"))
                 .font(type_::BODY)
@@ -667,12 +919,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 rgb(255, 255, 255),
                 rgb(33, 136, 56),
                 move |s: &mut AppState, _tx: &mut Tx| {
-                    let escaped = regex::escape(&word_for_create);
-                    let st = &mut s.pages.category_builder;
-                    st.editor.edit_name.replace_text(&word_for_create);
-                    st.editor.edit_regex.replace_text(&escaped);
-                    st.editor.edit_ignore_case = false;
-                    st.creating_word = Some(word_for_create.clone());
+                    open_create_rule_modal(&mut s.pages.category_builder, &word_for_create);
                 },
             ));
         // Append rule opens the same modal-style category picker as upstream.
@@ -686,14 +933,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             {
                 let word = word.clone();
                 move |s: &mut AppState, _tx: &mut Tx| {
-                    let st = &mut s.pages.category_builder;
-                    st.append_open = if st.append_open.as_deref() == Some(word.as_str()) {
-                        None
-                    } else {
-                        st.append_draft.replace_text(&regex::escape(&word));
-                        st.append_category = None;
-                        Some(word.clone())
-                    };
+                    open_append_rule_modal(&mut s.pages.category_builder, &word);
                 }
             },
         ));
@@ -760,18 +1000,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .color(t.text),
                     ),
             );
-            let mut grouped: HashMap<(String, String), f64> = HashMap::new();
-            for (app, title, seconds) in &entry.examples {
-                *grouped.entry((app.clone(), title.clone())).or_default() += seconds;
-            }
-            let mut grouped: Vec<_> = grouped.into_iter().collect();
-            grouped.sort_by(|a, b| b.1.total_cmp(&a.1));
-            for ((app, title), seconds) in grouped.iter().take(12) {
-                let shown = if title.is_empty() {
-                    app.clone()
-                } else {
-                    title.clone()
-                };
+            for (shown, seconds) in grouped_event_rows(&entry.events) {
                 events_col = events_col.child(
                     row()
                         .w_full()
@@ -823,6 +1052,26 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
 
+    let options_label = if st.show_options {
+        tr("extraViews.categoryBuilder.hideOptions")
+    } else {
+        tr("extraViews.categoryBuilder.showOptions")
+    };
+    let options_button = if st.buckets_ready {
+        outline_button(
+            "category-builder-options".into(),
+            options_label,
+            t,
+            |s: &mut AppState, _tx: &mut Tx| {
+                s.pages.category_builder.show_options = !s.pages.category_builder.show_options;
+            },
+        )
+    } else {
+        // upstream disables the toggle until bucketsStore.ensureLoaded() has
+        // completed for the first time.
+        disabled_outline_button("category-builder-options".into(), options_label, t)
+    };
+
     let mut page = page_card("page-category_builder", t)
         .gap(10.0)
         .child(page_title(tr("ui.categoryBuilder.title"), t))
@@ -862,19 +1111,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .color(t.text),
                         ),
                 )
-                .child(outline_button(
-                    "category-builder-options".into(),
-                    if st.show_options {
-                        tr("extraViews.categoryBuilder.hideOptions")
-                    } else {
-                        tr("extraViews.categoryBuilder.showOptions")
-                    },
-                    t,
-                    |s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.category_builder.show_options =
-                            !s.pages.category_builder.show_options;
-                    },
-                )),
+                .child(options_button),
         );
 
     if st.show_options {
@@ -985,10 +1222,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .color(t.text_muted),
                 ),
         );
-    } else if let Some(error) = &st.load_error {
+    } else if st.load_error.is_some() || core_error {
+        let error = st.load_error.clone().unwrap_or_else(|| {
+            // fetchWords collapses bucket/core loading failures into the same
+            // fixed retry copy as query failures upstream.
+            "Could not load uncategorized words. Please try again.".to_string()
+        });
         words_body = words_body
             .child(
-                text(error.clone())
+                text(error)
                     .font(type_::BODY)
                     .color(t.danger)
                     .w_full()
@@ -1024,8 +1266,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         text(tr("extraViews.categoryBuilder.watcher"))
                             .font(type_::BODY)
                             .color(t.primary)
-                            .cursor(Cursor::Pointer)
                             .key("category-builder-watcher-link")
+                            .role("link")
+                            .label(tr("extraViews.categoryBuilder.watcher"))
+                            .focusable(true)
+                            .focus_on_press()
+                            .press_on_return()
+                            .cursor(Cursor::Pointer)
                             .on_press(|_s: &mut AppState, tx: &mut Tx| {
                                 let _ = tx.open_url(
                                     "https://docs.activitywatch.net/en/latest/watchers.html",
@@ -1063,9 +1310,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         )
         .child(words_body);
 
-    // Upstream only shows the ignored-words controls once at least one word
-    // has been ignored; the empty state has no extra chrome.
-    if !ignored.is_empty() {
+    // Upstream nests ignored-word controls inside the successful words branch:
+    // they disappear while loading, after a load error, when no hostname is
+    // selected and when the host has no activity buckets.
+    let words_state_visible = !loading
+        && st.load_error.is_none()
+        && !core_error
+        && !st.no_activity_buckets
+        && !st.hostname.is_empty();
+    if !ignored.is_empty() && words_state_visible {
         let mut ignored_section = col().w_full().gap(4.0).mt(6.0);
         ignored_section = ignored_section.child(
             row()
@@ -1079,32 +1332,31 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .font(type_::SMALL)
                     .color(t.text_muted),
                 )
-                .child(
-                    text(if st.show_ignored {
+                .child(link_button(
+                    "toggle-ignored".into(),
+                    if st.show_ignored {
                         tr("extraViews.categoryBuilder.hide")
                     } else {
                         tr("extraViews.categoryBuilder.show")
-                    })
-                    .font(type_::LABEL)
-                    .color(t.primary)
-                    .key("toggle-ignored")
-                    .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    },
+                    t,
+                    |s: &mut AppState, _tx: &mut Tx| {
                         s.pages.category_builder.show_ignored =
                             !s.pages.category_builder.show_ignored;
-                    }),
-                )
-                .child(
-                    text(tr("extraViews.categoryBuilder.reset"))
-                        .font(type_::LABEL)
-                        .color(t.primary)
-                        .key("reset-ignored")
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.category_builder.show_ignored = false;
-                            write_setting(s, "category_builder_ignored_words", json!([]));
-                        }),
-                ),
+                    },
+                ))
+                .child(link_button(
+                    "reset-ignored".into(),
+                    tr("extraViews.categoryBuilder.reset"),
+                    t,
+                    |s: &mut AppState, _tx: &mut Tx| {
+                        s.pages.category_builder.show_ignored = false;
+                        write_setting(s, "category_builder_ignored_words", json!([]));
+                        // Upstream refetches after reset because its
+                        // fetched word map had already dropped ignored words.
+                        retry_words(s);
+                    },
+                )),
         );
         if st.show_ignored {
             for word in &ignored {
@@ -1134,6 +1386,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 let next: Vec<String> =
                                     current.into_iter().filter(|w| w != &word).collect();
                                 write_setting(s, "category_builder_ignored_words", json!(next));
+                                // Same refetch lifecycle as upstream's unignoreWord.
+                                retry_words(s);
                             },
                         )),
                 );
@@ -1183,7 +1437,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 }),
             );
         let pattern = editor.edit_regex.text.clone();
-        if !valid_rule_regex(&pattern) {
+        let pattern_valid = valid_nonempty_rule_regex(&pattern);
+        if !pattern_valid {
             body = body.child(
                 text(tr("settings.activePattern.invalid"))
                     .font(type_::SMALL)
@@ -1217,33 +1472,28 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.category_builder.creating_word = None;
                 },
             ))
-            .child(word_button(
+            .child(primary_modal_button(
                 "category-builder-save".into(),
-                "Save",
-                t.primary,
-                t.primary,
-                rgb(255, 255, 255),
-                t.primary,
+                "OK",
+                t,
+                pattern_valid,
                 |s: &mut AppState, _tx: &mut Tx| {
-                    let locale = crate::effective_locale(s);
                     let server = effective_classes(s);
                     let editor = &mut s.pages.category_builder.editor;
-                    let name = editor.edit_name.text.trim().to_string();
+                    // CategoryEditModal accepts whitespace as a literal name and
+                    // rejects only the exactly empty string; it does not trim.
+                    let name = editor.edit_name.text.clone();
                     if name.is_empty() {
-                        editor.status = "Name must not be empty".into();
                         return;
                     }
-                    if !valid_rule_regex(&editor.edit_regex.text) {
-                        editor.status =
-                            crate::i18n::tr(&locale, "settings.activePattern.invalid").into();
+                    if !valid_nonempty_rule_regex(&editor.edit_regex.text) {
                         return;
                     }
                     editor.ensure_loaded(server);
                     if let Some(classes) = &mut editor.classes {
-                        if classes.iter().any(|cat| cat.name == [name.clone()]) {
-                            editor.status = "A category with this name already exists".into();
-                            return;
-                        }
+                        // Upstream permits duplicate category names; the store
+                        // distinguishes classes by id even though the selector
+                        // displays paths.
                         classes.push(crate::pages::settings::categories::CatEdit {
                             name: vec![name],
                             rule_none: false,
@@ -1257,6 +1507,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         editor.status.clear();
                     }
                     save_classes(s);
+                    s.pages.category_builder.refetch_after_save = true;
                     s.pages.category_builder.creating_word = None;
                 },
             ));
@@ -1265,16 +1516,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             t,
             body,
             buttons,
+            |s: &mut AppState, _tx: &mut Tx| {
+                s.pages.category_builder.creating_word = None;
+            },
         ));
     }
 
     if st.append_open.is_some() {
         let draft = st.append_draft.text.clone();
-        let draft_valid = valid_rule_regex(&draft) && !draft.trim().is_empty();
+        let draft_valid = valid_nonempty_rule_regex(&draft);
         let mut options = col().w_full().gap(2.0);
-        for cat in effective_classes(s) {
+        for cat in sorted_category_select_entries(effective_classes(s)) {
             let cat_label = cat.name.join(" > ");
-            let cat_key = cat.key();
+            let cat_key = category_path_key(&cat.name);
             let selected = st.append_category.as_deref() == Some(cat_key.as_str());
             options = options.child(
                 el().key(format!("append-modal-{cat_key}"))
@@ -1306,14 +1560,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .font(type_::LABEL)
                     .color(t.text_muted),
             )
-            .child(options)
-            .child(modal_text_field(
-                "category-builder-append-word",
-                tr("ui.categoryBuilder.word"),
-                &st.append_draft,
-                |s: &mut AppState| &mut s.pages.category_builder.append_draft,
-                t,
-            ));
+            .child(options);
+        // Bootstrap renders the select's invalid feedback inside its form
+        // group, before the following word input and its pattern feedback.
+        if st.append_category.is_none() {
+            body = body.child(
+                text(tr("ui.categoryBuilder.categoryRequired"))
+                    .font(type_::SMALL)
+                    .color(t.danger),
+            );
+        }
+        body = body.child(modal_text_field(
+            "category-builder-append-word",
+            tr("ui.categoryBuilder.word"),
+            &st.append_draft,
+            |s: &mut AppState| &mut s.pages.category_builder.append_draft,
+            t,
+        ));
         if draft_valid {
             body = body.child(
                 text(tr("ui.categoryBuilder.valid"))
@@ -1330,13 +1593,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             body = body.child(
                 text(tr("extraViews.categoryBuilder.invalid"))
-                    .font(type_::SMALL)
-                    .color(t.danger),
-            );
-        }
-        if st.append_category.is_none() {
-            body = body.child(
-                text(tr("ui.categoryBuilder.categoryRequired"))
                     .font(type_::SMALL)
                     .color(t.danger),
             );
@@ -1360,40 +1616,30 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
                 |s: &mut AppState, _tx: &mut Tx| {
                     s.pages.category_builder.append_open = None;
-                    s.pages.category_builder.append_category = None;
                 },
             ))
-            .child(word_button(
+            .child(primary_modal_button(
                 "append-modal-save".into(),
-                "Save",
-                t.primary,
-                t.primary,
-                rgb(255, 255, 255),
-                t.primary,
+                "OK",
+                t,
+                draft_valid && st.append_category.is_some(),
                 |s: &mut AppState, _tx: &mut Tx| {
                     let pattern = s.pages.category_builder.append_draft.text.clone();
                     let selected = s.pages.category_builder.append_category.clone();
-                    if pattern.trim().is_empty() || !valid_rule_regex(&pattern) {
-                        let invalid = crate::i18n::tr(
-                            &crate::effective_locale(s),
-                            "extraViews.categoryBuilder.invalid",
-                        );
-                        s.pages.category_builder.editor.status = invalid.into();
+                    if !valid_nonempty_rule_regex(&pattern) {
                         return;
                     }
                     let Some(cat_key) = selected else {
-                        let required = crate::i18n::tr(
-                            &crate::effective_locale(s),
-                            "ui.categoryBuilder.categoryRequired",
-                        );
-                        s.pages.category_builder.editor.status = required.into();
                         return;
                     };
                     let server = effective_classes(s);
                     let editor = &mut s.pages.category_builder.editor;
                     editor.ensure_loaded(server);
                     if let Some(classes) = &mut editor.classes {
-                        if let Some(cat) = classes.iter_mut().find(|c| c.key() == cat_key) {
+                        if let Some(cat) = classes
+                            .iter_mut()
+                            .find(|c| category_path_key(&c.name) == cat_key)
+                        {
                             if cat.rule_none || cat.regex.is_empty() {
                                 cat.rule_none = false;
                                 cat.regex = pattern;
@@ -1405,8 +1651,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         }
                     }
                     save_classes(s);
+                    s.pages.category_builder.refetch_after_save = true;
                     s.pages.category_builder.append_open = None;
-                    s.pages.category_builder.append_category = None;
                 },
             ));
         page = page.child(modal_frame(
@@ -1414,6 +1660,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             t,
             body,
             buttons,
+            |s: &mut AppState, _tx: &mut Tx| {
+                s.pages.category_builder.append_open = None;
+            },
         ));
     }
 
@@ -1426,6 +1675,262 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_event(timestamp: &str, seconds: i64, data: serde_json::Value) -> aw_models::Event {
+        aw_models::Event {
+            id: None,
+            timestamp: chrono::DateTime::parse_from_rfc3339(timestamp)
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+            duration: chrono::Duration::seconds(seconds),
+            data: data.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn test_cat(path: &[&str]) -> crate::pages::settings::categories::CatEdit {
+        crate::pages::settings::categories::CatEdit {
+            name: path.iter().map(|part| part.to_string()).collect(),
+            rule_none: true,
+            regex: String::new(),
+            ignore_case: false,
+            color: None,
+            extra_rule: serde_json::Map::new(),
+            extra_data: serde_json::Map::new(),
+        }
+    }
+
+    #[test]
+    fn category_builder_escape_regexp_matches_lodash_not_rust_escape() {
+        assert_eq!(lodash_escape_regexp("a-b/c:d#e&f~g"), "a-b/c:d#e&f~g");
+        assert_eq!(
+            lodash_escape_regexp(r"^$.+*?()[]{}|"),
+            r"\^\$\.\+\*\?\(\)\[\]\{\}\|"
+        );
+    }
+
+    #[test]
+    fn category_builder_rule_modals_prefill_lodash_escaped_regex() {
+        let mut state = State::default();
+        open_create_rule_modal(&mut state, "a-b/c:d#e&f~g");
+        assert_eq!(state.editor.edit_regex.text, "a-b/c:d#e&f~g");
+        open_append_rule_modal(&mut state, "a+b[test]");
+        assert_eq!(state.append_draft.text, r"a\+b\[test\]");
+    }
+
+    #[test]
+    fn category_builder_append_category_selection_survives_modal_close_and_reopen() {
+        let mut state = State::default();
+        state.append_category = Some("[\"Work\"]".into());
+        open_append_rule_modal(&mut state, "first");
+        state.append_open = None;
+        open_append_rule_modal(&mut state, "second");
+        assert_eq!(state.append_category.as_deref(), Some("[\"Work\"]"));
+        assert_eq!(state.append_draft.text, "second");
+    }
+
+    #[test]
+    fn category_builder_modal_regex_validation_rejects_only_empty_before_compile() {
+        assert!(!valid_nonempty_rule_regex(""));
+        assert!(
+            valid_nonempty_rule_regex(" "),
+            "upstream validateRegex treats whitespace as a compilable non-empty pattern"
+        );
+        assert!(!valid_nonempty_rule_regex("("));
+    }
+
+    #[test]
+    fn category_builder_append_category_choices_are_sorted_by_display_path() {
+        let sorted = sorted_category_select_entries(vec![
+            test_cat(&["Zulu"]),
+            test_cat(&["Alpha", "Child"]),
+            test_cat(&["Alpha"]),
+        ]);
+        let labels = sorted
+            .iter()
+            .map(|cat| cat.name.join(" > "))
+            .collect::<Vec<_>>();
+        assert_eq!(labels, vec!["Alpha", "Alpha > Child", "Zulu"]);
+
+        let sorted =
+            sorted_category_select_entries(vec![test_cat(&["\u{ffff}"]), test_cat(&["\u{10000}"])]);
+        assert_eq!(
+            sorted[0].name[0], "\u{10000}",
+            "JavaScript sorts UTF-16 surrogate halves before U+FFFF"
+        );
+    }
+
+    #[test]
+    fn category_builder_category_keys_preserve_segment_boundaries() {
+        assert_ne!(
+            category_path_key(&["a\u{1}b".to_string()]),
+            category_path_key(&["a".to_string(), "b".to_string()])
+        );
+    }
+
+    #[test]
+    fn category_builder_words_keep_input_order_and_promoted_bigram_insertion_order() {
+        let events = vec![
+            test_event(
+                "2026-12-10T00:00:02Z",
+                61,
+                json!({"app":"app","title":"alpha beta"}),
+            ),
+            test_event(
+                "2026-12-10T00:00:01Z",
+                61,
+                json!({"app":"app","title":"gamma"}),
+            ),
+        ];
+        let entries = find_common_phrases(&events, &[]);
+        let words = entries
+            .iter()
+            .map(|entry| entry.word.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            words,
+            vec!["gamma", "alpha beta"],
+            "a promoted bigram is appended after words already present in the upstream Map"
+        );
+    }
+
+    #[test]
+    fn category_builder_word_length_uses_javascript_utf16_units() {
+        let events = vec![test_event(
+            "2026-12-10T00:00:00Z",
+            61,
+            json!({"app":"app","title":"éé éée"}),
+        )];
+        let words = find_common_phrases(&events, &[])
+            .into_iter()
+            .map(|entry| entry.word)
+            .collect::<Vec<_>>();
+        assert_eq!(words, vec!["éée"]);
+    }
+
+    #[test]
+    fn category_builder_event_rows_group_by_full_data_in_first_seen_order() {
+        let first = json!({"app":"app","title":"same","extra":1});
+        let second = json!({"app":"app","title":"same"});
+        let events = vec![
+            test_event("2026-12-10T00:00:00Z", 30, first.clone()),
+            test_event("2026-12-10T00:00:01Z", 100, second),
+            test_event("2026-12-10T00:00:02Z", 5, first),
+        ];
+        let rows = grouped_event_rows(&events);
+        assert_eq!(
+            rows,
+            vec![("same".to_string(), 35.0), ("same".to_string(), 100.0)],
+            "same visible title but different complete data objects remain separate, without duration sorting"
+        );
+    }
+
+    #[test]
+    fn category_builder_event_rows_fall_back_to_app_for_empty_title() {
+        let rows = grouped_event_rows(&[test_event(
+            "2026-12-10T00:00:00Z",
+            61,
+            json!({"app":"android-app","title":""}),
+        )]);
+        assert_eq!(rows, vec![("android-app".to_string(), 61.0)]);
+    }
+
+    #[test]
+    fn category_builder_append_choices_include_synthesized_parent_paths() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.settings.overrides.insert(
+            "classes".into(),
+            json!([{"name":["Work","Child"],"rule":{"type":"regex","regex":"child"}}]),
+        );
+        let labels = sorted_category_select_entries(effective_classes(&app))
+            .iter()
+            .map(|cat| cat.name.join(" > "))
+            .collect::<Vec<_>>();
+        assert_eq!(labels, vec!["Work", "Work > Child"]);
+    }
+
+    #[test]
+    fn category_builder_query_categories_drop_null_parents_and_blank_regexes() {
+        let mut null_parent = test_cat(&["Work"]);
+        null_parent
+            .extra_rule
+            .insert("_activitywatch_rune_generated_parent".into(), json!(true));
+        let explicit_none = test_cat(&["Media"]);
+        let mut blank_regex = test_cat(&["Blank"]);
+        blank_regex.rule_none = false;
+        let categories = categories_for_query(vec![null_parent, explicit_none, blank_regex]);
+        assert_eq!(
+            categories,
+            vec![
+                (vec!["Media".to_string()], json!({"type":"none"})),
+                (vec!["Blank".to_string()], json!({"type":"none"})),
+            ]
+        );
+    }
+
+    #[test]
+    fn category_builder_legacy_empty_classes_stay_empty_like_upstream() {
+        let mut app = AppState::new("http://server".into());
+        app.pages
+            .settings
+            .overrides
+            .insert("classes".into(), json!([]));
+        assert!(
+            effective_classes(&app).is_empty(),
+            "an explicitly empty stored classes array is truthy in upstream and must not reinject defaults"
+        );
+    }
+
+    #[test]
+    fn category_builder_query_categories_use_active_sets_in_priority_order() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.settings.overrides.insert(
+            "category_sets".into(),
+            json!([
+                {
+                    "id": "secondary",
+                    "categories": [{"name":["Work"],"rule":{"type":"regex","regex":"secondary"}}],
+                    "tombstones": []
+                },
+                {
+                    "id": "primary",
+                    "categories": [{"name":["Work"],"rule":{"type":"regex","regex":"primary"}}],
+                    "tombstones": []
+                }
+            ]),
+        );
+        app.pages
+            .settings
+            .overrides
+            .insert("active_set_ids".into(), json!(["primary", "secondary"]));
+        let categories = classes_for_query(&app);
+        assert_eq!(
+            categories,
+            vec![(
+                vec!["Work".to_string()],
+                json!({"type":"regex","regex":"primary"})
+            )]
+        );
+    }
+
+    #[test]
+    fn category_builder_hostname_selection_matches_upstream_boolean_filtering() {
+        let hosts = vec![String::new(), "unknown".to_string()];
+        assert_eq!(sole_or_only_hostname(&hosts).as_deref(), Some("unknown"));
+        let hosts = vec![String::new(), "one".to_string(), "two".to_string()];
+        assert_eq!(sole_or_only_hostname(&hosts), None);
+        let hosts = vec!["unknown".to_string(), "real".to_string()];
+        assert_eq!(sole_or_only_hostname(&hosts).as_deref(), Some("real"));
+    }
+
+    #[test]
+    fn category_builder_prefer_known_hostnames_keeps_unknown_last() {
+        let hosts = vec!["unknown".to_string(), "real".to_string(), String::new()];
+        assert_eq!(
+            prefer_known_hostnames(&hosts),
+            vec!["real".to_string(), String::new(), "unknown".to_string()],
+            "upstream filters only the exact unknown pseudo-host out of the preferred prefix"
+        );
+    }
 
     #[test]
     fn category_builder_date_inputs_are_utc_midnight_like_upstream_date_strings() {
@@ -1542,6 +2047,69 @@ mod tests {
                 .contains("merge_events_by_keys(events, [\"app\", \"title\"])")
         );
     }
+    #[test]
+    fn category_builder_successful_rule_save_defers_then_invalidates_word_query() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::CategoryBuilder;
+        let state = &mut app.pages.category_builder;
+        state.requested_key = Some("old".into());
+        state.words_key = Some("old".into());
+        state.refetch_after_save = true;
+        state.editor.classes = None;
+        ensure_words(&mut app);
+        assert!(!app.pages.category_builder.refetch_after_save);
+        assert_eq!(app.pages.category_builder.requested_key, None);
+        assert_eq!(app.pages.category_builder.words_key, None);
+    }
+
+    #[test]
+    fn category_builder_failed_rule_save_does_not_refetch_like_upstream_rejected_save() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::CategoryBuilder;
+        let state = &mut app.pages.category_builder;
+        state.requested_key = Some("old".into());
+        state.words_key = Some("old".into());
+        state.refetch_after_save = true;
+        state.editor.classes = Some(Vec::new());
+        ensure_words(&mut app);
+        assert!(!app.pages.category_builder.refetch_after_save);
+        assert_eq!(
+            app.pages.category_builder.requested_key.as_deref(),
+            Some("old")
+        );
+    }
+
+    #[test]
+    fn category_builder_options_stay_enabled_after_first_bucket_load() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::CategoryBuilder;
+        app.pages.category_builder.hostname = "missing-host".into();
+        assert!(!app.pages.category_builder.buckets_ready);
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        ensure_words(&mut app);
+        assert!(app.pages.category_builder.buckets_ready);
+        app.core = crate::model::Load::Error("later refresh failed".into());
+        ensure_words(&mut app);
+        assert!(
+            app.pages.category_builder.buckets_ready,
+            "upstream bucketsReady is latched for the component lifetime"
+        );
+    }
+
+    #[test]
+    fn category_builder_retry_after_core_failure_shows_loading_until_refresh_settles() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::CategoryBuilder;
+        app.core = crate::model::Load::Error("connection refused".into());
+        retry_words(&mut app);
+        assert!(app.pages.category_builder.core_retry_pending);
+        assert!(app.force_refresh);
+
+        app.force_refresh = false;
+        ensure_words(&mut app);
+        assert!(!app.pages.category_builder.core_retry_pending);
+    }
+
     #[test]
     fn category_builder_query_failure_uses_upstream_fixed_retry_copy() {
         let mut app = AppState::new("http://server".into());

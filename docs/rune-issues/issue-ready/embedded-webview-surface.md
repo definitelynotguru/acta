@@ -1,3 +1,5 @@
+> Status: superseded in current Rune `dev` by `El::native_view` on macOS, iOS, Windows, and the web. The remaining Linux gap is filed as [anomalyco/rune#6479](https://github.com/anomalyco/rune/issues/6479). This is the historical pinned-revision draft.
+
 # Issue: no public embedded webview/HTML surface
 
 ## Summary

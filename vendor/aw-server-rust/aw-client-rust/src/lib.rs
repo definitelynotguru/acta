@@ -41,10 +41,24 @@ fn get_hostname() -> String {
     gethostname::gethostname().to_string_lossy().to_string()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClientTimeout {
+    /// The library's daemon-oriented default.
+    Default,
+    /// An explicitly configured request timeout.
+    Enabled(std::time::Duration),
+    /// No request timeout at all, matching axios' `timeout: 0` semantics.
+    Disabled,
+}
+
+fn optional_timeout_config(timeout: Option<std::time::Duration>) -> ClientTimeout {
+    timeout.map_or(ClientTimeout::Disabled, ClientTimeout::Enabled)
+}
+
 fn build_client(
     api_key: Option<String>,
     loopback: bool,
-    timeout: Option<std::time::Duration>,
+    timeout: ClientTimeout,
 ) -> Result<reqwest::Client, Box<dyn Error>> {
     let mut headers = HeaderMap::new();
     if let Some(api_key) = api_key {
@@ -53,9 +67,12 @@ fn build_client(
         headers.insert(AUTHORIZATION, header_value);
     }
 
-    let builder = reqwest::Client::builder()
-        .timeout(timeout.unwrap_or_else(|| std::time::Duration::from_secs(120)))
-        .default_headers(headers);
+    let builder = reqwest::Client::builder().default_headers(headers);
+    let builder = match timeout {
+        ClientTimeout::Default => builder.timeout(std::time::Duration::from_secs(120)),
+        ClientTimeout::Enabled(timeout) => builder.timeout(timeout),
+        ClientTimeout::Disabled => builder,
+    };
     // Python aw-client never routes loopback server traffic through system
     // proxies: NO_PROXY often names localhost but not 127.0.0.1. Remote servers
     // retain reqwest's normal environment proxy behavior.
@@ -134,7 +151,15 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
     ) -> Result<AwClient, Box<dyn Error>> {
-        Self::new_inner(protocol, host, port, name, api_key, true, None)
+        Self::new_inner(
+            protocol,
+            host,
+            port,
+            name,
+            api_key,
+            true,
+            ClientTimeout::Default,
+        )
     }
 
     /// Construct a client without taking the watcher-style single-instance lock.
@@ -151,7 +176,15 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
     ) -> Result<AwClient, Box<dyn Error>> {
-        Self::new_inner(protocol, host, port, name, api_key, false, None)
+        Self::new_inner(
+            protocol,
+            host,
+            port,
+            name,
+            api_key,
+            false,
+            ClientTimeout::Default,
+        )
     }
 
     /// Unlocked constructor with an explicit request timeout. ActivityWatch's
@@ -166,7 +199,41 @@ impl AwClient {
         api_key: Option<String>,
         timeout: std::time::Duration,
     ) -> Result<AwClient, Box<dyn Error>> {
-        Self::new_inner(protocol, host, port, name, api_key, false, Some(timeout))
+        Self::new_inner(
+            protocol,
+            host,
+            port,
+            name,
+            api_key,
+            false,
+            ClientTimeout::Enabled(timeout),
+        )
+    }
+
+    /// Unlocked constructor with an optional request timeout.
+    ///
+    /// Vendored Acta delta: upstream aw-client-rust has no interface-client
+    /// timeout seam. `Some(duration)` applies that timeout; `None` omits
+    /// reqwest's timeout entirely, matching axios' `timeout: 0`. This is
+    /// deliberately separate from the daemon constructors, which retain the
+    /// library's 120 second fallback.
+    pub fn new_with_protocol_unlocked_optional_timeout(
+        protocol: &str,
+        host: &str,
+        port: u16,
+        name: &str,
+        api_key: Option<String>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<AwClient, Box<dyn Error>> {
+        Self::new_inner(
+            protocol,
+            host,
+            port,
+            name,
+            api_key,
+            false,
+            optional_timeout_config(timeout),
+        )
     }
 
     fn new_inner(
@@ -176,7 +243,7 @@ impl AwClient {
         name: &str,
         api_key: Option<String>,
         use_single_instance_lock: bool,
-        timeout: Option<std::time::Duration>,
+        timeout: ClientTimeout,
     ) -> Result<AwClient, Box<dyn Error>> {
         if protocol != "http" && protocol != "https" {
             return Err(format!(
@@ -889,6 +956,75 @@ mod tests {
             single_instance_name("aw-watcher-afk", "192.168.1.2", 5600),
             "aw-watcher-afk-at-192.168.1.2-on-5600",
         );
+    }
+
+    #[test]
+    fn test_optional_timeout_constructor_semantics() {
+        assert_eq!(
+            super::optional_timeout_config(Some(std::time::Duration::from_millis(1500))),
+            super::ClientTimeout::Enabled(std::time::Duration::from_millis(1500))
+        );
+        assert_eq!(
+            super::optional_timeout_config(None),
+            super::ClientTimeout::Disabled
+        );
+
+        runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let mut responses = tokio::task::JoinSet::new();
+                for _ in 0..2 {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    responses.spawn(async move {
+                        if let Some((mut stream, request)) = read_request(stream).await {
+                            assert!(request.starts_with(b"GET /api/0/info "));
+                            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+                                INFO_BODY.len(),
+                                INFO_BODY
+                            );
+                            let _ = stream.write_all(response.as_bytes()).await;
+                        }
+                    });
+                }
+                while let Some(response) = responses.join_next().await {
+                    response.unwrap();
+                }
+            });
+
+            let host = addr.ip().to_string();
+            let timed = super::AwClient::new_with_protocol_unlocked_optional_timeout(
+                "http",
+                &host,
+                addr.port(),
+                "test-timeout-enabled",
+                None,
+                Some(std::time::Duration::from_millis(30)),
+            )
+            .unwrap();
+            let err = match timed.get_info().await {
+                Ok(_) => panic!("expected request timeout"),
+                Err(err) => err,
+            };
+            assert!(err.is_timeout(), "expected request timeout, got {err:?}");
+
+            let untimed = super::AwClient::new_with_protocol_unlocked_optional_timeout(
+                "http",
+                &host,
+                addr.port(),
+                "test-timeout-disabled",
+                None,
+                None,
+            )
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), untimed.get_info())
+                .await
+                .expect("no-timeout request hung past the test harness deadline")
+                .unwrap();
+            server.await.unwrap();
+        });
     }
 
     #[test]

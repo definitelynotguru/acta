@@ -122,6 +122,7 @@ case "$platform" in
         # The updater strips the top-level directory. Disable AppleDouble files
         # so replacement does not poison the app bundle's code signature.
         (cd "$(dirname "$app_path")" && COPYFILE_DISABLE=1 tar -czf "$output" "$(basename "$app_path")")
+        python3 "$SCRIPT_DIR/validate_updater_artifact.py" "$output" macos-app >/dev/null
         sign_artifact "$output"
         ;;
     linux)
@@ -141,12 +142,13 @@ case "$platform" in
         elif (( ${#appimages[@]} != 1 )); then
             die "expected exactly one Linux AppImage, found ${#appimages[@]}"
         else
+            python3 "$SCRIPT_DIR/validate_updater_artifact.py" "${appimages[0]}" appimage >/dev/null
             copy_and_sign "${appimages[0]}" "${asset_prefix}-${version}-${platform_key}.AppImage"
         fi
 
         # deb/rpm are first-class Tauri updater families and use installer-
-        # suffixed platform keys. Acta's local packaging does not yet build
-        # them, but prebuilt central artifacts can be supplied or dropped in.
+        # suffixed platform keys. package-linux.sh can build host-neutral local
+        # packages explicitly; prebuilt central artifacts can also be supplied.
         for family in deb rpm; do
             inputs=()
             uppercase="$(printf '%s' "$family" | tr '[:lower:]' '[:upper:]')"
@@ -159,6 +161,7 @@ case "$platform" in
             if (( ${#inputs[@]} > 1 )); then
                 die "expected at most one Linux .$family updater input, found ${#inputs[@]}"
             elif (( ${#inputs[@]} == 1 )); then
+                python3 "$SCRIPT_DIR/validate_updater_artifact.py" "${inputs[0]}" "$family" >/dev/null
                 copy_and_sign "${inputs[0]}" "${asset_prefix}-${version}-${platform_key}-${family}.${family}"
             fi
         done
@@ -179,15 +182,19 @@ case "$platform" in
             lower="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')"
             case "$lower" in
                 *.nsis.zip)
+                    python3 "$SCRIPT_DIR/validate_updater_artifact.py" "$input" nsis-zip >/dev/null
                     copy_and_sign "$input" "${asset_prefix}-${version}-${platform_key}.nsis.zip"
                     ;;
                 *.msi.zip)
+                    python3 "$SCRIPT_DIR/validate_updater_artifact.py" "$input" msi-zip >/dev/null
                     copy_and_sign "$input" "${asset_prefix}-${version}-${platform_key}.msi.zip"
                     ;;
                 *.exe)
+                    python3 "$SCRIPT_DIR/validate_updater_artifact.py" "$input" nsis-exe >/dev/null
                     zip_installer_and_sign "$input" "${asset_prefix}-${version}-${platform_key}.nsis.zip"
                     ;;
                 *.msi)
+                    python3 "$SCRIPT_DIR/validate_updater_artifact.py" "$input" msi >/dev/null
                     zip_installer_and_sign "$input" "${asset_prefix}-${version}-${platform_key}.msi.zip"
                     ;;
                 *) die "Windows updater input must be .nsis.zip, .msi.zip, .exe, or .msi: $input" ;;

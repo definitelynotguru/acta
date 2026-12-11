@@ -123,7 +123,8 @@ assert plist["LSUIElement"] is True
 assert "NSAppleEventsUsageDescription" in plist
 PY
 
-"$PACKAGING_DIR/scripts/package-linux.sh" >/dev/null
+AW_PACKAGE_ARCH=x86_64 AW_BUILD_LINUX_PACKAGES=1 \
+    "$PACKAGING_DIR/scripts/package-linux.sh" >/dev/null
 LINUX="$AW_DIST_DIR/linux/activitywatch"
 assert_executable "$LINUX/aw-app"
 assert_executable "$LINUX/aw-server"
@@ -143,6 +144,64 @@ assert_file "$LINUX/systemd/aw-watcher-afk.service"
 assert_file "$LINUX/systemd/aw-watcher-window.service"
 assert_contains "$LINUX/activitywatch.desktop" "Exec=aw-app"
 assert_contains "$LINUX/systemd/activitywatch.service" "WantedBy=graphical-session.target"
+
+# Host-neutral deb/rpm packaging uses no dpkg/rpm/cpio installation. Validate
+# the public container seams and installed-file layout with fixture bytes.
+DEB_PACKAGE="$AW_DIST_DIR/linux/activitywatch-rune-9.9.9-test-linux-x86_64-deb.deb"
+RPM_PACKAGE="$AW_DIST_DIR/linux/activitywatch-rune-9.9.9-test-linux-x86_64-rpm.rpm"
+assert_file "$DEB_PACKAGE"
+assert_file "$RPM_PACKAGE"
+python3 - "$DEB_PACKAGE" "$RPM_PACKAGE" <<'PY'
+import gzip
+import io
+import struct
+import sys
+import tarfile
+
+deb_path, rpm_path = sys.argv[1:]
+deb = open(deb_path, "rb").read()
+assert deb.startswith(b"!<arch>\n")
+pos = 8
+members = {}
+while pos < len(deb):
+    header = deb[pos:pos + 60]
+    name = header[:16].decode("ascii").strip()
+    size = int(header[48:58].decode("ascii"))
+    members[name] = deb[pos + 60:pos + 60 + size]
+    pos += 60 + size + (size % 2)
+assert members["debian-binary"] == b"2.0\n"
+control_tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["control.tar.gz"])))
+control = control_tar.extractfile("./control").read().decode("utf-8")
+assert "Package: activitywatch\n" in control
+assert "Architecture: amd64\n" in control
+assert "Version: 9.9.9-test\n" in control
+data_tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["data.tar.gz"])))
+assert "./opt/activitywatch/aw-app" in data_tar.getnames()
+assert data_tar.getmember("./opt/activitywatch/aw-app").mode & 0o111
+assert "./etc/xdg/autostart/activitywatch.desktop" in data_tar.getnames()
+assert "./usr/share/applications/activitywatch.desktop" in data_tar.getnames()
+assert "./usr/share/icons/hicolor/128x128/apps/activitywatch.png" in data_tar.getnames()
+desktop = data_tar.extractfile("./opt/activitywatch/activitywatch.desktop").read()
+assert b"Exec=/opt/activitywatch/aw-app" in desktop
+
+rpm = open(rpm_path, "rb").read()
+assert rpm.startswith(b"\xed\xab\xee\xdb")
+assert len(rpm) > 96
+header_magic = b"\x8e\xad\xe8\x01\x00\x00\x00\x00"
+assert rpm[96:104] == header_magic
+sig_entries, sig_store_len = struct.unpack_from(">II", rpm, 104)
+signature_len = 16 + sig_entries * 16 + sig_store_len
+signature_end = 96 + signature_len
+signature_end += (8 - signature_len % 8) % 8
+assert rpm[signature_end:signature_end + 8] == header_magic
+main_entries, main_store_len = struct.unpack_from(">II", rpm, signature_end + 8)
+payload_start = signature_end + 16 + main_entries * 16 + main_store_len
+payload = gzip.decompress(rpm[payload_start:])
+assert payload.startswith(b"070701")
+assert b"opt/activitywatch/aw-app\0" in payload
+assert b"usr/share/applications/activitywatch.desktop\0" in payload
+assert b"TRAILER!!!\0" in payload
+PY
 
 "$PACKAGING_DIR/scripts/package-windows.sh" >/dev/null
 WIN="$AW_DIST_DIR/windows/activitywatch"
@@ -169,7 +228,11 @@ for artifact in \
     activitywatch-rune-0.14.0b5-windows-x86_64.msi.zip \
     activitywatch-rune-0.14.0b5-windows-x86_64.nsis.zip \
     activitywatch-rune-research-0.14.0b5-linux-x86_64.AppImage; do
-    printf 'fixture artifact\n' > "$UPDATER_FIXTURES/$artifact"
+    if [[ "$artifact" == *.AppImage ]]; then
+        printf '\177ELF fixture artifact\n' > "$UPDATER_FIXTURES/$artifact"
+    else
+        printf 'fixture artifact\n' > "$UPDATER_FIXTURES/$artifact"
+    fi
     printf 'fixture-signature\n' > "$UPDATER_FIXTURES/$artifact.sig"
 done
 python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
@@ -210,6 +273,126 @@ assert set(manifest["platforms"]) == {"linux-x86_64"}
 assert manifest["platforms"]["linux-x86_64"]["url"].endswith(
     "/v0.14.0b5-research/activitywatch-rune-research-0.14.0b5-linux-x86_64.AppImage"
 )
+PY
+
+# Manifest generation fail-closed checks: a signature without artifact bytes,
+# an empty artifact/signature, and a filename family mismatched to its Tauri
+# platform key are all release-composition errors rather than silently omitted.
+BAD_UPDATER_FIXTURES="$TMP_ROOT/bad-updater-fixtures"
+mkdir -p "$BAD_UPDATER_FIXTURES"
+printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.app.tar.gz.sig"
+if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+    --version v0.14.0b5 --notes fixture --repo example/activitywatch-rune \
+    --tag v0.14.0b5 --dist "$BAD_UPDATER_FIXTURES" \
+    --output "$TMP_ROOT/orphan.json" >/dev/null 2>&1; then
+    fail "updater manifest accepted an orphan .sig without artifact bytes"
+fi
+rm -f "$BAD_UPDATER_FIXTURES"/*
+printf 'not a macOS app tarball\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.dmg"
+printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.dmg.sig"
+if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+    --version v0.14.0b5 --notes fixture --repo example/activitywatch-rune \
+    --tag v0.14.0b5 --dist "$BAD_UPDATER_FIXTURES" \
+    --output "$TMP_ROOT/wrong-family.json" >/dev/null 2>&1; then
+    fail "updater manifest accepted a macOS .dmg as an updater artifact"
+fi
+rm -f "$BAD_UPDATER_FIXTURES"/*
+: > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb"
+printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb.sig"
+if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+    --version v0.14.0b5 --notes fixture --repo example/activitywatch-rune \
+    --tag v0.14.0b5 --dist "$BAD_UPDATER_FIXTURES" \
+    --output "$TMP_ROOT/empty-artifact.json" >/dev/null 2>&1; then
+    fail "updater manifest accepted an empty deb artifact"
+fi
+
+# The research publisher validates the complete upstream-style target matrix
+# offline here. Its monotonic gate accepts only a higher SemVer precedence,
+# treats byte-identical replay as a no-op, and refuses regressions and
+# equal-precedence content conflicts (including build metadata changes).
+RESEARCH_FIXTURE="$TMP_ROOT/research-feed-fixture"
+mkdir -p "$RESEARCH_FIXTURE"
+python3 - "$PACKAGING_DIR/scripts/publish_research_feed.py" "$RESEARCH_FIXTURE" <<'PY'
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+script = Path(sys.argv[1])
+root = Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("publish_research_feed", script)
+publisher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(publisher)
+
+tag = "v0.14.0b5-research"
+raw = "0.14.0b5"
+base = f"https://github.com/definitelynotguru/acta/releases/download/{tag}/"
+manifest = {
+    "version": "0.14.0-beta.5",
+    "notes": tag,
+    "pub_date": "2026-09-09T00:00:00Z",
+    "platforms": {},
+}
+release = {
+    "tag_name": tag,
+    "draft": False,
+    "immutable": True,
+    "published_at": "2026-09-09T00:00:00Z",
+    "assets": [],
+}
+for target, extensions in publisher.TARGETS.items():
+    name = f"activitywatch-rune-research-{raw}-{target}.{extensions[0]}"
+    manifest["platforms"][target] = {"url": base + name, "signature": "fixture-signature"}
+    for asset_name, content in ((name, "artifact"), (name + ".sig", "fixture-signature\n")):
+        release["assets"].append({
+            "name": asset_name,
+            "state": "uploaded",
+            "size": len(content),
+            "browser_download_url": base + asset_name,
+            "content": content,
+        })
+manifest_path = root / "latest-research.json"
+release_path = root / "release.json"
+manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+release_path.write_text(json.dumps(release), encoding="utf-8")
+# Keep the upstream positional fetch API working for release-validation callers.
+publisher.validate_manifest(manifest, release, tag, lambda _: b"fixture-signature\n")
+subprocess.run([
+    sys.executable,
+    str(script),
+    "--manifest", str(manifest_path),
+    "--tag", tag,
+    "--expected-parent", "absent",
+    "--work-dir", str(root / "unused-candidate"),
+    "--release-json", str(release_path),
+    "--validate-only",
+], check=True, stdout=subprocess.PIPE)
+
+assert publisher.compare_feed_versions(manifest, manifest) == "noop"
+newer = dict(manifest, version="0.14.0-beta.10")
+assert publisher.compare_feed_versions(manifest, newer) == "advance"
+older = dict(manifest, version="0.14.0-beta.4")
+try:
+    publisher.compare_feed_versions(manifest, older)
+except ValueError as exc:
+    assert "regression" in str(exc)
+else:
+    raise AssertionError("research feed accepted a version regression")
+conflict = dict(manifest, notes="changed")
+try:
+    publisher.compare_feed_versions(manifest, conflict)
+except ValueError as exc:
+    assert "Conflicting" in str(exc)
+else:
+    raise AssertionError("research feed accepted conflicting equal-version content")
+build_conflict = dict(manifest, version="0.14.0-beta.5+build.1")
+try:
+    publisher.compare_feed_versions(manifest, build_conflict)
+except ValueError as exc:
+    assert "Conflicting" in str(exc)
+else:
+    raise AssertionError("research feed accepted a build-metadata-only conflict")
 PY
 
 # Release-signing fixtures. These are structurally valid Tauri/minisign
@@ -309,7 +492,7 @@ python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
     "$MAC_UPDATER.sig" --version 0.14.0-beta.5 --require-signed-version >/dev/null
 
 # Linux uses the upstream-compatible unsuffixed platform key for AppImage.
-printf 'fixture AppImage\n' > "$AW_DIST_DIR/linux/Acta-fixture-x86_64.AppImage"
+printf '\177ELF fixture AppImage\n' > "$AW_DIST_DIR/linux/Acta-fixture-x86_64.AppImage"
 AW_VERSION=0.14.0b5 \
 AW_SIGN_UPDATER=1 \
 AW_UPDATER_PLATFORM=linux \
@@ -318,8 +501,20 @@ AW_REQUIRE_LINUX_UPDATER=1 \
 AW_REQUIRE_UPDATER_ARTIFACT=1 \
     "$PACKAGING_DIR/scripts/package-updater-artifacts.sh" >/dev/null
 LINUX_UPDATER="$AW_DIST_DIR/updater/activitywatch-rune-0.14.0b5-linux-x86_64.AppImage"
+LINUX_DEB_UPDATER="$AW_DIST_DIR/updater/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb"
+LINUX_RPM_UPDATER="$AW_DIST_DIR/updater/activitywatch-rune-0.14.0b5-linux-x86_64-rpm.rpm"
 assert_file "$LINUX_UPDATER"
 assert_file "$LINUX_UPDATER.sig"
+assert_file "$LINUX_DEB_UPDATER"
+assert_file "$LINUX_DEB_UPDATER.sig"
+assert_file "$LINUX_RPM_UPDATER"
+assert_file "$LINUX_RPM_UPDATER.sig"
+python3 "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$LINUX_DEB_UPDATER" deb >/dev/null
+python3 "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$LINUX_RPM_UPDATER" rpm >/dev/null
+printf 'not a deb\n' > "$TMP_ROOT/not-a.deb"
+if python3 "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$TMP_ROOT/not-a.deb" deb >/dev/null 2>&1; then
+    fail "deb artifact family validation accepted non-deb bytes"
+fi
 
 # Windows support is present for a tested NSIS/MSI-compatible installer input.
 # The fixture .exe only exercises archive composition; no installer is run.
@@ -363,6 +558,8 @@ assert manifest["version"] == "0.14.0-beta.5"
 assert set(manifest["platforms"]) == {
     "darwin-aarch64",
     "linux-x86_64",
+    "linux-x86_64-deb",
+    "linux-x86_64-rpm",
     "windows-x86_64",
 }
 for release in manifest["platforms"].values():
