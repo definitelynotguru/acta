@@ -881,6 +881,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if entries.is_empty() && ignored.is_empty() {
         list = list.child(
             text(tr("ui.categoryBuilder.noWords"))
+                .key("category-builder-no-words")
                 .font(type_::BODY)
                 .color(t.text)
                 .w_full()
@@ -895,6 +896,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let showing = st.showing_word.as_deref() == Some(entry.word.as_str());
 
         let mut word_row = row()
+            .key(format!("word-row-{word}"))
             .w_full()
             .center_y()
             .gap(4.0)
@@ -983,7 +985,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         list = list.child(word_row);
 
         if showing {
-            let mut events_col = col().w_full().pl(4.0).pb(8.0);
+            let mut events_col = col()
+                .key(format!("word-events-{word}"))
+                .w_full()
+                .pl(4.0)
+                .pb(8.0);
             events_col = events_col.child(
                 row()
                     .w_full()
@@ -1020,12 +1026,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         ),
                 );
             }
-            list = list.child(events_col).child(crate::shell::divider(t));
+            list = list
+                .child(events_col)
+                .child(crate::shell::divider(t).key(format!("word-divider-{word}")));
         }
     }
     if has_more {
         list = list.child(
             row()
+                .key("category-builder-show-more")
                 .w_full()
                 .center_y()
                 .mt(12.0)
@@ -1213,6 +1222,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if loading {
         words_body = words_body.child(
             row()
+                .key("category-builder-words-loading")
                 .center_y()
                 .gap(6.0)
                 .child(Spinner::new().size(16.0).color(t.text).build(&kit))
@@ -1231,6 +1241,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         words_body = words_body
             .child(
                 text(error)
+                    .key("category-builder-words-error")
                     .font(type_::BODY)
                     .color(t.danger)
                     .w_full()
@@ -1245,6 +1256,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else if st.no_activity_buckets {
         words_body = words_body.child(
             text(tr("extraViews.categoryBuilder.noActivityBuckets"))
+                .key("category-builder-no-activity-buckets")
                 .font(type_::BODY)
                 .color(t.text_muted)
                 .w_full()
@@ -1254,6 +1266,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if hosts.iter().all(|host| host.is_empty()) {
             words_body = words_body.child(
                 row()
+                    .key("category-builder-no-host")
                     .w_full()
                     .center_y()
                     .gap(4.0)
@@ -1288,6 +1301,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             words_body = words_body.child(
                 text(tr("ui.categoryBuilder.selectHost"))
+                    .key("category-builder-select-host")
                     .font(type_::BODY)
                     .color(t.text_muted)
                     .w_full()
@@ -1295,7 +1309,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             );
         }
     } else {
-        words_body = words_body.child(list);
+        words_body = words_body.child(list.key("category-builder-word-list"));
     }
 
     page = page

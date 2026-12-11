@@ -1205,7 +1205,10 @@ fn device_card(
         );
     }
 
-    el().w_full().pb(16.0).child(card)
+    el().key(format!("device-{}", device.hostname))
+        .w_full()
+        .pb(16.0)
+        .child(card)
 }
 
 fn bucket_row(s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
@@ -2471,9 +2474,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let kit = Kit::neutral(false);
     let Some(core) = s.core_ready() else {
         return page_card("page-buckets", t)
-            .child(page_title(crate::i18n::tr(&locale, "buckets.title"), t))
+            .child(page_title(crate::i18n::tr(&locale, "buckets.title"), t).key("buckets-title"))
             .child(
                 row()
+                    .key("buckets-loading")
                     .center_y()
                     .gap(8.0)
                     .mt(14.0)
@@ -2491,9 +2495,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .into_iter()
         .map(|bucket| bucket.id.clone())
         .collect();
-    let mut page = page_card("page-buckets", t)
-        .gap(0.0)
-        .child(page_title(crate::i18n::tr(&locale, "buckets.title"), t).mb(12.0));
+    let mut page = page_card("page-buckets", t).gap(0.0).child(
+        page_title(crate::i18n::tr(&locale, "buckets.title"), t)
+            .key("buckets-title")
+            .mb(12.0),
+    );
 
     // Upstream has no dedicated empty-state copy: with no devices the list is
     // simply absent and the import/export section remains available below.
@@ -2504,6 +2510,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Import/export section
     page = page.child(
         text(crate::i18n::tr(&locale, "buckets.importExportTitle"))
+            .key("buckets-import-export-title")
             .font(type_::H4)
             .color(t.text)
             .mt(24.0)
@@ -2739,6 +2746,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     page = page.child(
         row()
+            .key("buckets-import-export")
             .w_full()
             .items_start()
             .gap(0.0)
@@ -2758,10 +2766,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ));
     }
 
-    page = page.child(hairline(t.border_light).w_full().mt(16.0));
+    page = page.child(
+        hairline(t.border_light)
+            .key("buckets-watchers-divider")
+            .w_full()
+            .mt(16.0),
+    );
 
     page = page.child(
         row()
+            .key("buckets-more-watchers")
             .w_full()
             .mt(16.0)
             .px(20.0)

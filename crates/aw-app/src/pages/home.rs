@@ -323,6 +323,7 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
         _ => "https://activitywatch.net/go/?src=inapp-setup",
     };
     row()
+        .key("home-supporter-nudge")
         .w_full()
         .items_center()
         .gap(8.0)
