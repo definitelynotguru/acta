@@ -748,8 +748,18 @@ pub fn async_work_pending(s: &AppState) -> bool {
         || !crate::pages::timespiral::data_ready(s)
 }
 
+pub(crate) fn resolved_theme_dark(setting: &str, system_dark: bool) -> bool {
+    match setting {
+        "dark" => true,
+        "light" => false,
+        // Upstream treats every non-explicit value as auto.
+        _ => system_dark,
+    }
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    shell::shell(s, cx, theme(false))
+    let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
+    shell::shell(s, cx, theme(resolved_theme_dark(&setting, cx.system_dark())))
 }
 
 fn server_scene_state(route: Route) -> impl Fn(&mut AppState) {
@@ -943,7 +953,8 @@ pub fn spec() -> AppSpec<AppState> {
 mod tests {
     use super::{
         AppState, category_navigation_guard_needed, configured_landing_route,
-        next_visible_clock_wake, unsaved_category_close_response, visible_clock_slot,
+        next_visible_clock_wake, resolved_theme_dark, unsaved_category_close_response,
+        visible_clock_slot,
     };
     use crate::routes::Route;
 
@@ -1044,6 +1055,15 @@ mod tests {
             state.pages.query.query_code.text,
             crate::pages::query::DEFAULT_QUERY
         );
+    }
+
+    #[test]
+    fn theme_setting_resolves_explicit_and_system_auto_modes() {
+        assert!(resolved_theme_dark("dark", false));
+        assert!(!resolved_theme_dark("light", true));
+        assert!(resolved_theme_dark("auto", true));
+        assert!(!resolved_theme_dark("auto", false));
+        assert!(!resolved_theme_dark("unexpected", false));
     }
 
     #[test]
