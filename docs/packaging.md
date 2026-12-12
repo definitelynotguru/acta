@@ -269,7 +269,7 @@ dist/windows/activitywatch/
 dist/windows/activitywatch-setup.iss
 ```
 
-`activitywatch-setup.iss` is adapted from upstream's Inno Setup script. It intentionally uses the upstream legacy AppId so this replacement upgrades an existing ActivityWatch installation instead of installing as a side-by-side product. The installer is optional and unsigned; `AW_BUILD_INSTALLER=1` invokes local Inno Setup only.
+`activitywatch-setup.iss` is adapted from upstream's Inno Setup script. It intentionally uses the upstream legacy AppId so this replacement upgrades an existing ActivityWatch installation instead of installing as a side-by-side product, while installer text, shortcut names, and the default install directory use Acta branding. The installer is optional and unsigned; `AW_BUILD_INSTALLER=1` invokes local Inno Setup only.
 
 When the installer is built, `package-windows.sh` downloads Microsoft's evergreen WebView2 bootstrapper from the official `https://go.microsoft.com/fwlink/p/?LinkId=2124703` link into `dist/windows/MicrosoftEdgeWebview2Setup.exe`, outside the portable `activitywatch/` directory. The installer extracts it to `{tmp}`, checks the documented WebView2 `pv` registry keys, and runs it as `/silent /install` only when the runtime is absent. Microsoft documents both packaging the bootstrapper and per-user installation from an unelevated process. The portable zip therefore stays free of installer-only content, but online installer builds need network access to fetch the current bootstrapper; `AW_WEBVIEW2_BOOTSTRAPPER_URL` can override the source in controlled environments. If runtime installation fails (for example because the install machine is offline), Acta's external-browser custom-visualization fallback remains available.
 
