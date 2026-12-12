@@ -21,11 +21,11 @@ Latest central results on this VM:
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
 - `cargo test --workspace`: **1391 passed, 0 failed, 16 ignored** across 40 test suites.
-- `cargo test -p aw-app --lib`: **541 passed, 0 failed**.
+- `cargo test -p aw-app --lib`: **542 passed, 0 failed** after the Unix process-group regression test.
 - `cargo test -p aw-app --test embedded_server`: **19 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
 - `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
-- `make -C packaging validate`: passed; ShellCheck was unavailable, so the validator used `bash -n` plus its structural/package-layout checks.
+- `make -C packaging validate`: passed with ShellCheck/actionlint available locally, including source-path-aware script checks, desktop-file validation, Windows archive/signing fixtures, and structural/package-layout checks.
 
 The API matrix covers bucket CRUD/error shapes, event CRUD/ranges/order/limits/single-event operations, heartbeat edge cases, import tolerance/duplicate semantics/export shape, settings missing/delete/type replacement, query success/error/cache invalidation, CORS/host-header behavior, and the default/API-key authentication surface.
 
@@ -132,13 +132,62 @@ The smoke uses an isolated temporary database and loopback port, starts the real
 - Updater install logic has unit coverage for macOS app bundles, raw/tarred AppImages, Linux deb/rpm privilege installation, and Windows NSIS/MSI zip/exe installer handoff; the exact installer module compile-checks for `x86_64-pc-windows-msvc`.
 - Manual daemon smoke previously confirmed isolated-profile startup, `/api/0/info`, and SIGTERM shutdown behavior.
 
+
+## First-pass Windows and Linux runtime validation
+
+Two platform-specific validation sessions tested commit `cb8bde0` before remediation. Their reports are validation evidence, not proof of complete platform parity.
+
+### Linux first pass
+
+Environment: Ubuntu 22.04.5, kernel 6.8, KDE Plasma 5 on X11 over Xtigervnc; no Wayland session and no user D-Bus session bus. Rust 1.99.1 and Python 3.12 were used.
+
+Passed:
+
+- `python3 tools/runtime-smoke.py --seconds 60` passed twice unchanged with real server, window, AFK, and input watcher processes.
+- The window watcher recorded real focus transitions, AFK recorded AFK/not-AFK transitions, and the input watcher recorded real XRecord counts.
+- `aw-app` started, rendered Home, spawned watcher modules, and exited cleanly on SIGINT.
+- No application crashes were observed.
+
+Defects found and centrally fixed in commits `9c0badc` and `18f87ff`:
+
+- Unix module termination used procps `kill -s TERM -PGID`; procps parsed that as `kill(0, SIGTERM)` and could signal the caller's own process group. Production code now uses `nix::sys::signal::killpg` directly, with a regression test.
+- The release workflow omitted X11/Xtst/DBus/OpenSSL development packages needed by the Linux build.
+- The deb dependency metadata omitted X11/Xtst/xcb runtime packages, the hand-written RPM header included an invalid `RPMTAG_ARCHIVESIZE` entry, and RPM directory entries were not normalized.
+- The desktop template used a category combination rejected by `desktop-file-validate`; it now matches upstream's `Categories=Utility;`.
+- Packaging validation did not pass `SCRIPTDIR` to ShellCheck and validated the desktop template under a non-`.desktop` temporary filename.
+
+Still unverified on Linux: Wayland, tray behavior in a real desktop session, systemd user activation, real login autostart, AppImage installation/execution, multi-hour soak behavior, updater handoff, and correct RPM dependency generation. The RPM v3 deprecation warning is cosmetic but remains unresolved.
+
+### Windows first pass
+
+Environment: Windows Server 2022 10.0.20348 x64, Administrator user, no GPU, Rust 1.99.1 MSVC, Visual Studio Build Tools 17.14.46/MSVC 14.44.35207, Windows SDK 10.0.26100.0, Python 3.13.12, Git for Windows 2.47.1, and WebView2 131.0.2903.86.
+
+Passed:
+
+- Native MSVC `cargo check --workspace`, debug build, and release build passed.
+- `python tools/runtime-smoke.py --seconds 60` passed with real server/watcher processes: window 2 events, AFK 3 events, input 10 events.
+- `aw-app` rendered Home/Activity; WebView2 custom visualization rendered at 300×150 and hid beneath a modal as expected.
+- A packaged release app's tray/module manager worked, and Quit shut down child modules plus the embedded server.
+- A Windows toast appeared when notifications were enabled.
+
+Defects found and centrally fixed in commits `9c0badc`, `18f87ff`, and `43f7c18`:
+
+- An `aw-watcher-window` test referenced a macOS-only helper; it is now macOS-gated.
+- Unix shell-script lifecycle fixtures did not compile/run as Windows executables. They are temporarily Unix-gated so Windows test compilation is restored; replacing them with portable helper executables remains a test-coverage follow-up.
+- A default CRLF Git for Windows checkout broke shell scripts. `*.sh text eol=lf` now enforces LF in fresh checkouts.
+- The mock `.py` updater signer could not be executed directly on Windows; `.py` overrides now execute through `sys.executable`.
+- The PowerShell zip fallback received MSYS `/c/...` paths. Packaging now prefers a tested Python zip helper with forward-slash archive entries and converts paths with `cygpath` before PowerShell fallback.
+- Windows runtime smoke previously used `TerminateProcess`, so graceful watcher/server shutdown was not exercised. The harness now creates child console process groups and sends CTRL_BREAK; the server also handles CTRL_BREAK as a graceful shutdown trigger on Windows.
+
+Still unverified on Windows: actual login autostart, installer execution, updater handoff, standard-user permissions, crash-restart behavior, GNU fallback packaging, and long-running operation. Toast attribution showed “Windows PowerShell” for a shell-launched test; AppUserModelID branding is not fixed. Possible console-window flashing from console helper processes and the installer/startup-shortcut duplication risk remain unaudited. One low-confidence automated UI note suggested mouse focus behavior in the New view modal needs interactive confirmation.
+
 ## Known unverified or incomplete areas
 
-- Cross-platform desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution. A 120-second real macOS watcher smoke now passes, but multi-hour operation, full permission journeys, and Windows/Linux runtime validation remain open.
+- Cross-platform desktop/runtime matrices are only partially covered. A 120-second real macOS watcher smoke passes, and first-pass Windows/Linux runtime validation passed core server/watcher operation; however multi-hour operation, full permission journeys, installer/update execution, and post-fix Windows/Linux revalidation remain open.
 - Production release signing keys, notarization/Authenticode, updater feed publication, and runtime validation of the installer handoff paths.
-- Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated, but real Linux runtime installation and updater handoff remain unverified on Linux.
+- Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated. First-pass validation verified the original header/dependency defects and the fixed metadata centrally, but real package installation, runtime dependency resolution, and updater handoff remain unverified on Linux.
 - Browser/editor watcher producers themselves remain outside the native port; their upstream bucket shapes and canonical query consumption are preserved.
-- Custom server-hosted HTML visualizations now embed through Rune `NativeView` plus `WKWebView` on macOS and through `wry`/WebView2 on Windows. The macOS path passed a manual loopback smoke on this VM; the Windows path compile-checks for `x86_64-pc-windows-gnu` but still needs runtime validation on Windows. Linux support remains the filed upstream gap, and unsupported platforms use the external-link fallback.
+- Custom server-hosted HTML visualizations now embed through Rune `NativeView` plus `WKWebView` on macOS and through `wry`/WebView2 on Windows. The macOS path passed a manual loopback smoke on this VM, and first-pass Windows validation rendered and hid a WebView2 custom visualization correctly. Linux support remains the filed upstream gap, and unsupported platforms use the external-link fallback.
 - Upstream root-font `textSize` behavior is approximated with Rune page zoom. Acta now pins a Rune revision with text-scale hooks that supersede the original broad framework finding, but Acta still needs exact rem-only integration.
 - Timespiral curved date labels are approximated because Rune has no public shaped text-on-a-path layout.
 - Deep keyboard/focus/clipboard/drag/accessibility behavior is implemented in many controls but has not been exhaustively oracle-tested interactively.
