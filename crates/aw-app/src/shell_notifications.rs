@@ -18,10 +18,41 @@ fn identity() -> rune_notify::Identity {
     identity
 }
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn retain_winrt_apartment() {
+    use std::cell::Cell;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+
+    thread_local! {
+        static RETAINED: Cell<bool> = const { Cell::new(false) };
+    }
+    if RETAINED.get() {
+        return;
+    }
+    // rune-notify correctly balances its own RoInitialize calls, but its toast
+    // objects intentionally outlive each post. Keep one process-lifetime WinRT
+    // reference on every thread that can post so those objects never survive an
+    // apartment teardown/recreation cycle.
+    match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => RETAINED.set(true),
+        Err(err) => {
+            // RPC_E_CHANGED_MODE means the thread already belongs to an apartment
+            // owned by the windowing/WebView stack, so there is nothing to retain.
+            log::debug!("WinRT notification apartment initialization: {err}");
+            RETAINED.set(true);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn retain_winrt_apartment() {}
+
 /// Register the process identity before any window opens. On Windows this is
 /// also what makes `available()` true; checking availability before registering
 /// permanently suppresses every toast.
 pub fn register_identity() {
+    retain_winrt_apartment();
     let _ = rune_notify::register(&identity());
 }
 
