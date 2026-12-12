@@ -182,6 +182,8 @@ assert "Package: activitywatch\n" in control
 assert "Architecture: amd64\n" in control
 assert "Version: 9.9.9-test\n" in control
 for dependency in (
+    "libc6",
+    "libgcc-s1",
     "libx11-6",
     "libxtst6",
     "libxcb1",
@@ -190,6 +192,7 @@ for dependency in (
     "libxi6",
     "libxkbcommon0",
     "libxkbcommon-x11-0",
+    "libfontconfig1",
 ):
     assert dependency in control
 data_tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["data.tar.gz"])))
@@ -270,6 +273,7 @@ for dependency in (
     "libwayland-cursor.so.0()(64bit)",
     "libwayland-egl.so.1()(64bit)",
     "libgio-2.0.so.0()(64bit)",
+    "libfontconfig.so.1()(64bit)",
     "libc.so.6()(64bit)",
     "libm.so.6()(64bit)",
     "libgcc_s.so.1()(64bit)",
