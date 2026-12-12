@@ -2776,6 +2776,28 @@ fn pump_gtk_events_now() -> bool {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn refresh_webviews_after_visibility_restore(s: &crate::AppState) -> bool {
+    let refreshed = {
+        let surfaces = s.pages.activity.custom_vis_surfaces.borrow();
+        let mut refreshed = false;
+        for surface in surfaces.values() {
+            if let Some(webview) = &surface.webview {
+                // wry's X11 handler queues a GTK resize when shown. Use that as
+                // a repaint kick after the host window returns from minimization;
+                // the child remained mapped beneath the unmapped parent, so this
+                // must not depend on X11 map-state transitions.
+                refreshed |= webview.set_visible(true).is_ok();
+            }
+        }
+        refreshed
+    };
+    if refreshed {
+        pump_gtk_events_now();
+    }
+    refreshed
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
     let pumped = pump_gtk_events_now();
 

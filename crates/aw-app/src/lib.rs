@@ -312,6 +312,10 @@ pub fn window_focus_changed(s: &mut AppState, focused: bool, _tx: &mut Tx) {
 pub fn window_visibility_changed(s: &mut AppState, visible: bool, _tx: &mut Tx) {
     s.pages.home.window_visible = visible;
     update_home_engagement(s);
+    #[cfg(target_os = "linux")]
+    if visible {
+        crate::pages::activity::refresh_webviews_after_visibility_restore(s);
+    }
 }
 
 fn evaluate_notification_startup_writes(s: &mut AppState) {

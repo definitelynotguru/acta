@@ -34,11 +34,11 @@ use bars::{Bars, summary_bars};
 use categorize::{ClassRule, categorize, color_for_category, load_classes};
 use transform::{categorize_events, filter_window_by_afk};
 use tree::{build_tree, category_tree, sunburst};
-#[cfg(target_os = "linux")]
-pub(crate) use vis::pump_custom_visualization_events;
 pub(crate) use vis::{
     ViewsReloadAnswer, ViewsSaveAnswer, apply_views_reload_answer, apply_views_save_answer,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use vis::{pump_custom_visualization_events, refresh_webviews_after_visibility_restore};
 
 // Font Awesome paths used by upstream aw-webui's toolbar and summary controls.
 static FILTER_ICON: Icon = Icon::svg(
