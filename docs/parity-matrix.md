@@ -32,7 +32,7 @@ Status values are intentionally conservative. Nothing is “done” until it is 
 | CORS | normal web UI CORS plus browser-extension scoped CORS behavior | vendored fairings | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
 | Host check | DNS rebinding/host allowlist behavior | vendored fairing | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
 | API key auth | optional bearer token checks | vendored fairing and client support | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
-| Static/custom pages | embedded web assets and `/pages/<name>` custom static directories | preserve server behavior; Rune UI becomes primary shell | vendored server behavior preserved; Rune shell is primary and custom HTML embedding in native UI is blocked by the documented webview gap |
+| Static/custom pages | embedded web assets and `/pages/<name>` custom static directories | preserve server behavior; Rune UI becomes primary shell | vendored server now matches Flask custom-static redirects, errors, dotfiles/path handling, MIME/encoding, ETag/conditional and single-range behavior in focused tests; Rune shell is primary |
 | Error shape/statuses | exact 304/404/422/etc and JSON error bodies | test against upstream oracle | covered by API-matrix tests |
 | Logging/config/profiles | profile directories, config file, device id, verbose logging | vendored server modules | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
 | Port conflict UX | ActivityWatch-aware preflight and useful error | vendored server behavior | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
@@ -111,7 +111,7 @@ These are the reusable seams that must be represented in the Rune UI architectur
 | Force graph | D3 visualization | implemented; final oracle/contract validation recorded in `verification.md` |
 | Top bucket data | `TopBucketData.vue` | implemented in Activity summary lists; final validation recorded in `verification.md` |
 | Period usage/score | `PeriodUsage.vue`, `Score.vue` | implemented using canonical per-period query results; visual fidelity caveats remain in `verification.md` |
-| Custom visualization | user-defined visualization composition | composition/settings implemented; in-place server-hosted HTML embedding is blocked by the documented Rune webview gap, so Acta opens custom visualizations externally |
+| Custom visualization | user-defined visualization composition | composition/settings implemented; macOS embeds server-hosted HTML in place through Rune NativeView + WKWebView at upstream iframe size. Windows has no WebView2 integration yet, Linux hosting is blocked by filed Rune issue #6479, and unsupported platforms use the external-browser fallback |
 
 If Rune lacks a required primitive (rich text measurement, clipping, hit-testing, gestures, virtualized lists, canvas-like immediate drawing, SVG/path APIs, zoom/pan interaction, drag/drop, clipboard, file dialogs, accessibility, focus/input behavior), record it in `docs/rune-issues/` before choosing a workaround.
 
