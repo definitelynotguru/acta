@@ -206,7 +206,7 @@ Still unverified on Windows: actual Inno installer wizard execution, updater han
 
 ### Release packaging CI
 
-GitHub Actions release dry-run [`48944368014`](https://github.com/definitelynotguru/acta/actions/runs/48944368014), dispatched at `2c6d6dc`, completed successfully. The packaging validator and all four platform package jobs passed: Linux x86_64, Windows x86_64, macOS arm64, and macOS x86_64. Publishing correctly remained skipped because the manual dry run has no tag/signing release context. Earlier dry-run [`48941016393`](https://github.com/definitelynotguru/acta/actions/runs/48941016393) at `c85754f` also completed successfully after the awatcher target-directory isolation fix.
+GitHub Actions release dry-run [`48946020648`](https://github.com/definitelynotguru/acta/actions/runs/48946020648), dispatched at fixed-Rune adoption commit `9ec6aa2`, completed successfully. The packaging validator and all four platform package jobs passed: Linux x86_64, Windows x86_64, macOS arm64, and macOS x86_64. Publishing correctly remained skipped because the manual dry run has no tag/signing release context. Earlier dry-runs [`48944368014`](https://github.com/definitelynotguru/acta/actions/runs/48944368014) at `2c6d6dc` and [`48941016393`](https://github.com/definitelynotguru/acta/actions/runs/48941016393) at `c85754f` also completed successfully.
 
 ## Known unverified or incomplete areas
 
