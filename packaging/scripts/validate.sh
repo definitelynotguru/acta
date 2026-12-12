@@ -76,6 +76,12 @@ else
     echo "note: shellcheck not installed; bash -n and manual inspection were used" >&2
 fi
 
+if command -v actionlint >/dev/null 2>&1; then
+    (cd "$PACKAGING_DIR/.." && actionlint .github/workflows/release.yml)
+else
+    echo "note: actionlint not installed; release workflow was not semantically linted" >&2
+fi
+
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$PACKAGING_DIR/linux/activitywatch.desktop.in"
 fi
