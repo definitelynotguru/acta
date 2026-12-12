@@ -87,6 +87,47 @@ pub(crate) fn editor_button(
     button
 }
 
+/// Bootstrap 4's small solid secondary button, used by EventEditor's load-error
+/// retry action (`b-button size="sm"`).
+pub(crate) fn small_secondary_button(
+    key: &'static str,
+    label: impl Into<String>,
+    enabled: bool,
+    on_press: impl Fn(&mut crate::AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let mut button = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .px(8.0)
+        .py(4.0)
+        .radius(3.2)
+        .fill(rgb(108, 117, 125))
+        .opacity(if enabled { 1.0 } else { 0.65 })
+        .border(1.0, rgb(108, 117, 125))
+        .child(
+            text(label)
+                .font(crate::theme::awtype::label())
+                .color(Color::WHITE),
+        );
+    if enabled {
+        button = button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(rgb(90, 98, 104))
+            .on_press(on_press);
+    }
+    button
+}
+
 /// EventEditor's loading state is the same centered 500px Bootstrap modal as
 /// the loaded editor: title, native header close, and only the loading message
 /// in the body. `dismiss` is invoked for backdrop/Escape; `close` is the header

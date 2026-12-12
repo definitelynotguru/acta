@@ -1005,11 +1005,10 @@ fn editor_modal(
                     .min_w(0.0),
             );
         if !draft.ready {
-            alert = alert.child(small_button(
-                "event-editor-reload".into(),
-                crate::i18n::tr(locale, "activity.refresh").into(),
+            alert = alert.child(crate::pages::event_editor::small_secondary_button(
+                "event-editor-reload",
+                crate::i18n::tr(locale, "activity.refresh"),
                 !busy,
-                t,
                 |s, _tx| {
                     let Some(event_id) = s
                         .pages

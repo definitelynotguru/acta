@@ -619,6 +619,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 end: rune::TextEdit::default(),
                 data_fields: Vec::new(),
                 error: Some("Failed to load event: event no longer exists".into()),
+                ready: false,
             },
             Err(error) => crate::pages::timeline::EditDraft {
                 bucket_id,
@@ -627,6 +628,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 end: rune::TextEdit::default(),
                 data_fields: Vec::new(),
                 error: Some(error),
+                ready: false,
             },
         });
         tx.instant();
@@ -650,6 +652,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                         end: rune::TextEdit::default(),
                         data_fields: Vec::new(),
                         error: None,
+                        ready: false,
                     }
                 });
                 let _ = is_save;
@@ -676,6 +679,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 end: rune::TextEdit::default(),
                 data_fields: Vec::new(),
                 error: Some("Failed to load event: event no longer exists".into()),
+                ready: false,
             },
             Err(error) => crate::pages::stopwatch::StopwatchEdit {
                 event_id,
@@ -683,6 +687,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 end: rune::TextEdit::default(),
                 data_fields: Vec::new(),
                 error: Some(error),
+                ready: false,
             },
         });
         tx.instant();
@@ -707,6 +712,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                         end: rune::TextEdit::default(),
                         data_fields: Vec::new(),
                         error: None,
+                        ready: false,
                     }
                 });
                 let _ = is_save;

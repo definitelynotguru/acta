@@ -50,6 +50,8 @@ pub struct EditDraft {
     pub end: TextEdit,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
+    /// Whether the authoritative event loaded and the form may be shown.
+    pub ready: bool,
 }
 
 impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
@@ -377,6 +379,7 @@ pub(crate) fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
         )),
         data_fields,
         error: None,
+        ready: true,
     }
 }
 
@@ -434,35 +437,32 @@ fn timeline_editor_modal(
     if let Some(error) = &draft.error {
         let retry_bucket_id = draft.bucket_id.clone();
         let retry_event_id = draft.event_id;
-        rows = rows.child(
-            el().w_full()
-                .px(12.0)
-                .py(8.0)
-                .radius(4.0)
-                .fill(rgb(248, 215, 218))
-                .border(1.0, rgb(245, 194, 199))
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .gap(8.0)
-                        .child(
-                            text(error.clone())
-                                .font(type_::body())
-                                .color(rgb(114, 28, 36))
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0),
-                        )
-                        .child(button(
-                            "timeline-event-refresh",
-                            crate::i18n::tr(locale, "activity.refresh"),
-                            false,
-                            t,
-                            move |s, _| load_event_draft(s, &retry_bucket_id, retry_event_id),
-                        )),
-                ),
-        );
+        let mut alert = row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .px(12.0)
+            .py(8.0)
+            .radius(4.0)
+            .fill(rgb(248, 215, 218))
+            .border(1.0, rgb(245, 194, 199))
+            .child(
+                text(error.clone())
+                    .font(type_::body())
+                    .color(rgb(114, 28, 36))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            );
+        if !draft.ready {
+            alert = alert.child(crate::pages::event_editor::small_secondary_button(
+                "timeline-event-refresh",
+                crate::i18n::tr(locale, "activity.refresh"),
+                !busy,
+                move |s, _| load_event_draft(s, &retry_bucket_id, retry_event_id),
+            ));
+        }
+        rows = rows.child(alert);
     }
     if busy {
         rows = rows.child(
@@ -477,180 +477,182 @@ fn timeline_editor_modal(
                 ),
         );
     }
-    rows = rows.child(
-        row()
-            .center_y()
-            .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.bucket"))
-                    .font(type_::label())
-                    .color(t.text)
-                    .w(130.0),
-            )
-            .child(
-                text(draft.bucket_id.clone())
-                    .font(type_::body().mono())
-                    .color(t.text),
-            ),
-    );
-    rows = rows.child(
-        row()
-            .center_y()
-            .child(text("ID").font(type_::label()).color(t.text).w(130.0))
-            .child(
-                text(draft.event_id.to_string())
-                    .font(type_::body().mono())
-                    .color(t.text),
-            ),
-    );
-    rows = rows.child(event_editor_datetime::datetime_input_row(
-        "timeline-edit",
-        crate::i18n::tr(locale, "ui.eventEditor.start"),
-        EditorDateTimeField::Start,
-        &draft.start,
-        busy,
-        t,
-        editor_datetime_action,
-    ));
-    rows = rows.child(event_editor_datetime::datetime_input_row(
-        "timeline-edit",
-        crate::i18n::tr(locale, "ui.eventEditor.end"),
-        EditorDateTimeField::End,
-        &draft.end,
-        busy,
-        t,
-        editor_datetime_action,
-    ));
-    if let (Ok(start), Ok(end)) = (
-        parse_edit_datetime(&draft.start.text, invalid_datetime),
-        parse_edit_datetime(&draft.end.text, invalid_datetime),
-    ) {
+    if draft.ready {
         rows = rows.child(
             row()
                 .center_y()
                 .child(
-                    text(crate::i18n::tr(locale, "ui.eventEditor.duration"))
+                    text(crate::i18n::tr(locale, "ui.eventEditor.bucket"))
                         .font(type_::label())
                         .color(t.text)
                         .w(130.0),
                 )
                 .child(
-                    text(friendly_duration(
-                        crate::pages::event_editor::moment_diff_seconds(start, end).num_seconds()
-                            as f64,
-                    ))
-                    .font(type_::body())
-                    .color(t.text_muted),
+                    text(draft.bucket_id.clone())
+                        .font(type_::body().mono())
+                        .color(t.text),
                 ),
         );
-    }
-    rows = rows.child(el().h(1.0).w_full().fill(t.border_light).my(4.0));
-    rows = rows.child(
-        row()
-            .w_full()
-            .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.key"))
-                    .font(rune::tok::TextStyle {
-                        weight: 700.0,
-                        ..type_::body()
-                    })
-                    .color(t.text)
-                    .w(233.0),
-            )
-            .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.value"))
-                    .font(rune::tok::TextStyle {
-                        weight: 700.0,
-                        ..type_::body()
-                    })
-                    .color(t.text),
-            ),
-    );
-    for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
-        let value_control = if original.is_boolean() {
-            let checked = value_edit.text.trim() == "true";
-            let mut checkbox = el()
-                .key(format!("timeline-edit-bool-{key}"))
-                .role("checkbox")
-                .label(format!("{key}: {checked}"))
-                .focusable(!busy)
-                .disabled(busy)
-                .cursor(if busy {
-                    Cursor::Default
-                } else {
-                    Cursor::Pointer
-                })
-                .size(16.0, 16.0)
-                .radius(4.0)
-                .fill(if checked { t.primary } else { t.surface })
-                .border(
-                    1.0,
-                    if checked {
-                        t.primary
-                    } else {
-                        rgb(173, 181, 189)
-                    },
-                )
-                .center()
-                .child(if checked {
-                    text("✓").font(type_::label()).color(Color::WHITE)
-                } else {
-                    text("").font(type_::label())
-                });
-            if !busy {
-                checkbox = checkbox.focus_on_press().press_on_return().on_press(
-                    move |s: &mut AppState, _tx: &mut Tx| {
-                        let Some(draft) = s.pages.timeline.edit.as_mut() else {
-                            return;
-                        };
-                        let edit = &mut draft.data_fields[field_index].1;
-                        edit.text = if edit.text.trim() == "true" {
-                            "false".into()
-                        } else {
-                            "true".into()
-                        };
-                    },
-                );
-            }
-            checkbox
-        } else if !matches!(
-            original,
-            serde_json::Value::String(_) | serde_json::Value::Number(_)
+        rows = rows.child(
+            row()
+                .center_y()
+                .child(text("ID").font(type_::label()).color(t.text).w(130.0))
+                .child(
+                    text(draft.event_id.to_string())
+                        .font(type_::body().mono())
+                        .color(t.text),
+                ),
+        );
+        rows = rows.child(event_editor_datetime::datetime_input_row(
+            "timeline-edit",
+            crate::i18n::tr(locale, "ui.eventEditor.start"),
+            EditorDateTimeField::Start,
+            &draft.start,
+            busy,
+            t,
+            editor_datetime_action,
+        ));
+        rows = rows.child(event_editor_datetime::datetime_input_row(
+            "timeline-edit",
+            crate::i18n::tr(locale, "ui.eventEditor.end"),
+            EditorDateTimeField::End,
+            &draft.end,
+            busy,
+            t,
+            editor_datetime_action,
+        ));
+        if let (Ok(start), Ok(end)) = (
+            parse_edit_datetime(&draft.start.text, invalid_datetime),
+            parse_edit_datetime(&draft.end.text, invalid_datetime),
         ) {
-            crate::pages::event_editor::unsupported_value_input("timeline-edit", key, 231.0, t)
-        } else {
-            crate::pages::event_editor::scalar_value_input(
-                "timeline-edit",
-                key,
-                value_edit,
-                231.0,
-                matches!(original, serde_json::Value::Number(_)),
-                busy,
-                t,
-                move |s: &mut AppState| {
-                    &mut s
-                        .pages
-                        .timeline
-                        .edit
-                        .as_mut()
-                        .expect("timeline edit draft")
-                        .data_fields[field_index]
-                        .1
-                },
-            )
-        };
+            rows = rows.child(
+                row()
+                    .center_y()
+                    .child(
+                        text(crate::i18n::tr(locale, "ui.eventEditor.duration"))
+                            .font(type_::label())
+                            .color(t.text)
+                            .w(130.0),
+                    )
+                    .child(
+                        text(friendly_duration(
+                            crate::pages::event_editor::moment_diff_seconds(start, end)
+                                .num_seconds() as f64,
+                        ))
+                        .font(type_::body())
+                        .color(t.text_muted),
+                    ),
+            );
+        }
+        rows = rows.child(el().h(1.0).w_full().fill(t.border_light).my(4.0));
         rows = rows.child(
             row()
                 .w_full()
-                .center_y()
-                .child(crate::pages::event_editor::data_input_cell(
-                    crate::pages::event_editor::key_input("timeline-edit", key, 231.0, t),
-                ))
-                .child(if original.is_boolean() {
-                    crate::pages::event_editor::data_checkbox_cell(value_control)
-                } else {
-                    crate::pages::event_editor::data_input_cell(value_control)
-                }),
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.key"))
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::body()
+                        })
+                        .color(t.text)
+                        .w(233.0),
+                )
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.value"))
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::body()
+                        })
+                        .color(t.text),
+                ),
         );
+        for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+            let value_control = if original.is_boolean() {
+                let checked = value_edit.text.trim() == "true";
+                let mut checkbox = el()
+                    .key(format!("timeline-edit-bool-{key}"))
+                    .role("checkbox")
+                    .label(format!("{key}: {checked}"))
+                    .focusable(!busy)
+                    .disabled(busy)
+                    .cursor(if busy {
+                        Cursor::Default
+                    } else {
+                        Cursor::Pointer
+                    })
+                    .size(16.0, 16.0)
+                    .radius(4.0)
+                    .fill(if checked { t.primary } else { t.surface })
+                    .border(
+                        1.0,
+                        if checked {
+                            t.primary
+                        } else {
+                            rgb(173, 181, 189)
+                        },
+                    )
+                    .center()
+                    .child(if checked {
+                        text("✓").font(type_::label()).color(Color::WHITE)
+                    } else {
+                        text("").font(type_::label())
+                    });
+                if !busy {
+                    checkbox = checkbox.focus_on_press().press_on_return().on_press(
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            let Some(draft) = s.pages.timeline.edit.as_mut() else {
+                                return;
+                            };
+                            let edit = &mut draft.data_fields[field_index].1;
+                            edit.text = if edit.text.trim() == "true" {
+                                "false".into()
+                            } else {
+                                "true".into()
+                            };
+                        },
+                    );
+                }
+                checkbox
+            } else if !matches!(
+                original,
+                serde_json::Value::String(_) | serde_json::Value::Number(_)
+            ) {
+                crate::pages::event_editor::unsupported_value_input("timeline-edit", key, 231.0, t)
+            } else {
+                crate::pages::event_editor::scalar_value_input(
+                    "timeline-edit",
+                    key,
+                    value_edit,
+                    231.0,
+                    matches!(original, serde_json::Value::Number(_)),
+                    busy,
+                    t,
+                    move |s: &mut AppState| {
+                        &mut s
+                            .pages
+                            .timeline
+                            .edit
+                            .as_mut()
+                            .expect("timeline edit draft")
+                            .data_fields[field_index]
+                            .1
+                    },
+                )
+            };
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(crate::pages::event_editor::data_input_cell(
+                        crate::pages::event_editor::key_input("timeline-edit", key, 231.0, t),
+                    ))
+                    .child(if original.is_boolean() {
+                        crate::pages::event_editor::data_checkbox_cell(value_control)
+                    } else {
+                        crate::pages::event_editor::data_input_cell(value_control)
+                    }),
+            );
+        }
     }
 
     let buttons = row()
@@ -672,6 +674,9 @@ fn timeline_editor_modal(
                 let Some(draft) = s.pages.timeline.edit.clone() else {
                     return;
                 };
+                if !draft.ready {
+                    return;
+                }
                 let bucket_id = draft.bucket_id.clone();
                 start_edit_mutation(
                     s,
@@ -716,6 +721,9 @@ fn timeline_editor_modal(
                         let Some(draft) = s.pages.timeline.edit.clone() else {
                             return;
                         };
+                        if !draft.ready {
+                            return;
+                        }
                         match build_edit_event(&draft, invalid_datetime, invalid_number) {
                             Ok(event) => {
                                 let bucket_id = draft.bucket_id.clone();
@@ -763,7 +771,7 @@ fn timeline_editor_modal(
     if let Some(close) = close {
         header = header.child(spacer()).child(close);
     }
-    let dialog = col()
+    let mut dialog = col()
         .key("timeline-editor-dialog")
         .modal(true, |s: &mut AppState| {
             if !s.pages.timeline.edit_busy {
@@ -781,9 +789,12 @@ fn timeline_editor_modal(
         .fill(t.surface)
         .border(1.0, t.border_light)
         .child(header)
-        .child(rows)
-        .child(el().h(1.0).w_full().fill(t.border_light))
-        .child(buttons);
+        .child(rows);
+    if draft.ready {
+        dialog = dialog
+            .child(el().h(1.0).w_full().fill(t.border_light))
+            .child(buttons);
+    }
 
     let mut scrim = el()
         .key("timeline-editor-scrim")
@@ -792,7 +803,7 @@ fn timeline_editor_modal(
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: 0.45,
+            a: 0.5,
         })
         .child(
             row()
@@ -3462,6 +3473,7 @@ mod tests {
                 ("nested".into(), TextEdit::new("changed"), nested.clone()),
             ],
             error: None,
+            ready: true,
         };
         let event = build_edit_event(&draft, "invalid", "invalid").expect("event");
         assert_eq!(event.data.get("count"), Some(&serde_json::json!(3.5)));
@@ -3482,6 +3494,7 @@ mod tests {
                 end: TextEdit::new(end),
                 data_fields: Vec::new(),
                 error: None,
+                ready: true,
             };
             let event = build_edit_event(&draft, "invalid", "invalid").expect("event");
             assert_eq!(event.duration, Duration::seconds(expected));
@@ -3653,6 +3666,7 @@ mod tests {
                 ),
             ],
             error: None,
+            ready: true,
         });
         let mut rt = rune::Runtime::new(
             app,
@@ -3704,6 +3718,35 @@ mod tests {
         }
         assert!(rt.find("timeline-editor-dialog").is_none());
         assert!(rt.state.pages.timeline.edit.is_none());
+    }
+
+    #[test]
+    fn editor_load_failure_hides_form_and_offers_refresh() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Timeline;
+        app.pages.timeline.edit = Some(EditDraft {
+            bucket_id: "bucket".into(),
+            event_id: 12,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: Some("Network Error".into()),
+            ready: false,
+        });
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("timeline-event-refresh").is_some());
+        assert!(rt.find("timeline-edit-start-datetime-input").is_none());
+        assert!(rt.find("timeline-event-save").is_none());
+        assert!(rt.find("timeline-event-delete").is_none());
     }
 
     #[test]
@@ -3761,6 +3804,7 @@ mod tests {
                 ),
             ],
             error: None,
+            ready: true,
         });
         app.pages.timeline.edit_busy = true;
         let mut rt = rune::Runtime::new(

@@ -34,6 +34,8 @@ pub struct StopwatchEdit {
     pub end: TextEdit,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
+    /// Whether the authoritative event loaded and the form may be shown.
+    pub ready: bool,
 }
 
 impl event_editor_datetime::EditorDateTimeDraft for StopwatchEdit {
@@ -442,6 +444,7 @@ pub(crate) fn draft_from_event(event: &Event) -> StopwatchEdit {
         ),
         data_fields,
         error: None,
+        ready: true,
     }
 }
 
@@ -757,96 +760,130 @@ fn editor_modal(
     t: AwTheme,
 ) -> El {
     let mut rows = col().px(16.0).py(12.0).gap(4.0);
-    rows = rows.child(sw_meta_row(
-        crate::i18n::tr(locale, "ui.eventEditor.bucket"),
-        BUCKET_ID,
-        true,
-        t,
-    ));
-    rows = rows.child(sw_meta_row("ID", draft.event_id.to_string(), false, t));
     if let Some(err) = &draft.error {
-        rows = rows.child(text(err.clone()).font(type_::body()).color(t.danger).wrap());
-    }
-    rows = rows.child(event_editor_datetime::datetime_input_row(
-        "stopwatch-edit",
-        crate::i18n::tr(locale, "ui.eventEditor.start"),
-        EditorDateTimeField::Start,
-        &draft.start,
-        busy,
-        t,
-        editor_datetime_action,
-    ));
-    rows = rows.child(event_editor_datetime::datetime_input_row(
-        "stopwatch-edit",
-        crate::i18n::tr(locale, "ui.eventEditor.end"),
-        EditorDateTimeField::End,
-        &draft.end,
-        busy,
-        t,
-        editor_datetime_action,
-    ));
-    let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
-        (Ok(start), Ok(end)) => util::friendly_duration(
-            crate::pages::event_editor::moment_diff_seconds(start, end).num_seconds() as f64,
-        ),
-        _ => "?".into(),
-    };
-    rows = rows.child(sw_meta_row(
-        crate::i18n::tr(locale, "ui.eventEditor.duration"),
-        duration_text,
-        false,
-        t,
-    ));
-    rows = rows.child(hairline(t.border_light).w_full().my(4.0));
-    rows = rows.child(
-        row()
+        let mut alert = row()
             .w_full()
+            .center_y()
+            .gap(8.0)
+            .px(12.0)
+            .py(8.0)
+            .radius(4.0)
+            .fill(rgb(248, 215, 218))
+            .border(1.0, rgb(245, 194, 199))
             .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.key"))
-                    .font(rune::tok::TextStyle {
-                        weight: 700.0,
-                        ..type_::body()
-                    })
-                    .color(t.text)
-                    .w(233.0),
-            )
-            .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.value"))
-                    .font(rune::tok::TextStyle {
-                        weight: 700.0,
-                        ..type_::body()
-                    })
-                    .color(t.text),
+                text(err.clone())
+                    .font(type_::body())
+                    .color(rgb(114, 28, 36))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            );
+        if !draft.ready {
+            alert = alert.child(crate::pages::event_editor::small_secondary_button(
+                "stopwatch-event-refresh",
+                crate::i18n::tr(locale, "activity.refresh"),
+                !busy,
+                |s, _tx| {
+                    let Some(event_id) =
+                        s.pages.stopwatch.edit.as_ref().map(|draft| draft.event_id)
+                    else {
+                        return;
+                    };
+                    load_event_draft(s, event_id);
+                },
+            ));
+        }
+        rows = rows.child(alert);
+    }
+    if draft.ready {
+        rows = rows.child(sw_meta_row(
+            crate::i18n::tr(locale, "ui.eventEditor.bucket"),
+            BUCKET_ID,
+            true,
+            t,
+        ));
+        rows = rows.child(sw_meta_row("ID", draft.event_id.to_string(), false, t));
+        rows = rows.child(event_editor_datetime::datetime_input_row(
+            "stopwatch-edit",
+            crate::i18n::tr(locale, "ui.eventEditor.start"),
+            EditorDateTimeField::Start,
+            &draft.start,
+            busy,
+            t,
+            editor_datetime_action,
+        ));
+        rows = rows.child(event_editor_datetime::datetime_input_row(
+            "stopwatch-edit",
+            crate::i18n::tr(locale, "ui.eventEditor.end"),
+            EditorDateTimeField::End,
+            &draft.end,
+            busy,
+            t,
+            editor_datetime_action,
+        ));
+        let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
+            (Ok(start), Ok(end)) => util::friendly_duration(
+                crate::pages::event_editor::moment_diff_seconds(start, end).num_seconds() as f64,
             ),
-    );
-    for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+            _ => "?".into(),
+        };
+        rows = rows.child(sw_meta_row(
+            crate::i18n::tr(locale, "ui.eventEditor.duration"),
+            duration_text,
+            false,
+            t,
+        ));
+        rows = rows.child(hairline(t.border_light).w_full().my(4.0));
         rows = rows.child(
             row()
                 .w_full()
-                .center_y()
-                .child(crate::pages::event_editor::data_input_cell(
-                    crate::pages::event_editor::key_input("stopwatch-edit", key, 231.0, t),
-                ))
-                .child(if original.is_boolean() {
-                    crate::pages::event_editor::data_checkbox_cell(sw_data_editor(
-                        field_index,
-                        key,
-                        value_edit,
-                        original,
-                        busy,
-                        t,
-                    ))
-                } else {
-                    crate::pages::event_editor::data_input_cell(sw_data_editor(
-                        field_index,
-                        key,
-                        value_edit,
-                        original,
-                        busy,
-                        t,
-                    ))
-                }),
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.key"))
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::body()
+                        })
+                        .color(t.text)
+                        .w(233.0),
+                )
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.value"))
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::body()
+                        })
+                        .color(t.text),
+                ),
         );
+        for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(crate::pages::event_editor::data_input_cell(
+                        crate::pages::event_editor::key_input("stopwatch-edit", key, 231.0, t),
+                    ))
+                    .child(if original.is_boolean() {
+                        crate::pages::event_editor::data_checkbox_cell(sw_data_editor(
+                            field_index,
+                            key,
+                            value_edit,
+                            original,
+                            busy,
+                            t,
+                        ))
+                    } else {
+                        crate::pages::event_editor::data_input_cell(sw_data_editor(
+                            field_index,
+                            key,
+                            value_edit,
+                            original,
+                            busy,
+                            t,
+                        ))
+                    }),
+            );
+        }
     }
 
     let buttons = row()
@@ -868,6 +905,9 @@ fn editor_modal(
                 let Some(draft) = s.pages.stopwatch.edit.clone() else {
                     return;
                 };
+                if !draft.ready {
+                    return;
+                }
                 start_edit_mutation(
                     s,
                     draft.clone(),
@@ -911,6 +951,9 @@ fn editor_modal(
                         let Some(draft) = s.pages.stopwatch.edit.clone() else {
                             return;
                         };
+                        if !draft.ready {
+                            return;
+                        }
                         match build_event(&draft) {
                             Ok(event) => {
                                 start_edit_mutation(
@@ -956,7 +999,7 @@ fn editor_modal(
     if let Some(close) = close {
         header = header.child(spacer()).child(close);
     }
-    let dialog = col()
+    let mut dialog = col()
         .key("stopwatch-editor-dialog")
         .modal(true, |s: &mut AppState| {
             if !s.pages.stopwatch.edit_busy {
@@ -974,9 +1017,12 @@ fn editor_modal(
         .fill(t.surface)
         .border(1.0, t.border_light)
         .child(header)
-        .child(rows)
-        .child(hairline(t.border_light).w_full())
-        .child(buttons);
+        .child(rows);
+    if draft.ready {
+        dialog = dialog
+            .child(hairline(t.border_light).w_full())
+            .child(buttons);
+    }
 
     let mut scrim = el()
         .key("stopwatch-editor-scrim")
@@ -985,7 +1031,7 @@ fn editor_modal(
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: 0.45,
+            a: 0.5,
         })
         .child(
             row()
@@ -1384,6 +1430,7 @@ mod tests {
                 ),
             ],
             error: None,
+            ready: true,
         };
         let event = build_event(&draft).expect("event");
         assert_eq!(event.data.get("running"), Some(&serde_json::json!(false)));
@@ -1404,6 +1451,7 @@ mod tests {
                 ("nested".into(), TextEdit::new("changed"), nested.clone()),
             ],
             error: None,
+            ready: true,
         };
         let event = build_event(&draft).expect("event");
         assert_eq!(event.data.get("count"), Some(&serde_json::json!(3.5)));
@@ -1423,6 +1471,7 @@ mod tests {
                 end: TextEdit::new(end),
                 data_fields: Vec::new(),
                 error: None,
+                ready: true,
             };
             let event = build_event(&draft).expect("event");
             assert_eq!(event.duration, chrono::Duration::seconds(expected));
@@ -1437,6 +1486,7 @@ mod tests {
             end: TextEdit::new("2024-01-01T12:00:05+00:00"),
             data_fields: Vec::new(),
             error: None,
+            ready: true,
         };
         app.pages.stopwatch.edit = Some(draft.clone());
         start_edit_mutation(&mut app, draft, StopwatchEditMutation::Delete(3), false);
@@ -1462,6 +1512,7 @@ mod tests {
             end: TextEdit::new(event_editor_datetime::format_editor_datetime(end)),
             data_fields: Vec::new(),
             error: None,
+            ready: true,
         });
         rune::Runtime::new(
             state,
@@ -1524,6 +1575,7 @@ mod tests {
                 ),
             ],
             error: None,
+            ready: true,
         });
         let mut rt = rune::Runtime::new(
             app,
@@ -1589,11 +1641,40 @@ mod tests {
             end: TextEdit::default(),
             data_fields: Vec::new(),
             error: None,
+            ready: true,
         });
         load_event_draft(&mut app, 12);
         assert!(app.pages.stopwatch.edit.is_none());
         assert!(app.pages.stopwatch.edit_loading);
         assert!(app.pages.stopwatch.edit_load_loader.is_busy());
+    }
+
+    #[test]
+    fn editor_load_failure_hides_form_and_offers_refresh() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Stopwatch;
+        app.pages.stopwatch.edit = Some(StopwatchEdit {
+            event_id: 12,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: Some("Network Error".into()),
+            ready: false,
+        });
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("stopwatch-event-refresh").is_some());
+        assert!(rt.find("stopwatch-edit-start-datetime-input").is_none());
+        assert!(rt.find("stopwatch-event-save").is_none());
+        assert!(rt.find("stopwatch-event-delete").is_none());
     }
 
     #[test]
@@ -1650,6 +1731,7 @@ mod tests {
                 ),
             ],
             error: None,
+            ready: true,
         });
         app.pages.stopwatch.edit_busy = true;
         let mut rt = rune::Runtime::new(
