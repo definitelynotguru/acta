@@ -647,6 +647,74 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
     }
 }
 
+fn valid_import_category(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let valid_name = object
+        .get("name")
+        .and_then(Value::as_array)
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .iter()
+                    .all(|segment| segment.as_str().is_some_and(|segment| !segment.is_empty()))
+        });
+    let Some(rule) = object.get("rule").and_then(Value::as_object) else {
+        return false;
+    };
+    if !valid_name {
+        return false;
+    }
+    match rule.get("type") {
+        Some(Value::Null) => {}
+        Some(rule_type) if rule_type.as_str() == Some("none") => {}
+        Some(rule_type) if rule_type.as_str() == Some("regex") => {
+            if !rule.get("regex").is_some_and(Value::is_string) {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    if rule.contains_key("ignore_case") && !rule["ignore_case"].is_boolean() {
+        return false;
+    }
+    for field in ["priority", "weight"] {
+        if let Some(number) = rule.get(field)
+            && !number.is_null()
+            && !number.is_number()
+        {
+            return false;
+        }
+    }
+    if let Some(select_keys) = rule.get("select_keys")
+        && !select_keys.is_null()
+        && !select_keys
+            .as_array()
+            .is_some_and(|keys| keys.iter().all(|key| key.is_string()))
+    {
+        return false;
+    }
+    if let Some(data) = object.get("data") {
+        let Some(data) = data.as_object() else {
+            return false;
+        };
+        if let Some(color) = data.get("color")
+            && !color.is_null()
+            && !color.is_string()
+        {
+            return false;
+        }
+        if let Some(score) = data.get("score")
+            && !score.is_null()
+            && !score.is_number()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn parse_import_file(
     path: &std::path::Path,
     locale: &str,
@@ -659,6 +727,9 @@ fn parse_import_file(
     let Some(items) = parsed.get("categories").and_then(Value::as_array) else {
         return Err(invalid());
     };
+    if items.iter().any(|item| !valid_import_category(item)) {
+        return Err("Could not import categories: file contains an invalid category.".into());
+    }
     let categories = items.iter().map(CatEdit::from_json).collect::<Vec<_>>();
     if categories.iter().any(Option::is_none) {
         return Err("Could not import categories: file contains an invalid category.".into());
@@ -752,6 +823,35 @@ fn score_input_text(value: &Value) -> String {
         Value::Object(_) => "[object Object]".into(),
         Value::Null => String::new(),
     }
+}
+
+/// Estimate whether the browser float row has enough room beside the final
+/// regex line. Bootstrap places the edit/add-child buttons in a `float-right`
+/// element after the inline rule text. They share the final line when at least
+/// their roughly 86 px width remains; otherwise the float drops below the text.
+/// This is only a layout oracle: Rune still performs the real glyph wrapping.
+fn regex_actions_below(regex: &str) -> bool {
+    const COLUMN_WIDTH: f32 = 564.0;
+    const LABEL_WIDTH: f32 = 96.0;
+    const MONO_CHAR_WIDTH: f32 = 8.4;
+    const FLOAT_WIDTH: f32 = 86.0;
+    let mut x = LABEL_WIDTH;
+    for word in regex.split_whitespace() {
+        let mut width = word.chars().count() as f32 * MONO_CHAR_WIDTH;
+        let space = if x > 0.0 { 4.0 } else { 0.0 };
+        if x + space + width <= COLUMN_WIDTH {
+            x += space + width;
+        } else if width > COLUMN_WIDTH {
+            x = 0.0;
+            while width > COLUMN_WIDTH {
+                width -= (COLUMN_WIDTH / MONO_CHAR_WIDTH).floor() * MONO_CHAR_WIDTH;
+            }
+            x = width;
+        } else {
+            x = width;
+        }
+    }
+    COLUMN_WIDTH - x < FLOAT_WIDTH
 }
 
 pub struct EditorState {
@@ -1067,7 +1167,7 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
         .key("category-set-panel")
         .w_full()
         .gap(5.0)
-        .padding(12.0)
+        .padding(16.0)
         .radius(4.0)
         .fill(t.surface_muted)
         .child(controls);
@@ -3206,6 +3306,9 @@ fn delete_category_set(s: &mut AppState, id: &str) -> bool {
     let Some(sets) = editor.category_sets.as_mut() else {
         return false;
     };
+    if sets.len() <= 1 {
+        return false;
+    }
     let Some(index) = sets.iter().position(|set| set.id == id) else {
         return false;
     };
@@ -3525,6 +3628,10 @@ pub(crate) fn modal_text_field(
         )
 }
 
+static CATEGORY_UNDO_ICON: Icon = Icon::svg(
+    "undo",
+    r#"<svg viewBox="0 0 512 512"><path d="M212.3 224.3h-200.3c-6.6 0-12-5.4-12-12v-200.3c0-6.6 5.4-12 12-12h48c6.6 0 12 5.4 12 12v78.1c45.8-50.8 112.3-82.6 186.2-82.1 136.9 1 246.4 111.6 246.2 248.5-0.3 136.7-111.2 247.5-248 247.5-64.1 0-122.5-24.3-166.5-64.2-5.1-4.6-5.3-12.6-0.5-17.4l34-34c4.5-4.5 11.7-4.7 16.4-0.5 31 27.5 71.9 44.1 116.6 44.1 97.3 0 176-78.7 176-176 0-97.3-78.7-176-176-176-58.5 0-110.3 28.5-142.3 72.3h98.3c6.6 0 12 5.4 12 12v48c0 6.6-5.4 12-12 12z" fill="currentColor"/></svg>"#,
+);
 static CATEGORY_EDIT_ICON: Icon = Icon::svg(
     "edit",
     r#"<svg viewBox="0 0 576 512"><path d="M402.6 83.2l90.2 90.2c3.8 3.8 3.8 10 0 13.8l-218.4 218.4-92.8 10.3c-12.4 1.4-22.9-9.1-21.5-21.5l10.3-92.8 218.4-218.4c3.8-3.8 10-3.8 13.8 0zM564.6 60.3c15.2 15.2 15.2 39.9 0 55.2l-35.4 35.4c-3.8 3.8-10 3.8-13.8 0l-90.2-90.2c-3.8-3.8-3.8-10 0-13.8l35.4-35.4c15.3-15.2 40-15.2 55.2 0zM384 346.2c0-3.2 1.3-6.2 3.5-8.5l40-40c7.6-7.5 20.5-2.2 20.5 8.5v157.8c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h285.8c10.7 0 16.1 12.9 8.5 20.5l-40 40c-2.3 2.2-5.3 3.5-8.5 3.5h-229.8v320h320v-101.8z" fill="currentColor"/></svg>"#,
@@ -3550,9 +3657,9 @@ fn category_row_icon_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(31.0, 31.0)
+        .size(39.0, 29.0)
         .center()
-        .radius(15.5)
+        .radius(14.5)
         .fill(Color {
             r: 0.0,
             g: 0.0,
@@ -3639,13 +3746,55 @@ fn small_button_styled(
         .key(key.into())
         .role("button")
         .label(label.clone())
-        .h(26.0)
-        .px(9.0)
+        .h(31.0)
+        .px(8.0)
         .center()
         .radius(4.0)
         .fill(fill)
         .border(1.0, border)
         .child(text(label).font(type_::label()).color(text_color));
+    if enabled {
+        button
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(hover_fill)
+            .on_press(on_press)
+    } else {
+        button.opacity(0.65).disabled(true)
+    }
+}
+
+fn small_icon_button_styled(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    glyph: &'static Icon,
+    fill: Color,
+    border: Color,
+    text_color: Color,
+    hover_fill: Color,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let button = el()
+        .key(key.into())
+        .role("button")
+        .label(label.clone())
+        .h(31.0)
+        .px(8.0)
+        .center()
+        .radius(4.0)
+        .fill(fill)
+        .border(1.0, border)
+        .child(
+            row()
+                .center_y()
+                .gap(4.0)
+                .child(icon(glyph, 12.0).color(text_color))
+                .child(text(label).font(type_::label()).color(text_color)),
+        );
     if enabled {
         button
             .focusable(true)
@@ -3763,7 +3912,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         })
         .collect();
 
-    let mut list = col().w_full().gap(2.0);
+    let mut list = col().w_full();
     for (depth, cat, child_count) in &rows {
         let has_children = *child_count > 0;
         // Rows are keyed by the numeric runtime id, matching upstream's
@@ -3852,123 +4001,151 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     .color(t.text.alpha(0.5)),
             );
         }
-
-        let mut rule_cell = row().items_start().gap(4.0).grow(2.0).shrink().min_w(0.0);
-        if cat.rule_none {
-            rule_cell = rule_cell.child(
-                text(crate::i18n::tr(&locale, "ui.categoryEditor.noRule"))
-                    .font(type_::body())
-                    .color(t.text_muted)
-                    .shrink()
-                    .min_w(0.0),
-            );
-        } else {
-            let label = text(format!(
-                "{} (regex):",
-                crate::i18n::tr(&locale, "ui.categoryEditor.rule")
-            ))
-            .font(type_::body())
-            .color(t.text);
-            let regex = text(cat.regex.clone())
-                .font(type_::mono_caption())
-                .color(rgb(232, 62, 140))
-                .shrink()
-                .min_w(0.0)
-                .wrap()
-                .wrap_anywhere();
-            // Browser inline layout first tries `label + code` on one line.
-            // When the unbroken regex cannot fit beside the label, the code
-            // element itself moves to the next line at the column's left edge.
-            // Rune has no mixed inline text elements, so reproduce that split
-            // with the mono measurement at the desktop widths where Bootstrap
-            // shows this column.
-            let estimated_inline_width = 96.0 + cat.regex.chars().count() as f32 * 7.2;
-            let content = if estimated_inline_width <= 420.0 {
-                row()
-                    .items_start()
-                    .gap(4.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .child(label)
-                    .child(regex)
-            } else {
-                col().gap(0.0).shrink().min_w(0.0).child(label).child(regex)
-            };
-            rule_cell = rule_cell.child(content);
-        }
-        rule_cell = rule_cell
-            .child(spacer())
-            .child(category_row_icon_button(
-                format!("edit-{key}"),
-                "Edit category",
-                &CATEGORY_EDIT_ICON,
-                rgb(108, 117, 125),
-                rgb(226, 230, 234),
-                move |s: &mut AppState, _tx: &mut Tx| {
-                    let server_classes = load_editor_state(s).classes;
-                    let editor = &mut s.pages.category_builder.editor;
-                    editor.ensure_loaded(server_classes);
-                    if editor.editing == id_for_edit {
-                        editor.editing = None;
-                    } else if let Some(id) = id_for_edit {
-                        editor.begin_edit(id, &cat_for_edit);
-                    }
-                },
-            ))
-            .child(category_row_icon_button(
-                format!("child-{key}"),
-                "Add subclass",
-                &CATEGORY_PLUS_ICON,
-                rgb(40, 167, 69),
-                rgb(212, 237, 218),
-                move |s: &mut AppState, _tx: &mut Tx| {
-                    let locale = crate::effective_locale(s);
-                    let new_class = crate::i18n::tr(&locale, "ui.categoryEditor.newClass");
-                    let regex_placeholder =
-                        crate::i18n::tr(&locale, "ui.categoryEditor.regexPlaceholder");
-                    let server_classes = load_editor_state(s).classes;
-                    s.pages
-                        .category_builder
-                        .editor
-                        .ensure_loaded(server_classes);
-                    let editor = &mut s.pages.category_builder.editor;
-                    let parent_key = cat_name_for_child.join("\u{1}");
-                    if depth_value == 0 {
-                        editor.collapsed.remove(&parent_key);
-                    } else {
-                        editor.expanded.insert(parent_key);
-                    }
-                    if let Some(classes) = &mut editor.classes {
-                        let mut name = cat_name_for_child.clone();
-                        name.push(new_class.into());
-                        // Unique default name, as upstream (#702)
-                        let mut counter = 2;
-                        while classes.iter().any(|c| c.name == name) {
-                            let mut retry = cat_name_for_child.clone();
-                            retry.push(format!("{new_class} ({counter})"));
-                            name = retry;
-                            counter += 1;
-                        }
-                        // Upstream `addClass` assigns `max(id) + 1` before
-                        // the modal opens on the new row, so deletion holes
-                        // are never reused.
-                        let new_id = next_class_id(classes);
-                        let new_cat = CatEdit {
-                            name: name.clone(),
-                            rule_none: false,
-                            regex: regex_placeholder.into(),
-                            ignore_case: false,
-                            color: None,
-                            extra_rule: serde_json::Map::new(),
-                            extra_data: serde_json::Map::new(),
-                            id: Some(new_id),
-                        };
-                        classes.push(new_cat.clone());
-                        editor.dirty = true;
-                        editor.begin_edit(new_id, &new_cat);
-                    }
+        if let Some(score) = cat.score() {
+            let numeric = score.as_f64().unwrap_or(f64::NAN);
+            let mut display = score_input_text(score);
+            if numeric >= 0.0 {
+                display = format!("+{display}");
+            }
+            name_cell = name_cell.child(text(format!(" {display}")).font(type_::body()).color(
+                if numeric > 0.0 {
+                    rgb(0, 128, 0)
+                } else {
+                    rgb(255, 0, 0)
                 },
             ));
+        }
+
+        let rule_content = if cat.rule_none {
+            text(crate::i18n::tr(&locale, "ui.categoryEditor.noRule"))
+                .font(type_::body())
+                .color(t.text_muted)
+                .w_full()
+                .min_w(0.0)
+        } else {
+            let label = format!(
+                "{} (regex): ",
+                crate::i18n::tr(&locale, "ui.categoryEditor.rule")
+            );
+            let content = format!("{label}{}", cat.regex);
+            // Upstream is one browser inline formatting context: ordinary
+            // label text followed by a smaller pink mono `<code>` span. Rich
+            // text preserves that exact wrapping behavior, including first-line
+            // fragments beside the label and continuation lines at the column
+            // edge; `wrap_anywhere` is Rune's overflow-wrap escape for long
+            // unbroken regex tokens.
+            let regex_start = label.len();
+            rune::rich(
+                content.clone(),
+                vec![
+                    rune::Span::new(regex_start, content.len())
+                        .mono()
+                        .size(14.0)
+                        .color(rgb(232, 62, 140)),
+                ],
+            )
+            .font(type_::body())
+            .color(t.text)
+            .w_full()
+            .min_w(0.0)
+            .wrap()
+            .wrap_anywhere()
+        };
+        let actions = row()
+            .child(
+                category_row_icon_button(
+                    format!("edit-{key}"),
+                    "Edit category",
+                    &CATEGORY_EDIT_ICON,
+                    rgb(108, 117, 125),
+                    rgb(226, 230, 234),
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        let server_classes = load_editor_state(s).classes;
+                        let editor = &mut s.pages.category_builder.editor;
+                        editor.ensure_loaded(server_classes);
+                        if editor.editing == id_for_edit {
+                            editor.editing = None;
+                        } else if let Some(id) = id_for_edit {
+                            editor.begin_edit(id, &cat_for_edit);
+                        }
+                    },
+                )
+                .ml(4.0),
+            )
+            .child(
+                category_row_icon_button(
+                    format!("child-{key}"),
+                    "Add subclass",
+                    &CATEGORY_PLUS_ICON,
+                    rgb(40, 167, 69),
+                    rgb(212, 237, 218),
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        let locale = crate::effective_locale(s);
+                        let new_class = crate::i18n::tr(&locale, "ui.categoryEditor.newClass");
+                        let regex_placeholder =
+                            crate::i18n::tr(&locale, "ui.categoryEditor.regexPlaceholder");
+                        let server_classes = load_editor_state(s).classes;
+                        s.pages
+                            .category_builder
+                            .editor
+                            .ensure_loaded(server_classes);
+                        let editor = &mut s.pages.category_builder.editor;
+                        let parent_key = cat_name_for_child.join("\u{1}");
+                        if depth_value == 0 {
+                            editor.collapsed.remove(&parent_key);
+                        } else {
+                            editor.expanded.insert(parent_key);
+                        }
+                        if let Some(classes) = &mut editor.classes {
+                            let mut name = cat_name_for_child.clone();
+                            name.push(new_class.into());
+                            // Unique default name, as upstream (#702)
+                            let mut counter = 2;
+                            while classes.iter().any(|c| c.name == name) {
+                                let mut retry = cat_name_for_child.clone();
+                                retry.push(format!("{new_class} ({counter})"));
+                                name = retry;
+                                counter += 1;
+                            }
+                            // Upstream `addClass` assigns `max(id) + 1` before
+                            // the modal opens on the new row, so deletion holes
+                            // are never reused.
+                            let new_id = next_class_id(classes);
+                            let new_cat = CatEdit {
+                                name: name.clone(),
+                                rule_none: false,
+                                regex: regex_placeholder.into(),
+                                ignore_case: false,
+                                color: None,
+                                extra_rule: serde_json::Map::new(),
+                                extra_data: serde_json::Map::new(),
+                                id: Some(new_id),
+                            };
+                            classes.push(new_cat.clone());
+                            editor.dirty = true;
+                            editor.begin_edit(new_id, &new_cat);
+                        }
+                    },
+                )
+                .ml(4.0),
+            );
+        let rule_cell = if !cat.rule_none && regex_actions_below(&cat.regex) {
+            col()
+                .gap(4.0)
+                .grow(2.0)
+                .shrink()
+                .min_w(0.0)
+                .child(rule_content)
+                .child(row().w_full().justify_end().child(actions))
+        } else {
+            row()
+                .items_end()
+                .grow(2.0)
+                .shrink()
+                .min_w(0.0)
+                .child(rule_content)
+                .child(actions.ml(-86.0))
+        };
 
         let name_row = row()
             .w_full()
@@ -3978,6 +4155,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 
         let row_col = col().w_full().child(
             el().w_full()
+                .py(8.0)
                 .hover_fill(t.surface_muted)
                 .radius(4.0)
                 .child(name_row),
@@ -4011,11 +4189,15 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             .color(t.text),
         )
         .child(spacer())
-        .child(small_button(
+        .child(small_icon_button_styled(
             "cat-restore",
             crate::i18n::tr(&locale, "settings.categorization.restoreDefaults"),
-            t,
-            false,
+            &CATEGORY_UNDO_ICON,
+            t.surface,
+            rgb(255, 193, 7),
+            rgb(255, 193, 7),
+            rgb(255, 224, 130),
+            true,
             |s: &mut AppState, _tx: &mut Tx| {
                 let editor = &mut s.pages.category_builder.editor;
                 // Upstream `restoreDefaultClasses` is
@@ -4028,15 +4210,18 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 editor.editing = None;
             },
         ))
-        .child(small_button(
+        .child(small_button_styled(
             "cat-import",
             if importing {
                 crate::i18n::tr(&locale, "buckets.importing")
             } else {
                 crate::i18n::tr(&locale, "common.import")
             },
-            t,
-            false,
+            t.surface,
+            t.primary,
+            t.primary,
+            t.primary_soft,
+            true,
             |s: &mut AppState, tx: &mut Tx| {
                 if s.pages
                     .category_builder
@@ -4066,24 +4251,32 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 });
             },
         ))
-        .child(small_button(
+        .child(small_button_styled(
             "cat-export",
             if exporting {
                 crate::i18n::tr(&locale, "buckets.exporting")
             } else {
                 crate::i18n::tr(&locale, "common.export")
             },
-            t,
-            false,
+            t.surface,
+            t.primary,
+            t.primary,
+            t.primary_soft,
+            true,
             |s: &mut AppState, tx: &mut Tx| {
                 if s.pages.category_builder.editor.pending_export.is_some() {
                     return;
                 }
                 let classes = s.pages.category_builder.editor.visible_classes(s);
-                let active_id = load_editor_state(s)
-                    .active_ids
-                    .first()
+                let active_id = s
+                    .pages
+                    .category_builder
+                    .editor
+                    .active_set_ids
+                    .as_ref()
+                    .and_then(|ids| ids.first())
                     .cloned()
+                    .or_else(|| load_editor_state(s).active_ids.first().cloned())
                     .unwrap_or_else(|| "default".into());
                 let export = json!({
                     "id": active_id,
@@ -4149,11 +4342,14 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             true,
                             |s: &mut AppState, _tx: &mut Tx| save_classes(s),
                         ))
-                        .child(small_button(
+                        .child(small_button_styled(
                             "cat-discard",
                             crate::i18n::tr(&locale, "settings.categorization.discard"),
-                            t,
-                            false,
+                            rgb(255, 193, 7),
+                            rgb(255, 193, 7),
+                            rgb(33, 37, 41),
+                            rgb(224, 168, 0),
+                            true,
                             |s: &mut AppState, _tx: &mut Tx| {
                                 let editor = &mut s.pages.category_builder.editor;
                                 editor.classes = None;
@@ -4317,8 +4513,8 @@ pub fn toggle_switch(
 mod tests {
     use super::{
         CatEdit, EditorState, SettingWriteAnswer, SettingWriteInput, apply_classes_write_answer,
-        apply_settings_write_answer, classes_json, default_classes, regex_is_broad,
-        valid_rule_regex,
+        apply_settings_write_answer, classes_json, default_classes, parse_import_file,
+        regex_actions_below, regex_is_broad, valid_rule_regex,
     };
     use crate::AppState;
     use rune::Cx;
@@ -4345,6 +4541,38 @@ mod tests {
             extra_data: serde_json::Map::new(),
             id: None,
         }
+    }
+
+    #[test]
+    fn import_validation_rejects_malformed_categories_instead_of_filtering() {
+        let path =
+            std::env::temp_dir().join(format!("acta-invalid-import-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            serde_json::to_string(&json!({
+                "categories": [
+                    {"name": ["Work", 3], "rule": {"type": "none"}},
+                    {"name": ["NoRule"]}
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(parse_import_file(&path, "en").is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn regex_float_placement_tracks_final_line_space() {
+        assert!(!regex_actions_below(
+            "GitHub|Stack Overflow|BitBucket|Gitlab|vim|Spyder|^kate$|Ghidra|Scite|iTerm|Visual Studio Code"
+        ));
+        assert!(regex_actions_below(
+            "reddit|Facebook|Twitter|Instagram|devRant|LinkedIn|Hacker News"
+        ));
+        assert!(!regex_actions_below(
+            "Messenger|Telegram|Signal|WhatsApp|Rambox|Slack|Riot|Element|Discord|Nheko|NeoChat|Mattermost|^Texts$"
+        ));
     }
 
     #[test]

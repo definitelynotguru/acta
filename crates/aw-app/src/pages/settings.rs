@@ -2971,31 +2971,14 @@ mod tests {
             .iter()
             .find(|element| element.text.as_deref() == Some("Work"))
             .expect("Work row");
-        let prefix = elements
-            .iter()
-            .find(|element| element.text.as_deref() == Some("Rule (regex):"))
-            .expect("separate rule prefix");
-        assert!(
-            elements
-                .iter()
-                .any(|element| element.text.as_deref() == Some("Minecraft|RimWorld")),
-            "the regex is a separate Bootstrap code-styled segment upstream"
-        );
-        let programming_prefix = elements
-            .iter()
-            .filter(|element| element.text.as_deref() == Some("Rule (regex):"))
-            .nth(1)
-            .expect("programming rule prefix")
-            .clone();
         let programming_regex = elements
             .iter()
             .find(|element| {
-                element
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| text.contains("GitHub|Stack Overflow|BitBucket"))
+                element.text.as_deref().is_some_and(|text| {
+                    text.contains("Rule (regex): GitHub|Stack Overflow|BitBucket")
+                })
             })
-            .expect("programming regex")
+            .expect("programming rich rule")
             .clone();
         let email_regex = elements
             .iter()
@@ -3003,18 +2986,33 @@ mod tests {
                 element
                     .text
                     .as_deref()
-                    .is_some_and(|text| text.contains("Gmail|Thunderbird|mutt"))
+                    .is_some_and(|text| text.contains("Rule (regex): Gmail|Thunderbird|mutt"))
             })
-            .expect("email regex")
+            .expect("email rich rule")
             .clone();
-        assert_eq!(
-            programming_regex.rect[0], programming_prefix.rect[0],
-            "long regexes wrap to the next browser inline line at the rule column's left edge"
+        assert!(
+            elements.iter().any(|element| {
+                element
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Rule (regex): Minecraft|RimWorld"))
+            }),
+            "label and regex form one rich inline formatting context upstream"
         );
         assert!(
-            email_regex.rect[0] > programming_prefix.rect[0],
-            "short regexes remain inline after their label"
+            programming_regex.rect[3] > email_regex.rect[3],
+            "long regexes wrap to additional browser inline lines: {} vs {}",
+            programming_regex.rect[3],
+            email_regex.rect[3]
         );
+        assert!(
+            elements.iter().any(|element| element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.ends_with("+10"))),
+            "stored productivity scores are shown on tree rows upstream"
+        );
+        let prefix = &programming_regex;
         assert!(
             prefix.rect[0] - work.rect[0] > 180.0,
             "rule column should start in the right two-thirds column, got {} after name at {}",
