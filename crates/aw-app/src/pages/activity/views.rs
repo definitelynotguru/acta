@@ -209,6 +209,23 @@ pub fn remove_visualization(views: &mut Vec<View>, view_id: &str, element_index:
 /// Ordering-control counterpart of upstream's vuedraggable row. Out-of-range
 /// and boundary moves are no-ops, so controls can be disabled but never corrupt
 /// the draft.
+pub fn move_visualization_to(
+    views: &mut Vec<View>,
+    view_id: &str,
+    element_index: usize,
+    target_index: usize,
+) -> bool {
+    let Some(view) = views.iter_mut().find(|view| view.id == view_id) else {
+        return false;
+    };
+    if element_index >= view.elements.len() || target_index >= view.elements.len() {
+        return false;
+    }
+    let element = view.elements.remove(element_index);
+    view.elements.insert(target_index, element);
+    true
+}
+
 pub fn move_visualization(
     views: &mut Vec<View>,
     view_id: &str,
@@ -397,5 +414,25 @@ mod tests {
         assert_eq!(views[0].elements[1].kind, "top_apps");
         assert!(!move_visualization(&mut views, "summary", 0, -1));
         assert!(!move_visualization(&mut views, "summary", 99, 1));
+    }
+
+    #[test]
+    fn move_visualization_to_inserts_at_arbitrary_draft_position() {
+        let mut views = vec![View {
+            id: "summary".into(),
+            name: "Summary".into(),
+            elements: ["a", "b", "c", "d"]
+                .into_iter()
+                .map(ViewElement::new)
+                .collect(),
+        }];
+
+        assert!(move_visualization_to(&mut views, "summary", 0, 2));
+        let order = views[0]
+            .elements
+            .iter()
+            .map(|element| element.kind.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(order, vec!["b", "c", "a", "d"]);
     }
 }

@@ -3236,6 +3236,128 @@ fn type_select(
         .build(kit, overlays)
 }
 
+fn card_rect_key(view_id: &str, index: usize) -> String {
+    format!("vis-card-rect-{view_id}-{index}")
+}
+
+fn handle_rect_key(view_id: &str, index: usize) -> String {
+    format!("vis-handle-rect-{view_id}-{index}")
+}
+
+/// Resolve the array insertion position under a drag pointer in the same
+/// before/after-card style as vuedraggable. Small cards are arranged
+/// horizontally, large cards vertically.
+fn drag_insertion_index(
+    rects: &HashMap<String, [f32; 4]>,
+    view_id: &str,
+    element_count: usize,
+    x: f32,
+    y: f32,
+) -> Option<usize> {
+    for index in 0..element_count {
+        let Some([rx, ry, rw, rh]) = rects.get(&card_rect_key(view_id, index)).copied() else {
+            continue;
+        };
+        if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+            let after = if rw > 600.0 {
+                y > ry + rh / 2.0
+            } else {
+                x > rx + rw / 2.0
+            };
+            return Some(index + usize::from(after));
+        }
+    }
+    None
+}
+
+fn drag_handle(view_id: &str, index: usize, saving: bool, t: AwTheme) -> El {
+    let rect_key = handle_rect_key(view_id, index);
+    let drag_view = view_id.to_string();
+    el().key(format!("vis-drag-handle-{view_id}-{index}"))
+        .role("button")
+        .label("Drag visualization")
+        .focusable(false)
+        .cursor(if saving {
+            Cursor::Default
+        } else {
+            Cursor::Grab
+        })
+        .on_layout(move |s: &mut AppState, rect| {
+            s.pages
+                .activity
+                .vis_handle_rects
+                .borrow_mut()
+                .insert(rect_key.clone(), rect);
+        })
+        .on_drag(
+            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+                if s.pages.activity.saving {
+                    return;
+                }
+                match drag.phase {
+                    rune::Phase::Down => {
+                        let rect = s
+                            .pages
+                            .activity
+                            .vis_handle_rects
+                            .borrow()
+                            .get(&handle_rect_key(&drag_view, index))
+                            .copied()
+                            .unwrap_or([0.0; 4]);
+                        s.pages.activity.vis_drag = Some((drag_view.clone(), index, rect));
+                    }
+                    rune::Phase::Move => {
+                        tx.instant();
+                    }
+                    rune::Phase::Up => {
+                        let Some((view, source, [hx, hy, _, _])) = s.pages.activity.vis_drag.take()
+                        else {
+                            return;
+                        };
+                        let point_x = hx + drag.x;
+                        let point_y = hy + drag.y;
+                        let element_count = s
+                            .pages
+                            .activity
+                            .views
+                            .iter()
+                            .find(|candidate| candidate.id == view)
+                            .map(|candidate| candidate.elements.len())
+                            .unwrap_or(0);
+                        if element_count == 0 {
+                            return;
+                        }
+                        let insertion = drag_insertion_index(
+                            &s.pages.activity.vis_card_rects.borrow(),
+                            &view,
+                            element_count,
+                            point_x,
+                            point_y,
+                        );
+                        if let Some(insertion) = insertion {
+                            let target = if insertion > source {
+                                insertion.saturating_sub(1)
+                            } else {
+                                insertion
+                            }
+                            .min(element_count - 1);
+                            if target != source {
+                                mark_views_dirty(s);
+                                views::move_visualization_to(
+                                    &mut s.pages.activity.views,
+                                    &view,
+                                    source,
+                                    target,
+                                );
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        .child(text("☰").font(type_::body()).color(t.text_muted))
+}
+
 fn visualization_card(
     element: &ViewElement,
     view_id: &str,
@@ -3251,7 +3373,7 @@ fn visualization_card(
     let large = views::is_large(&element.kind);
     let mut title_row = row().w_full().center_y().gap(5.0);
     if editing {
-        title_row = title_row.child(text("☰").font(type_::body()).color(t.text_muted));
+        title_row = title_row.child(drag_handle(view_id, index, state.saving, t));
     }
     title_row = title_row.child(vis_title(
         views::visualization_title(data.locale, &element.kind),
@@ -3315,7 +3437,16 @@ fn visualization_card(
     } else {
         card = card.w(341.33334).shrink().min_w(240.0);
     }
-    card.child(title_row).child(visualization_body(
+    let rect_key = card_rect_key(view_id, index);
+    card.on_layout(move |s: &mut AppState, rect| {
+        s.pages
+            .activity
+            .vis_card_rects
+            .borrow_mut()
+            .insert(rect_key.clone(), rect);
+    })
+    .child(title_row)
+    .child(visualization_body(
         element, view_id, index, data, state, t, kit, overlays,
     ))
 }
@@ -4515,6 +4646,45 @@ mod tests {
         assert_eq!(
             timeline_event_color("currentwindow", &event, &classes, &settings),
             rgb(18, 52, 86)
+        );
+    }
+
+    #[test]
+    fn drag_insertion_uses_horizontal_halves_for_small_cards() {
+        let mut rects = HashMap::new();
+        rects.insert(card_rect_key("summary", 0), [0.0, 0.0, 340.0, 300.0]);
+        rects.insert(card_rect_key("summary", 1), [350.0, 0.0, 340.0, 300.0]);
+
+        assert_eq!(
+            drag_insertion_index(&rects, "summary", 2, 100.0, 100.0),
+            Some(0)
+        );
+        assert_eq!(
+            drag_insertion_index(&rects, "summary", 2, 250.0, 100.0),
+            Some(1)
+        );
+        assert_eq!(
+            drag_insertion_index(&rects, "summary", 2, 600.0, 100.0),
+            Some(2)
+        );
+        assert_eq!(
+            drag_insertion_index(&rects, "summary", 2, 20.0, 400.0),
+            None
+        );
+    }
+
+    #[test]
+    fn drag_insertion_uses_vertical_halves_for_large_cards() {
+        let mut rects = HashMap::new();
+        rects.insert(card_rect_key("summary", 0), [0.0, 0.0, 1024.0, 300.0]);
+
+        assert_eq!(
+            drag_insertion_index(&rects, "summary", 1, 500.0, 80.0),
+            Some(0)
+        );
+        assert_eq!(
+            drag_insertion_index(&rects, "summary", 1, 500.0, 250.0),
+            Some(1)
         );
     }
 

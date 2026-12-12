@@ -195,6 +195,13 @@ pub struct State {
     /// native host is still mapped; the shells only keep Rune's host handle
     /// alive briefly across the frame transition.
     pub custom_vis_retired: RefCell<Vec<(std::time::Instant, vis::CustomVisRetired)>>,
+    /// Active vuedraggable-style visualization reorder gesture:
+    /// (view id, source index, pressed handle rect).
+    pub vis_drag: Option<(String, usize, [f32; 4])>,
+    /// Latest laid-out visualization card rects by `view-id/index`.
+    pub vis_card_rects: RefCell<HashMap<String, [f32; 4]>>,
+    /// Latest laid-out drag-handle rects by `view-id/index`.
+    pub vis_handle_rects: RefCell<HashMap<String, [f32; 4]>>,
 }
 
 impl Default for State {
@@ -251,6 +258,9 @@ impl Default for State {
             top_bucket_custom_fields: RefCell::new(HashMap::new()),
             custom_vis_surfaces: RefCell::new(HashMap::new()),
             custom_vis_retired: RefCell::new(Vec::new()),
+            vis_drag: None,
+            vis_card_rects: RefCell::new(HashMap::new()),
+            vis_handle_rects: RefCell::new(HashMap::new()),
         }
     }
 }
@@ -3799,6 +3809,65 @@ mod tests {
         }
         assert!(rt.find("remove-view-dialog").is_none());
         assert!(!rt.state.pages.activity.confirm_remove);
+    }
+
+    #[test]
+    fn visualization_drag_handle_moves_card_to_arbitrary_position() {
+        let mut app = AppState::new("http://server".into());
+        app.route = Route::Activity {
+            host: "oracle-host".into(),
+            period_length: None,
+            date: None,
+            view_id: None,
+            category: None,
+        };
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.activity.editing = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let handle = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("vis-drag-handle-summary-0"))
+            .expect("drag handle")
+            .rect;
+        let target = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("vis-summary-2-timeline_barchart"))
+            .expect("target card")
+            .rect;
+        let sx = handle[0] + handle[2] / 2.0;
+        let sy = handle[1] + handle[3] / 2.0;
+        let tx = target[0] + target[2] * 0.75;
+        let ty = target[1] + target[3] * 0.75;
+
+        rt.pointer_move(sx, sy);
+        rt.frame(0.016);
+        rt.pointer_down(sx, sy);
+        rt.frame(0.016);
+        rt.pointer_move(tx, ty);
+        rt.frame(0.016);
+        rt.pointer_up(tx, ty);
+        rt.frame(0.016);
+
+        let order = rt.state.pages.activity.views[0]
+            .elements
+            .iter()
+            .map(|element| element.kind.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(order[0], "top_titles");
+        assert_eq!(order[1], "timeline_barchart");
+        assert_eq!(order[2], "top_apps");
+        assert!(rt.state.pages.activity.views_dirty);
     }
 
     #[test]
