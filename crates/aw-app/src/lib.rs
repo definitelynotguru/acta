@@ -690,6 +690,21 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some(result) = s.pages.stopwatch.action_loader.take() {
+        match result {
+            Ok(success) => {
+                crate::pages::stopwatch::apply_action_success(&s.pages.stopwatch, success);
+                crate::pages::stopwatch::request_events_at_requested_limits(s);
+                tx.instant();
+                changed = true;
+            }
+            Err(error) => {
+                // Upstream start/stop promises reject without assigning the
+                // Stopwatch page's load error; the failure is console-only.
+                log::warn!("stopwatch action failed: {error}");
+            }
+        }
+    }
     if let Some(answer) = s.pages.stopwatch.events_loader.take() {
         if crate::pages::stopwatch::apply_events_answer(&s.pages.stopwatch, answer) {
             crate::pages::stopwatch::prefetch_event_drafts(s);
@@ -735,10 +750,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 state.edit = None;
                 state.edit_busy_backup = None;
                 crate::pages::stopwatch::apply_mutation_success(state, success);
-                crate::pages::stopwatch::request_events_at_requested_limits(
-                    s,
-                    crate::pages::stopwatch::StopwatchEventsAction::Refresh,
-                );
+                crate::pages::stopwatch::request_events_at_requested_limits(s);
             }
             Err(error) => {
                 let mut draft = state.edit_busy_backup.take().unwrap_or_else(|| {
@@ -933,6 +945,7 @@ pub fn async_work_busy(s: &AppState) -> bool {
         || s.updater.check_loader.is_busy()
         || s.updater.install_loader.is_busy()
         || s.pages.stopwatch.events_loader.is_busy()
+        || s.pages.stopwatch.action_loader.is_busy()
         || s.pages.stopwatch.event_prefetch_loader.is_busy()
         || s.pages.stopwatch.edit_load_loader.is_busy()
         || s.pages.stopwatch.edit_mutation_loader.is_busy()
@@ -1203,6 +1216,7 @@ pub fn spec() -> AppSpec<AppState> {
             s.updater.check_loader.set_waker(waker.clone());
             s.updater.install_loader.set_waker(waker.clone());
             s.pages.stopwatch.events_loader.set_waker(waker.clone());
+            s.pages.stopwatch.action_loader.set_waker(waker.clone());
             s.pages
                 .stopwatch
                 .event_prefetch_loader
