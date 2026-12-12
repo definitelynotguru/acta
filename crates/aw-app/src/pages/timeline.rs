@@ -1763,6 +1763,13 @@ enum TimelineRangeStatus {
 fn analyze_timeline_range(
     state: &State,
 ) -> (TimelineRangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
+    if state.range_start_date.is_invalid()
+        || state.range_end_date.is_invalid()
+        || state.range_start_time.is_invalid()
+        || state.range_end_time.is_invalid()
+    {
+        return (TimelineRangeStatus::Invalid, None);
+    }
     let Some(start_date) = state.range_start_date.value().map(naive_date_from_value) else {
         return (TimelineRangeStatus::Empty, None);
     };
@@ -3149,18 +3156,19 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             );
         }
     } else {
+        let mut start_date_control = DateField::new(&state.range_start_date)
+            .key("timeline-range-start-date")
+            .label(crate::i18n::tr(locale, "ui.timeInterval.startDate"))
+            .locale(&browser_locale)
+            .width(Some(112.0))
+            .height(31.0)
+            .text_style(type_::label())
+            .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_date);
+        if let Some(end) = state.range_end_date.value() {
+            start_date_control = start_date_control.max(end);
+        }
         range_row = range_row
-            .child(
-                DateField::new(&state.range_start_date)
-                    .key("timeline-range-start-date")
-                    .label(crate::i18n::tr(locale, "ui.timeInterval.startDate"))
-                    .locale(&browser_locale)
-                    .width(Some(112.0))
-                    .height(31.0)
-                    .text_style(type_::label())
-                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_date)
-                    .build(&kit, &mut control_overlays),
-            )
+            .child(start_date_control.build(&kit, &mut control_overlays))
             .child(el().w(4.0))
             .child(
                 TimeField::new(&state.range_start_time)
@@ -3174,17 +3182,20 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .build(&kit),
             )
             .child(el().w(4.0))
-            .child(
-                DateField::new(&state.range_end_date)
+            .child({
+                let mut end_date_control = DateField::new(&state.range_end_date)
                     .key("timeline-range-end-date")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.endDate"))
                     .locale(&browser_locale)
                     .width(Some(112.0))
                     .height(31.0)
                     .text_style(type_::label())
-                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_date)
-                    .build(&kit, &mut control_overlays),
-            )
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_date);
+                if let Some(start) = state.range_start_date.value() {
+                    end_date_control = end_date_control.min(start);
+                }
+                end_date_control.build(&kit, &mut control_overlays)
+            })
             .child(el().w(4.0))
             .child(
                 TimeField::new(&state.range_end_time)

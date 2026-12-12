@@ -1580,6 +1580,9 @@ enum RangeStatus {
 /// the start date is local midnight and an omitted end date means the start
 /// date; the end date is inclusive by ending at the following local midnight.
 fn parse_range_dates(state: &State) -> (RangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
+    if state.range_start_date.is_invalid() || state.range_end_date.is_invalid() {
+        return (RangeStatus::Invalid, None);
+    }
     let Some(start_date) = state.range_start_date.value().map(naive_date_from_value) else {
         return (RangeStatus::Empty, None);
     };
@@ -2068,30 +2071,32 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             });
         }
     } else {
+        let mut start_date_control = DateField::new(&state.range_start_date)
+            .key("range-start-date")
+            .label(crate::i18n::tr(&locale, "ui.timeInterval.startDate"))
+            .locale(&browser_locale)
+            .width(Some(112.0))
+            .height(31.0)
+            .text_style(type_::label())
+            .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_start_date);
+        if let Some(end) = state.range_end_date.value() {
+            start_date_control = start_date_control.max(end);
+        }
+        let mut end_date_control = DateField::new(&state.range_end_date)
+            .key("range-end-date")
+            .label(crate::i18n::tr(&locale, "ui.timeInterval.endDate"))
+            .locale(&browser_locale)
+            .width(Some(112.0))
+            .height(31.0)
+            .text_style(type_::label())
+            .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_end_date);
+        if let Some(start) = state.range_start_date.value() {
+            end_date_control = end_date_control.min(start);
+        }
         range_row = range_row
-            .child(
-                DateField::new(&state.range_start_date)
-                    .key("range-start-date")
-                    .label(crate::i18n::tr(&locale, "ui.timeInterval.startDate"))
-                    .locale(&browser_locale)
-                    .width(Some(112.0))
-                    .height(31.0)
-                    .text_style(type_::label())
-                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_start_date)
-                    .build(&kit, &mut control_overlays),
-            )
+            .child(start_date_control.build(&kit, &mut control_overlays))
             .child(el().w(4.0))
-            .child(
-                DateField::new(&state.range_end_date)
-                    .key("range-end-date")
-                    .label(crate::i18n::tr(&locale, "ui.timeInterval.endDate"))
-                    .locale(&browser_locale)
-                    .width(Some(112.0))
-                    .height(31.0)
-                    .text_style(type_::label())
-                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_end_date)
-                    .build(&kit, &mut control_overlays),
-            )
+            .child(end_date_control.build(&kit, &mut control_overlays))
             .child(el().w(6.0))
             .child(small_button(
                 "apply-range".into(),
