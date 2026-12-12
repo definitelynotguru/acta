@@ -1618,6 +1618,94 @@ fn input_shell(child: El, width: f32, t: AwTheme) -> El {
         .child(child)
 }
 
+/// Window-level Bucket Detail event editor overlay.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let id = match &s.route {
+        Route::Bucket { id } => id.clone(),
+        _ => "unknown".to_string(),
+    };
+    let state = &s.pages.bucket_detail;
+    let mut root = None;
+
+    if let Some(draft) = &state.edit {
+        root = Some(editor_modal(
+            &id,
+            draft,
+            state.edit_busy,
+            state.edit_datetime_picker,
+            &locale,
+            t,
+        ));
+    } else if state.edit_loading {
+        let close_loading = |s: &mut AppState| {
+            s.pages.bucket_detail.edit_load_loader.cancel();
+            s.pages.bucket_detail.edit_loading = false;
+        };
+        root = Some(
+            el().key("editor-loading-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .modal(true, move |s: &mut AppState| close_loading(s))
+                .fill(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.5,
+                })
+                .center()
+                .child(
+                    col()
+                        .key("editor-loading-dialog")
+                        .role("dialog")
+                        .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
+                        .w(500.0)
+                        .radius(6.0)
+                        .fill(t.surface)
+                        .border(1.0, rgb(204, 204, 204))
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .px(16.0)
+                                .py(12.0)
+                                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+                                .child(
+                                    text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
+                                        .font(type_::h5())
+                                        .color(t.text),
+                                )
+                                .child(spacer())
+                                .child(
+                                    el().key("editor-loading-close")
+                                        .role("button")
+                                        .label("Close")
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .cursor(Cursor::Pointer)
+                                        .px(3.0)
+                                        .py(1.0)
+                                        .child(icon(&TIMES, 13.0).color(t.text))
+                                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                            s.pages.bucket_detail.edit_load_loader.cancel();
+                                            s.pages.bucket_detail.edit_loading = false;
+                                        }),
+                                ),
+                        )
+                        .child(
+                            row().w_full().px(16.0).py(16.0).child(
+                                text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
+                                    .font(type_::body())
+                                    .color(t.text),
+                            ),
+                        ),
+                ),
+        );
+    }
+
+    root
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let id = match &s.route {
@@ -2253,81 +2341,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
     page = page.child(card);
-
-    if let Some(draft) = &state.edit {
-        page = page.child(editor_modal(
-            &id,
-            draft,
-            state.edit_busy,
-            state.edit_datetime_picker,
-            &locale,
-            t,
-        ));
-    } else if state.edit_loading {
-        let close_loading = |s: &mut AppState| {
-            s.pages.bucket_detail.edit_load_loader.cancel();
-            s.pages.bucket_detail.edit_loading = false;
-        };
-        page = page.child(
-            el().key("editor-loading-scrim")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .modal(true, move |s: &mut AppState| close_loading(s))
-                .fill(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.5,
-                })
-                .center()
-                .child(
-                    col()
-                        .key("editor-loading-dialog")
-                        .role("dialog")
-                        .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-                        .w(500.0)
-                        .radius(6.0)
-                        .fill(t.surface)
-                        .border(1.0, rgb(204, 204, 204))
-                        .child(
-                            row()
-                                .w_full()
-                                .center_y()
-                                .px(16.0)
-                                .py(12.0)
-                                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-                                .child(
-                                    text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-                                        .font(type_::h5())
-                                        .color(t.text),
-                                )
-                                .child(spacer())
-                                .child(
-                                    el().key("editor-loading-close")
-                                        .role("button")
-                                        .label("Close")
-                                        .focusable(true)
-                                        .focus_on_press()
-                                        .press_on_return()
-                                        .cursor(Cursor::Pointer)
-                                        .px(3.0)
-                                        .py(1.0)
-                                        .child(icon(&TIMES, 13.0).color(t.text))
-                                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                            s.pages.bucket_detail.edit_load_loader.cancel();
-                                            s.pages.bucket_detail.edit_loading = false;
-                                        }),
-                                ),
-                        )
-                        .child(
-                            row().w_full().px(16.0).py(16.0).child(
-                                text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
-                                    .font(type_::body())
-                                    .color(t.text),
-                            ),
-                        ),
-                ),
-        );
-    }
 
     page.on_mount(|s: &mut AppState, _tx: &mut Tx| {
         let bucket_id = match &s.route {

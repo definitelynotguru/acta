@@ -4169,15 +4169,6 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some("settings-category-modal"))
             .expect("category modal");
-        println!(
-            "modal rect {:?} scrim {:?}",
-            modal.rect,
-            rt.elements()
-                .into_iter()
-                .find(|element| element.key.as_deref() == Some("settings-category-modal-scrim"))
-                .expect("scrim")
-                .rect
-        );
         assert_eq!(modal.rect[1], 28.0);
     }
 

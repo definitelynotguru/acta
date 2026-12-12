@@ -818,6 +818,21 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             overlays.push(modal);
         }
     }
+    if matches!(s.route, Route::Stopwatch) {
+        if let Some(modal) = crate::pages::stopwatch::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
+    if matches!(s.route, Route::Bucket { .. }) {
+        if let Some(modal) = crate::pages::bucket_detail::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
+    if matches!(s.route, Route::Timeline) {
+        if let Some(modal) = crate::pages::timeline::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
     let kit = nav_kit();
     let frame = col()
         .key("app-shell")

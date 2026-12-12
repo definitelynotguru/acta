@@ -2759,6 +2759,70 @@ fn load_range_events(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>)
     );
 }
 
+/// Window-level Timeline event editor overlay.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let locale = locale.as_str();
+    let state = &s.pages.timeline;
+    let mut overlay = None;
+
+    if let Some(draft) = &state.edit {
+        overlay = Some(timeline_editor_modal(
+            draft,
+            state.edit_busy,
+            state.edit_datetime_picker,
+            t,
+            locale,
+        ));
+    } else if state.edit_loading {
+        overlay = Some(
+            el().key("timeline-editor-loading-scrim")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.45,
+                })
+                .center()
+                .child(
+                    col()
+                        .key("timeline-editor-loading-dialog")
+                        .role("dialog")
+                        .label(crate::i18n::tr(locale, "ui.eventEditor.loading"))
+                        .w(320.0)
+                        .padding(16.0)
+                        .radius(6.0)
+                        .fill(t.surface)
+                        .border(1.0, t.border_light)
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .center_y()
+                                .gap(8.0)
+                                .child(text("◌").font(type_::body()).color(t.text_muted))
+                                .child(
+                                    text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
+                                        .font(type_::body())
+                                        .color(t.text),
+                                ),
+                        )
+                        .child(row().w_full().justify_end().child(button(
+                            "timeline-editor-loading-cancel",
+                            crate::i18n::tr(locale, "common.cancel"),
+                            false,
+                            t,
+                            |s, _| {
+                                s.pages.timeline.edit_load_loader.cancel();
+                                s.pages.timeline.edit_loading = false;
+                            },
+                        ))),
+                ),
+        );
+    }
+    overlay
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let locale = locale.as_str();
@@ -3355,60 +3419,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .font(type_::small().italic())
                 .color(t.text_muted)
                 .mt(5.0),
-        );
-    }
-    if let Some(draft) = &state.edit {
-        root = root.child(timeline_editor_modal(
-            draft,
-            state.edit_busy,
-            state.edit_datetime_picker,
-            t,
-            locale,
-        ));
-    } else if state.edit_loading {
-        root = root.child(
-            el().key("timeline-editor-loading-scrim")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.45,
-                })
-                .center()
-                .child(
-                    col()
-                        .key("timeline-editor-loading-dialog")
-                        .role("dialog")
-                        .label(crate::i18n::tr(locale, "ui.eventEditor.loading"))
-                        .w(320.0)
-                        .padding(16.0)
-                        .radius(6.0)
-                        .fill(t.surface)
-                        .border(1.0, t.border_light)
-                        .gap(10.0)
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(8.0)
-                                .child(text("◌").font(type_::body()).color(t.text_muted))
-                                .child(
-                                    text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
-                                        .font(type_::body())
-                                        .color(t.text),
-                                ),
-                        )
-                        .child(row().w_full().justify_end().child(button(
-                            "timeline-editor-loading-cancel",
-                            crate::i18n::tr(locale, "common.cancel"),
-                            false,
-                            t,
-                            |s, _| {
-                                s.pages.timeline.edit_load_loader.cancel();
-                                s.pages.timeline.edit_loading = false;
-                            },
-                        ))),
-                ),
         );
     }
     root.on_mount(|s: &mut AppState, _tx: &mut Tx| {

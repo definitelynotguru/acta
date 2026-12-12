@@ -879,6 +879,16 @@ fn live_for(state: &State, event_id: Option<i64>) -> Option<LiveText> {
         .map(|entry| entry.live.clone())
 }
 
+/// Window-level Stopwatch event editor overlay.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let state = &s.pages.stopwatch;
+    state
+        .edit
+        .as_ref()
+        .map(|draft| editor_modal(draft, state.edit_datetime_picker, &locale, t))
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.stopwatch;
@@ -1045,10 +1055,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 )));
             }
         }
-    }
-
-    if let Some(draft) = &state.edit {
-        page = page.child(editor_modal(draft, state.edit_datetime_picker, &locale, t));
     }
 
     page
