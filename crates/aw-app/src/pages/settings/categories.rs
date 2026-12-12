@@ -1626,7 +1626,10 @@ pub fn settings_category_modal(s: &AppState, t: AwTheme) -> Option<El> {
         remove_category_edit,
         settings_category_can_submit(s),
     );
-    let mut root = col().key("settings-category-modal-root").child(modal);
+    let mut root = col()
+        .key("settings-category-modal-root")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(modal);
     for overlay in overlays {
         root = root.child(overlay);
     }
@@ -2511,39 +2514,49 @@ pub(crate) fn modal_frame(
             b: 0.0,
             a: 0.45,
         })
-        .center()
         .child(
-            col()
-                .key(format!("{key_prefix}-modal"))
-                .modal(true, on_close)
-                .w(500.0)
-                .radius(6.0)
-                .fill(t.surface)
-                .border(1.0, t.border)
+            row()
+                .w_full()
+                .h_full()
+                .px(8.0)
+                .justify_center()
+                .pt(28.0)
                 .child(
-                    row()
+                    col()
+                        .key(format!("{key_prefix}-modal"))
+                        .modal(true, on_close)
                         .w_full()
-                        .center_y()
-                        .justify_between()
-                        .px(16.0)
-                        .py(12.0)
-                        .child(text(title).font(type_::h5()).color(t.text))
+                        .max_w(500.0)
+                        .radius(6.0)
+                        .fill(t.surface)
+                        .border(1.0, t.border)
                         .child(
-                            el().key(format!("{key_prefix}-modal-close"))
-                                .role("button")
-                                .label("Close")
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .cursor(Cursor::Pointer)
-                                .child(text("×").font(type_::h5()).color(t.text_muted))
-                                .on_press(move |s: &mut AppState, _tx: &mut Tx| on_close(s)),
-                        ),
-                )
-                .child(crate::shell::divider(t))
-                .child(body)
-                .child(crate::shell::divider(t))
-                .child(buttons),
+                            row()
+                                .w_full()
+                                .center_y()
+                                .justify_between()
+                                .px(16.0)
+                                .py(12.0)
+                                .child(text(title).font(type_::h5()).color(t.text))
+                                .child(
+                                    el().key(format!("{key_prefix}-modal-close"))
+                                        .role("button")
+                                        .label("Close")
+                                        .focusable(true)
+                                        .focus_on_press()
+                                        .press_on_return()
+                                        .cursor(Cursor::Pointer)
+                                        .child(text("×").font(type_::h5()).color(t.text_muted))
+                                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                                            on_close(s)
+                                        }),
+                                ),
+                        )
+                        .child(crate::shell::divider(t))
+                        .child(body)
+                        .child(crate::shell::divider(t))
+                        .child(buttons),
+                ),
         )
 }
 
@@ -3977,7 +3990,7 @@ mod tests {
         rune::Runtime::new(
             app,
             |s: &AppState, cx: &mut Cx<AppState>| {
-                crate::pages::settings::view(s, cx, crate::theme::theme(false))
+                crate::shell::shell(s, cx, crate::theme::theme(false))
             },
             (1000.0, 760.0),
             rune::Env::new(true, 1.0),
@@ -4148,6 +4161,27 @@ mod tests {
     }
 
     #[test]
+    fn settings_category_modal_uses_upstream_top_margin() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        let modal = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-category-modal"))
+            .expect("category modal");
+        println!(
+            "modal rect {:?} scrim {:?}",
+            modal.rect,
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("settings-category-modal-scrim"))
+                .expect("scrim")
+                .rect
+        );
+        assert_eq!(modal.rect[1], 28.0);
+    }
+
+    #[test]
     fn settings_category_remove_button_matches_bootstrap_default_size() {
         let mut rt = settings_modal_runtime();
         rt.frame(0.0);
@@ -4246,7 +4280,7 @@ mod tests {
         let mut rt = rune::Runtime::new(
             app,
             |s: &AppState, cx: &mut Cx<AppState>| {
-                crate::pages::settings::view(s, cx, crate::theme::theme(false))
+                crate::shell::shell(s, cx, crate::theme::theme(false))
             },
             (1000.0, 760.0),
             rune::Env::new(true, 1.0),

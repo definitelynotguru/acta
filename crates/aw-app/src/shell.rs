@@ -803,6 +803,16 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
 pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let content = crate::pages::view(s, cx, t);
     let mut overlays = Vec::new();
+    if matches!(
+        s.route,
+        Route::Settings {
+            group: SettingsGroup::Categorization
+        }
+    ) {
+        if let Some(modal) = crate::pages::settings::categories::settings_category_modal(s, t) {
+            overlays.push(modal);
+        }
+    }
     let kit = nav_kit();
     let frame = col()
         .key("app-shell")

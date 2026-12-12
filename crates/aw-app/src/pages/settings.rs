@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::pages::query::controls::AW_CLOCK;
 use crate::pages::settings::categories::{
-    category_editor, effective, effective_bool, effective_str, nested, settings_category_modal,
-    toggle_switch, write_nested, write_setting,
+    category_editor, effective, effective_bool, effective_str, nested, toggle_switch, write_nested,
+    write_setting,
 };
 use crate::routes::{Route, SettingsGroup};
 use crate::shell::{page_card, page_title};
@@ -2461,11 +2461,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(nav)
                 .child(section),
         );
-    if group == SettingsGroup::Categorization {
-        if let Some(modal) = settings_category_modal(s, t) {
-            page = page.child(modal);
-        }
-    }
     page
 }
 
