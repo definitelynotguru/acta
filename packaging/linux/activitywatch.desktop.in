@@ -8,6 +8,6 @@ Exec=aw-app
 TryExec=aw-app
 Icon=activitywatch
 Terminal=false
-Categories=Office;Utility;
+Categories=Utility;
 StartupNotify=false
 X-GNOME-Autostart-enabled=true

@@ -212,7 +212,12 @@ jobs:
             libxcb-xfixes0-dev \
             libxkbcommon-dev \
             libfontconfig-dev \
-            libwayland-dev
+            libwayland-dev \
+            libx11-dev \
+            libxi-dev \
+            libxtst-dev \
+            libdbus-1-dev \
+            libssl-dev
 
       - name: Install Linux AppImage tooling
         if: runner.os == 'Linux'

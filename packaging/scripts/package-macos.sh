@@ -8,6 +8,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 require_or_allow_cross_layout macos
+# shellcheck disable=SC2119
+# Package scripts intentionally use default cargo arguments.
 build_release_binaries
 
 VERSION="$(aw_version)"

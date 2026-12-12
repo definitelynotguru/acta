@@ -33,6 +33,14 @@ The controlling scope document is [docs/parity-matrix.md](docs/parity-matrix.md)
 
 Requires Rust 1.99.1. The repository pins it in `rust-toolchain.toml`.
 
+On Debian/Ubuntu Linux, install the native build dependencies first:
+
+```sh
+sudo apt-get install pkg-config libfontconfig-dev libwayland-dev \
+  libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libdbus-1-dev libssl-dev
+```
+
 ```sh
 cargo check --workspace
 cargo test --workspace --lib --bins

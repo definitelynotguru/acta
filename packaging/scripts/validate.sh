@@ -21,6 +21,7 @@ required=(
     "assets/activitywatch.png"
     "notices/THIRD_PARTY_NOTICES.txt"
     "scripts/render_template.py"
+    "scripts/zip_directory.py"
     "scripts/png_to_ico.py"
     "scripts/pe_subsystem.py"
     "scripts/generate_notices.py"
@@ -70,7 +71,7 @@ fi
 
 if command -v shellcheck >/dev/null 2>&1; then
     while IFS= read -r -d '' script; do
-        shellcheck -x -e SC1091 "$script"
+        shellcheck -x -P SCRIPTDIR "$script"
     done < <(find "$PACKAGING_DIR/scripts" "$PACKAGING_DIR/tests" -type f -name '*.sh' -print0)
 else
     echo "note: shellcheck not installed; bash -n and manual inspection were used" >&2
@@ -83,7 +84,10 @@ else
 fi
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
-    desktop-file-validate "$PACKAGING_DIR/linux/activitywatch.desktop.in"
+    desktop_tmp="$(mktemp -d)"
+    cp "$PACKAGING_DIR/linux/activitywatch.desktop.in" "$desktop_tmp/activitywatch.desktop"
+    desktop-file-validate "$desktop_tmp/activitywatch.desktop"
+    rm -rf "$desktop_tmp"
 fi
 
 "$PACKAGING_DIR/tests/test-packaging.sh"

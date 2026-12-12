@@ -9,6 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 require_or_allow_cross_layout windows
+# shellcheck disable=SC2119
+# Package scripts intentionally use default cargo arguments.
 build_release_binaries
 
 VERSION="$(aw_version)"
@@ -75,8 +77,20 @@ if [[ "${AW_PACKAGE_ARCHIVE:-1}" == "1" ]]; then
         (cd "$DIST_DIR" && 7z a "$ARCHIVE" activitywatch >/dev/null)
     elif command -v zip >/dev/null 2>&1; then
         (cd "$DIST_DIR" && zip -qr "$ARCHIVE" activitywatch)
+    elif command -v python3 >/dev/null 2>&1; then
+        DIST_NATIVE="$DIST_DIR"
+        ARCHIVE_NATIVE="$ARCHIVE"
+        if command -v cygpath >/dev/null 2>&1; then
+            DIST_NATIVE="$(cygpath -w "$DIST_DIR")"
+            ARCHIVE_NATIVE="$(cygpath -w "$ARCHIVE")"
+        fi
+        python3 "$SCRIPT_DIR/zip_directory.py" "$DIST_NATIVE" activitywatch "$ARCHIVE_NATIVE"
     elif command -v powershell.exe >/dev/null 2>&1; then
-        (cd "$DIST_DIR" && powershell.exe -NoProfile -Command "Compress-Archive -Path activitywatch -DestinationPath '$ARCHIVE' -Force")
+        ARCHIVE_NATIVE="$ARCHIVE"
+        if command -v cygpath >/dev/null 2>&1; then
+            ARCHIVE_NATIVE="$(cygpath -w "$ARCHIVE")"
+        fi
+        (cd "$DIST_DIR" && powershell.exe -NoProfile -Command "Compress-Archive -Path activitywatch -DestinationPath '$ARCHIVE_NATIVE' -Force")
     else
         echo "note: no zip archiver found; staged directory is still complete" >&2
     fi

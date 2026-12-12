@@ -155,7 +155,8 @@ def configured_private_key() -> bool:
 def signer_command(artifact: Path, version: str) -> list[str]:
     override = os.environ.get("ACTA_TAURI_SIGNER_BIN", "").strip()
     if override:
-        return [override, "signer", "sign", "--app-version", version, str(artifact)]
+        prefix = [sys.executable, override] if override.lower().endswith(".py") else [override]
+        return [*prefix, "signer", "sign", "--app-version", version, str(artifact)]
     npm = shutil.which("npm") or shutil.which("npm.cmd") or shutil.which("npm.exe")
     if not npm:
         raise EnvelopeError(

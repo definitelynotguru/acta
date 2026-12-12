@@ -175,6 +175,8 @@ control = control_tar.extractfile("./control").read().decode("utf-8")
 assert "Package: activitywatch\n" in control
 assert "Architecture: amd64\n" in control
 assert "Version: 9.9.9-test\n" in control
+for dependency in ("libx11-6", "libxtst6", "libxcb1"):
+    assert dependency in control
 data_tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["data.tar.gz"])))
 assert "./opt/activitywatch/aw-app" in data_tar.getnames()
 assert data_tar.getmember("./opt/activitywatch/aw-app").mode & 0o111
@@ -195,6 +197,11 @@ signature_end = 96 + signature_len
 signature_end += (8 - signature_len % 8) % 8
 assert rpm[signature_end:signature_end + 8] == header_magic
 main_entries, main_store_len = struct.unpack_from(">II", rpm, signature_end + 8)
+main_tags = [
+    struct.unpack_from(">I", rpm, signature_end + 16 + index * 16)[0]
+    for index in range(main_entries)
+]
+assert 1046 not in main_tags
 payload_start = signature_end + 16 + main_entries * 16 + main_store_len
 payload = gzip.decompress(rpm[payload_start:])
 assert payload.startswith(b"070701")
@@ -484,9 +491,9 @@ AW_REQUIRE_UPDATER_ARTIFACT=1 \
 MAC_UPDATER="$AW_DIST_DIR/updater/activitywatch-rune-0.14.0b5-darwin-aarch64.app.tar.gz"
 assert_file "$MAC_UPDATER"
 assert_file "$MAC_UPDATER.sig"
-grep -q '^Acta.app/Contents/MacOS/aw-app$' <<< "$(tar -tzf "$MAC_UPDATER")" \
+grep -q '^Acta.app/Contents/MacOS/aw-app$' <<< "$(tar -tzf "$MAC_UPDATER" | tr -d '\r')" \
     || fail "macOS updater archive lacks Acta.app/Contents/MacOS/aw-app"
-grep -q '^Acta.app/Contents/MacOS/aw-modules/aw-watcher-window$' <<< "$(tar -tzf "$MAC_UPDATER")" \
+grep -q '^Acta.app/Contents/MacOS/aw-modules/aw-watcher-window$' <<< "$(tar -tzf "$MAC_UPDATER" | tr -d '\r')" \
     || fail "macOS updater archive lacks the window watcher"
 python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
     "$MAC_UPDATER.sig" --version 0.14.0-beta.5 --require-signed-version >/dev/null

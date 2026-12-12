@@ -288,7 +288,7 @@ def deb_control(version: str, arch: str, entries: list[PackageEntry], edition: s
     text = f"""Package: {package}
 Architecture: {deb_arch(arch)}
 Maintainer: Erik Bjäreholt <erik@bjareho.lt>
-Depends: libglib2.0-0, libwayland-client0, libwayland-cursor0, libwayland-egl1
+Depends: libglib2.0-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxtst6, libxcb1
 Priority: optional
 Version: {version}
 Installed-Size: {installed_size}
@@ -424,7 +424,9 @@ def rpm_path_metadata(entries: list[PackageEntry]):
     basenames = []
     dirindexes = []
     for entry in entries:
-        dirname = posixpath.dirname(entry.target) + "/"
+        dirname = posixpath.dirname(entry.target)
+        if dirname != "/":
+            dirname += "/"
         basename = posixpath.basename(entry.target)
         if dirname not in dirindex_by_name:
             dirindex_by_name[dirname] = len(dirnames)
@@ -498,7 +500,6 @@ def build_rpm(entries: list[PackageEntry], output: Path, version: str, arch: str
         (RPMTAG_FILEFLAGS, RPM_INT32, [0] * count),
         (RPMTAG_FILEUSERNAME, RPM_STRING_ARRAY, ["root"] * count),
         (RPMTAG_FILEGROUPNAME, RPM_STRING_ARRAY, ["root"] * count),
-        (RPMTAG_ARCHIVESIZE, RPM_INT32, [len(payload_uncompressed)]),
         (RPMTAG_PROVIDEFLAGS, RPM_INT32, [RPMSENSE_EQUAL]),
         (RPMTAG_PROVIDEVERSION, RPM_STRING_ARRAY, [f"{version}-{release}"]),
         (RPMTAG_REQUIRENAME, RPM_STRING_ARRAY, requires),
