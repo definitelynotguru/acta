@@ -2725,6 +2725,39 @@ impl CustomVisSurface {
 /// nonblocking slices while a custom visualization is mounted.
 #[cfg(target_os = "linux")]
 pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
+    if !gtk::is_initialized() {
+        return false;
+    }
+    let mut pumped = false;
+    let context = gtk::glib::MainContext::default();
+    for _ in 0..16 {
+        if !context.pending() {
+            break;
+        }
+        context.iteration(false);
+        pumped = true;
+    }
+
+    // Keep retired owners alive for a few frames while GTK consumes destruction
+    // notifications from Rune's X11 host. Drop them only after that pump; the
+    // returned wake then processes any teardown their own drop generates.
+    const RETIREMENT: std::time::Duration = std::time::Duration::from_millis(750);
+    let mut expired = Vec::new();
+    {
+        let mut retired = s.pages.activity.custom_vis_retired.borrow_mut();
+        let mut keep = Vec::with_capacity(retired.len());
+        for item in retired.drain(..) {
+            if item.0.elapsed() < RETIREMENT {
+                keep.push(item);
+            } else {
+                expired.push(item);
+            }
+        }
+        retired.extend(keep);
+    }
+    let dropped_expired = !expired.is_empty();
+    drop(expired);
+
     let active = s
         .pages
         .activity
@@ -2732,16 +2765,7 @@ pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
         .borrow()
         .values()
         .any(|surface| surface.webview.is_some());
-    if active {
-        let context = gtk::glib::MainContext::default();
-        for _ in 0..16 {
-            if !context.pending() {
-                break;
-            }
-            context.iteration(false);
-        }
-    }
-    active
+    active || pumped || dropped_expired || !s.pages.activity.custom_vis_retired.borrow().is_empty()
 }
 
 fn server_base_without_query(server_url: &str) -> String {
@@ -3228,12 +3252,27 @@ pub fn render_activity_view(
         out = out.child(current_row);
     }
     // A removed or retyped custom visualization unmounts its iframe upstream.
-    // Drop the matching native container slot as soon as it is no longer in
-    // the rendered view instead of keeping hidden webviews alive by stale key.
-    state
-        .custom_vis_surfaces
-        .borrow_mut()
-        .retain(|key, _| active_custom_vis_keys.contains(key));
+    // Retire the matching native container slot instead of dropping its wry
+    // teardown in the same instant that Rune may be destroying the X11 host on
+    // a separate connection. The Linux pump drops retired surfaces after GTK
+    // has had a short window to consume the resulting destroy events.
+    let inactive_keys = {
+        let surfaces = state.custom_vis_surfaces.borrow();
+        surfaces
+            .keys()
+            .filter(|key| !active_custom_vis_keys.contains(*key))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if !inactive_keys.is_empty() {
+        let mut surfaces = state.custom_vis_surfaces.borrow_mut();
+        let mut retired = state.custom_vis_retired.borrow_mut();
+        for key in inactive_keys {
+            if let Some(surface) = surfaces.remove(&key) {
+                retired.push((std::time::Instant::now(), surface));
+            }
+        }
+    }
 
     if editing {
         let view_add = view.id.clone();
@@ -3871,7 +3910,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_activity_drops_custom_visualization_surfaces() {
+    fn leaving_activity_removes_active_custom_visualization_entries() {
         let mut state = AppState::default();
         state.set_route(Route::Activity {
             host: "oracle-host".into(),
@@ -3888,6 +3927,27 @@ mod tests {
 
         state.set_route(Route::Home);
         assert!(state.pages.activity.custom_vis_surfaces.borrow().is_empty());
+    }
+
+    #[test]
+    fn leaving_activity_retires_custom_visualization_surfaces_before_drop() {
+        let mut state = AppState::default();
+        state.set_route(Route::Activity {
+            host: "oracle-host".into(),
+            period_length: None,
+            date: None,
+            view_id: None,
+        });
+        state
+            .pages
+            .activity
+            .custom_vis_surfaces
+            .borrow_mut()
+            .insert("summary-0".into(), CustomVisSurface::new());
+
+        state.set_route(Route::Home);
+        assert!(state.pages.activity.custom_vis_surfaces.borrow().is_empty());
+        assert_eq!(state.pages.activity.custom_vis_retired.borrow().len(), 1);
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

@@ -130,7 +130,11 @@ impl AppState {
         };
         self.route = route;
         if !matches!(self.route, Route::Activity { .. }) {
-            self.pages.activity.custom_vis_surfaces.borrow_mut().clear();
+            let mut surfaces = self.pages.activity.custom_vis_surfaces.borrow_mut();
+            let mut retired = self.pages.activity.custom_vis_retired.borrow_mut();
+            for (_, surface) in surfaces.drain() {
+                retired.push((std::time::Instant::now(), surface));
+            }
         }
         let on_home = matches!(self.route, Route::Home);
         crate::pages::home::update_engagement_active(&mut self.pages.home, on_home);
