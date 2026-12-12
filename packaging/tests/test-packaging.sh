@@ -221,6 +221,38 @@ main_tags = [
     for index in range(main_entries)
 ]
 assert 1046 not in main_tags
+
+main_index_start = signature_end + 16
+main_store_start = main_index_start + main_entries * 16
+
+def header_entry(tag):
+    for index in range(main_entries):
+        entry_tag, entry_type, offset, count = struct.unpack_from(">IIII", rpm, main_index_start + index * 16)
+        if entry_tag == tag:
+            return entry_type, offset, count
+    raise AssertionError(f"missing rpm tag {tag}")
+
+def string_array(tag):
+    entry_type, offset, count = header_entry(tag)
+    assert entry_type == 8
+    values = []
+    cursor = main_store_start + offset
+    for _ in range(count):
+        end = rpm.index(b"\0", cursor)
+        values.append(rpm[cursor:end].decode("utf-8"))
+        cursor = end + 1
+    return values
+
+require_names = string_array(1049)
+for dependency in (
+    "libX11.so.6()(64bit)",
+    "libXtst.so.6()(64bit)",
+    "libxcb.so.1()(64bit)",
+    "libc.so.6()(64bit)",
+    "libm.so.6()(64bit)",
+    "libgcc_s.so.1()(64bit)",
+):
+    assert dependency in require_names
 payload_start = signature_end + 16 + main_entries * 16 + main_store_len
 payload = gzip.decompress(rpm[payload_start:])
 assert payload.startswith(b"070701")

@@ -441,6 +441,23 @@ def rpm_header(items: list[tuple[int, int, object]], region_tag: int | None = No
     )
 
 
+
+def rpm_library_requires(arch: str) -> list[str]:
+    # The rpm writer cannot use rpmbuild's automatic ELF dependency scan.
+    # Record the shared-library capabilities needed by the staged Linux
+    # binaries instead. These names match the NEEDED entries of the CI-built
+    # x86_64 artifacts; rpm resolves them against the unversioned soname
+    # capabilities provided by glibc, libgcc, libX11, libXtst and libxcb.
+    suffix = "()(64bit)" if rpm_arch(arch) in {"x86_64", "aarch64", "riscv64"} else ""
+    return [
+        f"libX11.so.6{suffix}",
+        f"libXtst.so.6{suffix}",
+        f"libxcb.so.1{suffix}",
+        f"libc.so.6{suffix}",
+        f"libm.so.6{suffix}",
+        f"libgcc_s.so.1{suffix}",
+    ]
+
 def rpm_path_metadata(entries: list[PackageEntry]):
     dirnames: list[str] = []
     dirindex_by_name: dict[str, int] = {}
@@ -487,13 +504,16 @@ def build_rpm(entries: list[PackageEntry], output: Path, version: str, arch: str
     count = len(entries)
     installed_size = sum(entry.installed_size for entry in entries)
     provides = [package]
-    requires = [
+    rpmlib_requires = [
         "rpmlib(CompressedFileNames)",
         "rpmlib(FileDigests)",
         "rpmlib(PayloadFilesHavePrefix)",
     ]
-    require_versions = ["3.0.4-1", "4.6.0-1", "4.0-1"]
+    library_requires = rpm_library_requires(arch)
+    requires = rpmlib_requires + library_requires
+    require_versions = ["3.0.4-1", "4.6.0-1", "4.0-1"] + [""] * len(library_requires)
     le = RPMSENSE_LESS | RPMSENSE_EQUAL
+    require_flags = [le] * len(rpmlib_requires) + [0] * len(library_requires)
     header_items = [
         (RPMTAG_HEADERI18NTABLE, RPM_STRING_ARRAY, ["C"]),
         (RPMTAG_NAME, RPM_STRING, package),
@@ -527,7 +547,7 @@ def build_rpm(entries: list[PackageEntry], output: Path, version: str, arch: str
         (RPMTAG_PROVIDEVERSION, RPM_STRING_ARRAY, [f"{version}-{release}"]),
         (RPMTAG_REQUIRENAME, RPM_STRING_ARRAY, requires),
         (RPMTAG_REQUIREVERSION, RPM_STRING_ARRAY, require_versions),
-        (RPMTAG_REQUIREFLAGS, RPM_INT32, [le] * len(requires)),
+        (RPMTAG_REQUIREFLAGS, RPM_INT32, require_flags),
         (RPMTAG_RPMVERSION, RPM_STRING, "4.14.0"),
         (RPMTAG_FILEDEVICES, RPM_INT32, [1] * count),
         (RPMTAG_FILEINODES, RPM_INT32, list(range(1, count + 1))),
