@@ -659,6 +659,29 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((event_id, result)) = s.pages.stopwatch.edit_load_loader.take() {
+        let state = &mut s.pages.stopwatch;
+        state.edit_loading = false;
+        state.edit = Some(match result {
+            Ok(Some(event)) => crate::pages::stopwatch::draft_from_event(&event),
+            Ok(None) => crate::pages::stopwatch::StopwatchEdit {
+                event_id,
+                start: rune::TextEdit::default(),
+                end: rune::TextEdit::default(),
+                data_fields: Vec::new(),
+                error: Some("Failed to load event: event no longer exists".into()),
+            },
+            Err(error) => crate::pages::stopwatch::StopwatchEdit {
+                event_id,
+                start: rune::TextEdit::default(),
+                end: rune::TextEdit::default(),
+                data_fields: Vec::new(),
+                error: Some(error),
+            },
+        });
+        tx.instant();
+        changed = true;
+    }
     if let Some((is_save, result, refresh)) = s.pages.stopwatch.edit_mutation_loader.take() {
         let state = &mut s.pages.stopwatch;
         state.edit_busy = false;
@@ -861,6 +884,7 @@ pub fn async_work_busy(s: &AppState) -> bool {
         || s.core_loader.is_busy()
         || s.updater.check_loader.is_busy()
         || s.updater.install_loader.is_busy()
+        || s.pages.stopwatch.edit_load_loader.is_busy()
         || s.pages.stopwatch.edit_mutation_loader.is_busy()
         || s.pages.timeline.category_loader.is_busy()
         || s.pages.timeline.afk_loader.is_busy()
@@ -1128,6 +1152,7 @@ pub fn spec() -> AppSpec<AppState> {
             s.core_loader.set_waker(waker.clone());
             s.updater.check_loader.set_waker(waker.clone());
             s.updater.install_loader.set_waker(waker.clone());
+            s.pages.stopwatch.edit_load_loader.set_waker(waker.clone());
             s.pages
                 .stopwatch
                 .edit_mutation_loader

@@ -83,6 +83,8 @@ pub struct State {
     pub has_more_running: Cell<bool>,
     pub has_more_history: Cell<bool>,
     pub edit: Option<StopwatchEdit>,
+    pub edit_loading: bool,
+    pub edit_load_loader: Latest<(i64, Result<Option<Event>, String>)>,
     pub edit_busy: bool,
     pub edit_busy_backup: Option<StopwatchEdit>,
     pub edit_mutation_loader: Latest<StopwatchMutationAnswer>,
@@ -104,6 +106,8 @@ impl Default for State {
             has_more_running: Cell::new(false),
             has_more_history: Cell::new(false),
             edit: None,
+            edit_loading: false,
+            edit_load_loader: Latest::default(),
             edit_busy: false,
             edit_busy_backup: None,
             edit_mutation_loader: Latest::default(),
@@ -386,7 +390,7 @@ fn ensure_tick_thread(state: &State) {
         .expect("spawn stopwatch clock thread");
 }
 
-fn draft_from_event(event: &Event) -> StopwatchEdit {
+pub(crate) fn draft_from_event(event: &Event) -> StopwatchEdit {
     let data_fields = event
         .data
         .iter()
@@ -441,6 +445,17 @@ fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
         duration: crate::pages::event_editor::moment_diff_seconds(start, end),
         data,
     })
+}
+
+fn load_event_draft(s: &mut AppState, event_id: i64) {
+    let state = &mut s.pages.stopwatch;
+    state.edit = None;
+    state.edit_datetime_picker = None;
+    state.edit_loading = true;
+    state.edit_load_loader.request(
+        (s.server_url.clone(), event_id),
+        |(server_url, event_id)| (event_id, util::get_event(&server_url, BUCKET_ID, event_id)),
+    );
 }
 
 #[derive(Clone)]
@@ -506,7 +521,6 @@ fn timer_row(
     let label = label_of(&event, locale);
     let event_for_stop = event.clone();
     let event_for_restart = event.clone();
-    let event_for_edit = event.clone();
     let event_id = event.id.unwrap_or(0);
     // Upstream StopwatchEntry is one flex line: bold label, a muted "|"
     // separator, the time sentence, then the action buttons flush right.
@@ -583,22 +597,7 @@ fn timer_row(
             format!("✎ {}", crate::i18n::tr(locale, "ui.stopwatchEntry.edit")),
             true,
             t,
-            move |s: &mut AppState, _tx| {
-                let draft = match util::get_event(&s.server_url, BUCKET_ID, event_id) {
-                    Ok(Some(fresh)) => draft_from_event(&fresh),
-                    Ok(None) => StopwatchEdit {
-                        event_id,
-                        error: Some("Failed to load event: event no longer exists".into()),
-                        ..draft_from_event(&event_for_edit)
-                    },
-                    Err(err) => StopwatchEdit {
-                        event_id,
-                        error: Some(err),
-                        ..draft_from_event(&event_for_edit)
-                    },
-                };
-                s.pages.stopwatch.edit = Some(draft);
-            },
+            move |s: &mut AppState, _tx| load_event_draft(s, event_id),
         ))
 }
 
@@ -992,15 +991,82 @@ fn live_for(state: &State, event_id: Option<i64>) -> Option<LiveText> {
 pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     let locale = crate::effective_locale(s);
     let state = &s.pages.stopwatch;
-    state.edit.as_ref().map(|draft| {
-        editor_modal(
+    if let Some(draft) = state.edit.as_ref() {
+        return Some(editor_modal(
             draft,
             state.edit_busy,
             state.edit_datetime_picker,
             &locale,
             t,
+        ));
+    }
+    if !state.edit_loading {
+        return None;
+    }
+    let close = |s: &mut AppState| {
+        s.pages.stopwatch.edit_load_loader.cancel();
+        s.pages.stopwatch.edit_loading = false;
+    };
+    let dialog = col()
+        .key("stopwatch-editor-loading-dialog")
+        .modal(true, close)
+        .role("dialog")
+        .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
+        .focusable(true)
+        .tab_index(-1)
+        .w_full()
+        .max_w(500.0)
+        .radius(6.0)
+        .fill(t.surface)
+        .border(1.0, t.border_light)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+                .child(
+                    text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
+                        .font(type_::h5())
+                        .color(t.text),
+                )
+                .child(spacer())
+                .child(event_editor_datetime::modal_close_button(
+                    "stopwatch-editor-loading-close",
+                    t,
+                    |s: &mut AppState, _tx| {
+                        s.pages.stopwatch.edit_load_loader.cancel();
+                        s.pages.stopwatch.edit_loading = false;
+                    },
+                )),
         )
-    })
+        .child(
+            row().w_full().px(16.0).py(16.0).child(
+                text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
+                    .font(type_::body())
+                    .color(t.text),
+            ),
+        );
+    Some(
+        el().key("stopwatch-editor-loading-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.45,
+            })
+            .child(
+                row()
+                    .w_full()
+                    .h_full()
+                    .px(8.0)
+                    .justify_center()
+                    .items_center()
+                    .child(dialog),
+            ),
+    )
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -1508,6 +1574,55 @@ mod tests {
         }
         assert!(rt.find("stopwatch-editor-dialog").is_none());
         assert!(rt.state.pages.stopwatch.edit.is_none());
+    }
+
+    #[test]
+    fn load_event_draft_opens_loading_modal_before_answer() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.stopwatch.edit = Some(StopwatchEdit {
+            event_id: 1,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: None,
+        });
+        load_event_draft(&mut app, 12);
+        assert!(app.pages.stopwatch.edit.is_none());
+        assert!(app.pages.stopwatch.edit_loading);
+        assert!(app.pages.stopwatch.edit_load_loader.is_busy());
+    }
+
+    #[test]
+    fn editor_loading_modal_matches_editor_chrome_and_cancels() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Stopwatch;
+        app.pages.stopwatch.edit_loading = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let dialog = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("stopwatch-editor-loading-dialog"))
+            .expect("loading dialog");
+        assert_eq!(dialog.role, "dialog");
+        assert_eq!(dialog.rect[2], 500.0);
+        assert!(dialog.focusable);
+        assert!(rt.find("stopwatch-editor-loading-close").is_some());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(!rt.state.pages.stopwatch.edit_loading);
     }
 
     #[test]
