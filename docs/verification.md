@@ -21,12 +21,12 @@ Latest central results on this VM:
 
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
-- `cargo test --workspace`: **1411 passed, 0 failed, 16 ignored** across 40 test suites.
-- `cargo test -p aw-app --lib`: **557 passed, 0 failed**.
-- `cargo test -p aw-app --test embedded_server`: **20 passed, 0 failed**.
+- `cargo test --workspace`: **1652 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test -p aw-app --lib`: **797 passed, 0 failed**.
+- `cargo test -p aw-app --test embedded_server`: **21 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
 - `cargo test -p aw-datastore --features legacy_import_tests legacy_import`: **12 passed, 0 failed**, covering pinned legacy database location, override paths, absent databases, bucket/event import, insertion failures, forced idempotent re-import, and merge-only-new-events behavior.
-- `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
+- `tools/check-i18n.py`: passed with **729 direct keys, 73 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
 - `make -C packaging validate`: passed with ShellCheck/actionlint available locally, including source-path-aware script checks, desktop-file validation, Windows archive/signing fixtures, and structural/package-layout checks.
 
 The API matrix covers bucket CRUD/error shapes, event CRUD/ranges/order/limits/single-event operations, heartbeat edge cases, import tolerance/duplicate semantics/export shape, settings missing/delete/type replacement, query success/error/cache invalidation, CORS/host-header behavior, and the default/API-key authentication surface.
@@ -73,32 +73,32 @@ The oracle fixture seeds the same event set on 2026-12-10 and the current local 
 
 The comparison normalizes exact 2x retina Rune screenshots before pixel diffing. Pixel metrics are regression signals only; they do not prove content, interaction, accessibility, or state parity.
 
-Latest scale-2 oracle comparison after the fixed-Rune adoption and report-control exactness pass:
+Latest scale-2 oracle comparison after the residual exactness pass:
 
 | Scene | Changed pixels | Mean channel error |
 |---|---:|---:|
-| activity | 6.54% | 5.46 |
+| activity | 6.53% | 5.44 |
 | ai-summary | 5.18% | 3.98 |
 | alerts | 3.70% | 2.16 |
-| billing | 3.55% | 2.44 |
-| bucket-detail | 9.67% | 7.57 |
+| billing | 4.44% | 4.26 |
+| bucket-detail | 9.36% | 7.36 |
 | buckets | 5.34% | 3.85 |
 | category-builder | 3.60% | 3.33 |
 | dev | 1.55% | 1.21 |
 | graph | 3.00% | 2.44 |
 | home | 5.39% | 4.05 |
 | not-found | 1.95% | 1.64 |
-| query | 5.93% | 5.29 |
+| query | 6.11% | 5.52 |
 | report | 2.87% | 1.88 |
 | search | 1.93% | 1.54 |
 | settings | 4.65% | 3.88 |
-| stopwatch | 2.25% | 1.73 |
-| timeline | 3.97% | 3.63 |
+| stopwatch | 3.46% | 3.38 |
+| timeline | 3.95% | 3.57 |
 | timespiral | 4.03% | 3.22 |
-| trends | 6.40% | 5.38 |
-| work-report | 3.60% | 2.61 |
+| trends | 5.31% | 4.45 |
+| work-report | 5.23% | 5.26 |
 
-Average changed pixels: **4.25%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
+Average changed pixels: **4.38%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, activity, query, home, and trends. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
 
 
 ## Rune headless rendering
