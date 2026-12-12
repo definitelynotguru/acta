@@ -90,6 +90,18 @@ if [[ "${AW_PACKAGE_ARCHIVE:-1}" == "1" ]]; then
 fi
 
 if [[ "${AW_BUILD_INSTALLER:-0}" == "1" ]]; then
+    # Match Tauri-style WebView2 installer behavior: ship Microsoft's small
+    # evergreen bootstrapper with the installer and run it only when the runtime
+    # is absent. The bootstrapper downloads the architecture-matched runtime at
+    # install time; packaging needs network access unless a local override URL is
+    # supplied. It is kept outside the portable activitywatch directory so the
+    # zip does not carry installer-only content.
+    WEBVIEW2_SETUP="$DIST_DIR/MicrosoftEdgeWebview2Setup.exe"
+    WEBVIEW2_URL="${AW_WEBVIEW2_BOOTSTRAPPER_URL:-https://go.microsoft.com/fwlink/p/?LinkId=2124703}"
+    if [[ $(dd if="$WEBVIEW2_SETUP" bs=2 count=1 2>/dev/null || true) != "MZ" ]]; then
+        curl -fL --retry 3 -o "$WEBVIEW2_SETUP" "$WEBVIEW2_URL"             || die "failed to download the Microsoft WebView2 evergreen bootstrapper"
+    fi
+    [[ $(dd if="$WEBVIEW2_SETUP" bs=2 count=1 2>/dev/null || true) == "MZ" ]]         || die "Microsoft WebView2 bootstrapper is not a PE executable: $WEBVIEW2_SETUP"
     ISCC=""
     if command -v iscc.exe >/dev/null 2>&1; then
         ISCC="$(command -v iscc.exe)"
