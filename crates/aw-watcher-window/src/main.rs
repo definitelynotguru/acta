@@ -365,22 +365,27 @@ fn swift_helper_exit_status(status: ExitStatus) -> i32 {
 
 #[cfg(target_os = "macos")]
 static SWIFT_CHILD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(target_os = "macos")]
+static SWIFT_SHUTDOWN_SIGNAL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 #[cfg(target_os = "macos")]
 extern "C" fn terminate_swift_helper(signal_number: i32) {
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
-        fn _exit(status: i32) -> !;
     }
-    let pid = SWIFT_CHILD_PID.swap(0, std::sync::atomic::Ordering::SeqCst);
+    SWIFT_SHUTDOWN_SIGNAL.store(signal_number, std::sync::atomic::Ordering::SeqCst);
+    let pid = SWIFT_CHILD_PID.load(std::sync::atomic::Ordering::SeqCst);
     if pid > 0 {
         // SAFETY: kill is async-signal-safe and only delivers the same termination
-        // signal to the child process id captured immediately after spawn.
-        unsafe { kill(pid, signal_number) };
+        // signal to the child process id captured immediately after spawn. Upstream
+        // terminates the helper with SIGTERM after the parent's KeyboardInterrupt.
+        let forwarded = if signal_number == 2 {
+            15
+        } else {
+            signal_number
+        };
+        unsafe { kill(pid, forwarded) };
     }
-    // SAFETY: _exit is async-signal-safe. Mirroring normal Unix termination status
-    // prevents module managers from treating SIGTERM/SIGINT as a clean exit.
-    unsafe { _exit(128 + signal_number) }
 }
 
 #[cfg(target_os = "macos")]
@@ -392,7 +397,7 @@ fn install_swift_termination_handler() {
     const SIGTERM: i32 = 15;
     let handler = terminate_swift_helper as *const () as usize;
     // SAFETY: registers a small async-signal-safe handler for this process. The
-    // handler only atomically reads a pid, calls kill(2), and exits.
+    // handler only stores the signal number atomically, reads a pid, and calls kill(2).
     unsafe {
         signal(SIGINT, handler);
         signal(SIGTERM, handler);
@@ -400,10 +405,25 @@ fn install_swift_termination_handler() {
 }
 
 #[cfg(target_os = "macos")]
+fn swift_helper_status_after_sigint(status: ExitStatus, sigint_requested: bool) -> i32 {
+    if sigint_requested {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if matches!(status.signal(), Some(2 | 15)) || matches!(status.code(), Some(130 | 143)) {
+                return 0;
+            }
+        }
+    }
+    swift_helper_exit_status(status)
+}
+
+#[cfg(target_os = "macos")]
 fn run_swift_helper(mut command: Vec<String>) -> Result<i32, String> {
     if command.is_empty() || command[0].is_empty() {
         return Err("macOS Swift helper was not built".into());
     }
+    SWIFT_SHUTDOWN_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
     install_swift_termination_handler();
     let program = command.remove(0);
     let mut child: Child = Command::new(program)
@@ -411,7 +431,24 @@ fn run_swift_helper(mut command: Vec<String>) -> Result<i32, String> {
         .spawn()
         .map_err(|err| format!("failed to start Swift helper: {err}"))?;
     #[cfg(target_os = "macos")]
-    SWIFT_CHILD_PID.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
+    {
+        let pid = child.id() as i32;
+        SWIFT_CHILD_PID.store(pid, std::sync::atomic::Ordering::SeqCst);
+        let pending_signal = SWIFT_SHUTDOWN_SIGNAL.load(std::sync::atomic::Ordering::SeqCst);
+        if pending_signal != 0 {
+            unsafe extern "C" {
+                fn kill(pid: i32, signal: i32) -> i32;
+            }
+            // Close the spawn/registration race when the supervisor signaled only
+            // this parent process before the child pid was visible to the handler.
+            let forwarded = if pending_signal == 2 {
+                15
+            } else {
+                pending_signal
+            };
+            unsafe { kill(pid, forwarded) };
+        }
+    }
     let status = match child.wait() {
         Ok(status) => status,
         Err(err) => {
@@ -420,7 +457,15 @@ fn run_swift_helper(mut command: Vec<String>) -> Result<i32, String> {
         }
     };
     #[cfg(target_os = "macos")]
-    SWIFT_CHILD_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+    {
+        SWIFT_CHILD_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+        let shutdown_signal = SWIFT_SHUTDOWN_SIGNAL.load(std::sync::atomic::Ordering::SeqCst);
+        return Ok(swift_helper_status_after_sigint(
+            status,
+            shutdown_signal == 2,
+        ));
+    }
+    #[allow(unreachable_code)]
     Ok(swift_helper_exit_status(status))
 }
 
@@ -832,6 +877,20 @@ mod tests {
         assert!(
             Args::try_parse_from(["aw-watcher-window", "--research", "--no-research"]).is_err()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn swift_sigint_shutdown_is_clean_like_upstream_keyboardinterrupt() {
+        use std::os::unix::process::ExitStatusExt;
+        let sigint_status = ExitStatus::from_raw(2);
+        assert_eq!(swift_helper_status_after_sigint(sigint_status, true), 0);
+        assert_eq!(swift_helper_status_after_sigint(sigint_status, false), 130);
+        // Upstream handles the parent's KeyboardInterrupt by terminating the
+        // helper with SIGTERM, so either helper termination shape is clean once
+        // the user interrupted the parent.
+        let sigterm_status = ExitStatus::from_raw(15);
+        assert_eq!(swift_helper_status_after_sigint(sigterm_status, true), 0);
     }
 
     #[cfg(target_os = "macos")]
