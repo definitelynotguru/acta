@@ -262,10 +262,6 @@ fn begin_range_request(state: &mut State) {
 }
 
 fn request_range_events(s: &mut AppState, bucket_id: &str, preserve_rows: bool) {
-    let has_data = s
-        .core_ready()
-        .and_then(|core| core.buckets.get(bucket_id))
-        .is_some_and(|bucket| bucket.metadata.end.is_some());
     if !preserve_rows {
         begin_range_request(&mut s.pages.bucket_detail);
     }
@@ -279,17 +275,12 @@ fn request_range_events(s: &mut AppState, bucket_id: &str, preserve_rows: bool) 
     state.range_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), selection),
         move |(server_url, bucket_id, selection)| {
-            let exact = util::events_in_range(&server_url, &bucket_id, selection.0, selection.1)
-                .map(|mut events| {
-                    events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
-                    events
-                });
-            let fallback = match &exact {
-                Ok(events) if events.is_empty() && has_data => {
-                    Some(util::recent_events(&server_url, &bucket_id))
-                }
-                _ => None,
-            };
+            let fetched =
+                util::range_events_with_fallback(&server_url, &bucket_id, selection.0, selection.1);
+            let exact = fetched.exact.map(|mut events| {
+                events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
+                events
+            });
             BucketRangeAnswer {
                 bucket_id: key.0.clone(),
                 start_ms: key.1,
@@ -297,7 +288,7 @@ fn request_range_events(s: &mut AppState, bucket_id: &str, preserve_rows: bool) 
                 request_serial,
                 preserve_rows,
                 exact,
-                fallback,
+                fallback: fetched.fallback,
             }
         },
     );

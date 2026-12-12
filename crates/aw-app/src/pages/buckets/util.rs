@@ -316,6 +316,46 @@ pub fn events_in_range(
         .map_err(|err| err.to_string())
 }
 
+pub fn fetch_bucket(server_url: &str, bucket_id: &str) -> Result<Bucket, String> {
+    client_for(server_url)?
+        .get_bucket(bucket_id)
+        .map_err(|err| err.to_string())
+}
+
+#[derive(Clone, Debug)]
+pub struct RangeEventsWithFallback {
+    pub exact: Result<Vec<Event>, String>,
+    pub fallback: Option<Result<Vec<Event>, String>>,
+}
+
+/// Fetch an exact range and, when it is empty, evaluate the upstream #136
+/// recent-events fallback from server-side bucket metadata. The metadata read
+/// deliberately happens inside this worker rather than when the request is
+/// queued: deep-linked Bucket pages race the global bucket catalogue load, and
+/// upstream evaluates `this.bucket.metadata` only after awaiting the events.
+pub fn range_events_with_fallback(
+    server_url: &str,
+    bucket_id: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> RangeEventsWithFallback {
+    let exact = events_in_range(server_url, bucket_id, start, end);
+    let fallback = match &exact {
+        Ok(events) if events.is_empty() => {
+            let has_data = fetch_bucket(server_url, bucket_id)
+                .ok()
+                .is_some_and(|bucket| bucket.metadata.end.is_some());
+            if has_data {
+                Some(recent_events(server_url, bucket_id))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    RangeEventsWithFallback { exact, fallback }
+}
+
 pub fn count_events(server_url: &str, bucket_id: &str) -> Result<i64, String> {
     client_for(server_url)?
         .get_event_count(bucket_id, None, None)
@@ -410,6 +450,72 @@ mod tests {
             .unwrap();
         });
         (format!("http://{addr}"), rx)
+    }
+
+    fn serve_three(
+        first_body: &'static str,
+        second_body: &'static str,
+        third_body: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for body in [first_body, second_body, third_body] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut bytes = [0_u8; 8192];
+                let read = stream.read(&mut bytes).unwrap();
+                let request = String::from_utf8_lossy(&bytes[..read]).into_owned();
+                requests.push(
+                    request
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            tx.send(requests).unwrap();
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[test]
+    fn empty_range_uses_server_metadata_to_request_recent_fallback() {
+        let bucket = r#"{"id":"bucket","type":"currentwindow","client":"client","hostname":"host","created":"2026-12-10T00:00:00Z","data":{},"metadata":{"start":"2026-12-10T01:00:00Z","end":"2026-12-10T02:00:00Z"},"events":null,"last_updated":null}"#;
+        let recent =
+            r#"[{"id":4,"timestamp":"2026-12-10T01:00:00Z","duration":5.0,"data":{"app":"Code"}}]"#;
+        let (server, requests) = serve_three("[]", bucket, recent);
+
+        let answer = range_events_with_fallback(
+            &server,
+            "bucket",
+            "2026-12-12T00:00:00Z".parse().unwrap(),
+            "2026-12-12T01:00:00Z".parse().unwrap(),
+        );
+
+        assert_eq!(answer.exact.as_ref().map(Vec::len), Ok(0));
+        assert_eq!(
+            answer
+                .fallback
+                .as_ref()
+                .map(|result| result.as_ref().map(Vec::len)),
+            Some(Ok(1))
+        );
+        let requests = requests.recv().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].starts_with("/api/0/buckets/bucket/events?"));
+        assert_eq!(requests[1], "/api/0/buckets/bucket");
+        assert!(requests[2].starts_with("/api/0/buckets/bucket/events?"));
     }
 
     #[test]
