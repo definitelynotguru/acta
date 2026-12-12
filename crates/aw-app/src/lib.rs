@@ -398,6 +398,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if matches!(s.route, Route::Stopwatch) {
+        crate::pages::stopwatch::ensure_events_loading(s);
         let slot = visible_clock_slot(now);
         if slot != s.visible_clock_slot {
             s.visible_clock_slot = slot;
@@ -659,6 +660,11 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some(answer) = s.pages.stopwatch.events_loader.take() {
+        crate::pages::stopwatch::apply_events_answer(&s.pages.stopwatch, answer);
+        tx.instant();
+        changed = true;
+    }
     if let Some((event_id, result)) = s.pages.stopwatch.edit_load_loader.take() {
         let state = &mut s.pages.stopwatch;
         state.edit_loading = false;
@@ -690,7 +696,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 state.edit = None;
                 state.edit_busy_backup = None;
                 if let Some(refresh) = refresh {
-                    crate::pages::stopwatch::apply_events_refresh(state, refresh);
+                    crate::pages::stopwatch::apply_events_answer(state, refresh);
                 }
             }
             Err(error) => {
@@ -884,6 +890,7 @@ pub fn async_work_busy(s: &AppState) -> bool {
         || s.core_loader.is_busy()
         || s.updater.check_loader.is_busy()
         || s.updater.install_loader.is_busy()
+        || s.pages.stopwatch.events_loader.is_busy()
         || s.pages.stopwatch.edit_load_loader.is_busy()
         || s.pages.stopwatch.edit_mutation_loader.is_busy()
         || s.pages.timeline.category_loader.is_busy()
@@ -1152,6 +1159,7 @@ pub fn spec() -> AppSpec<AppState> {
             s.core_loader.set_waker(waker.clone());
             s.updater.check_loader.set_waker(waker.clone());
             s.updater.install_loader.set_waker(waker.clone());
+            s.pages.stopwatch.events_loader.set_waker(waker.clone());
             s.pages.stopwatch.edit_load_loader.set_waker(waker.clone());
             s.pages
                 .stopwatch

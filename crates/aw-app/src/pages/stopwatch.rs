@@ -66,11 +66,8 @@ pub struct TickEntry {
 }
 
 pub(crate) type StopwatchEvents = (Vec<Event>, bool, bool);
-type StopwatchMutationAnswer = (
-    bool,
-    Result<(), String>,
-    Option<Result<StopwatchEvents, String>>,
-);
+pub(crate) type StopwatchEventsAnswer = (usize, usize, Result<StopwatchEvents, String>);
+type StopwatchMutationAnswer = (bool, Result<(), String>, Option<StopwatchEventsAnswer>);
 
 pub struct State {
     pub label: TextEdit,
@@ -80,6 +77,10 @@ pub struct State {
     loading: Cell<bool>,
     pub running_limit: Cell<usize>,
     pub history_limit: Cell<usize>,
+    pub requested_running_limit: Cell<usize>,
+    pub requested_history_limit: Cell<usize>,
+    pub refreshing: Cell<bool>,
+    pub events_loader: Latest<StopwatchEventsAnswer>,
     pub has_more_running: Cell<bool>,
     pub has_more_history: Cell<bool>,
     pub edit: Option<StopwatchEdit>,
@@ -103,6 +104,10 @@ impl Default for State {
             loading: Cell::new(true),
             running_limit: Cell::new(100),
             history_limit: Cell::new(100),
+            requested_running_limit: Cell::new(100),
+            requested_history_limit: Cell::new(100),
+            refreshing: Cell::new(false),
+            events_loader: Latest::default(),
             has_more_running: Cell::new(false),
             has_more_history: Cell::new(false),
             edit: None,
@@ -177,34 +182,60 @@ fn query_events(
     Ok((events, has_more_running, has_more_history))
 }
 
-fn load_events(server_url: &str, state: &State) {
-    state.loading.set(true);
-    state.error.borrow_mut().clear();
-    let result = ensure_bucket(server_url).and_then(|_| {
-        query_events(
-            server_url,
-            state.running_limit.get(),
-            state.history_limit.get(),
-        )
-    });
-    match result {
-        Ok((events, has_more_running, has_more_history)) => {
-            *state.events.borrow_mut() = events;
-            state.has_more_running.set(has_more_running);
-            state.has_more_history.set(has_more_history);
-        }
-        Err(_) => {
-            *state.error.borrow_mut() = "Unable to load stopwatch timers. Please retry.".into();
-        }
-    }
-    state.loading.set(false);
-    state.loaded.set(true);
+#[derive(Clone)]
+enum StopwatchEventsAction {
+    Refresh,
+    Start(String),
+    Stop(Event),
 }
 
-pub(crate) fn apply_events_refresh(state: &State, result: Result<StopwatchEvents, String>) {
+fn request_events(
+    s: &mut AppState,
+    action: StopwatchEventsAction,
+    running_limit: usize,
+    history_limit: usize,
+) {
+    let state = &mut s.pages.stopwatch;
+    state.refreshing.set(true);
+    state.error.borrow_mut().clear();
+    state.events_loader.request(
+        (s.server_url.clone(), action, running_limit, history_limit),
+        |(server_url, action, running_limit, history_limit)| {
+            let result = ensure_bucket(&server_url)
+                .and_then(|_| match action {
+                    StopwatchEventsAction::Refresh => Ok(()),
+                    StopwatchEventsAction::Start(label) => start_timer(&server_url, label),
+                    StopwatchEventsAction::Stop(event) => stop_timer(&server_url, &event),
+                })
+                .and_then(|_| query_events(&server_url, running_limit, history_limit));
+            (running_limit, history_limit, result)
+        },
+    );
+}
+
+fn request_events_at_requested_limits(s: &mut AppState, action: StopwatchEventsAction) {
+    let running_limit = s.pages.stopwatch.requested_running_limit.get();
+    let history_limit = s.pages.stopwatch.requested_history_limit.get();
+    request_events(s, action, running_limit, history_limit);
+}
+
+pub(crate) fn ensure_events_loading(s: &mut AppState) {
+    if s.pages.stopwatch.loaded.get()
+        || s.pages.stopwatch.events_loader.is_busy()
+        || !s.pages.stopwatch.loading.get()
+    {
+        return;
+    }
+    request_events_at_requested_limits(s, StopwatchEventsAction::Refresh);
+}
+
+pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) {
+    let (running_limit, history_limit, result) = answer;
     match result {
         Ok((events, has_more_running, has_more_history)) => {
             *state.events.borrow_mut() = events;
+            state.running_limit.set(running_limit);
+            state.history_limit.set(history_limit);
             state.has_more_running.set(has_more_running);
             state.has_more_history.set(has_more_history);
             state.error.borrow_mut().clear();
@@ -215,17 +246,14 @@ pub(crate) fn apply_events_refresh(state: &State, result: Result<StopwatchEvents
     }
     state.loading.set(false);
     state.loaded.set(true);
+    state.refreshing.set(false);
 }
 
 fn start_from_input(s: &mut AppState) {
-    let server = s.server_url.clone();
     let label = s.pages.stopwatch.label.text.clone();
-    if let Err(err) = start_timer(&server, label) {
-        *s.pages.stopwatch.error.borrow_mut() = err;
-    }
     // Upstream keeps the label in the input after starting, so a quick edit
     // of the text can seed the next timer.
-    load_events(&server, &s.pages.stopwatch);
+    request_events_at_requested_limits(s, StopwatchEventsAction::Start(label));
 }
 
 fn start_timer(server_url: &str, label: String) -> Result<(), String> {
@@ -484,8 +512,8 @@ fn start_edit_mutation(
             s.server_url.clone(),
             mutation,
             is_save,
-            state.running_limit.get(),
-            state.history_limit.get(),
+            state.requested_running_limit.get(),
+            state.requested_history_limit.get(),
         ),
         |(server_url, mutation, is_save, running_limit, history_limit)| {
             let mutation_result = match mutation {
@@ -496,9 +524,13 @@ fn start_edit_mutation(
                     util::delete_event(&server_url, BUCKET_ID, event_id)
                 }
             };
-            let refresh = mutation_result
-                .is_ok()
-                .then(|| query_events(&server_url, running_limit, history_limit));
+            let refresh = mutation_result.is_ok().then(|| {
+                (
+                    running_limit,
+                    history_limit,
+                    query_events(&server_url, running_limit, history_limit),
+                )
+            });
             (is_save, mutation_result, refresh)
         },
     );
@@ -558,11 +590,10 @@ fn timer_row(
                 true,
                 t,
                 move |s: &mut AppState, _tx| {
-                    let server = s.server_url.clone();
-                    if let Err(err) = stop_timer(&server, &event_for_stop) {
-                        *s.pages.stopwatch.error.borrow_mut() = err;
-                    }
-                    load_events(&server, &s.pages.stopwatch);
+                    request_events_at_requested_limits(
+                        s,
+                        StopwatchEventsAction::Stop(event_for_stop.clone()),
+                    );
                 },
             )
         } else {
@@ -575,7 +606,6 @@ fn timer_row(
                 true,
                 t,
                 move |s: &mut AppState, _tx| {
-                    let server = s.server_url.clone();
                     // Upstream passes `e.data.label` raw: an unlabeled timer
                     // restarts with an empty label, not the "No label" display
                     // fallback.
@@ -585,10 +615,7 @@ fn timer_row(
                         .and_then(|value| value.as_str())
                         .unwrap_or("")
                         .to_string();
-                    if let Err(err) = start_timer(&server, label) {
-                        *s.pages.stopwatch.error.borrow_mut() = err;
-                    }
-                    load_events(&server, &s.pages.stopwatch);
+                    request_events_at_requested_limits(s, StopwatchEventsAction::Start(label));
                 },
             )
         })
@@ -1072,14 +1099,6 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.stopwatch;
-    if !state.loaded.get() && !state.loading.get() {
-        load_events(&s.server_url, state);
-    } else if !state.loaded.get() {
-        // First mounted load. Rune view state is immutable here, so the page keeps
-        // its loaded flag in interior page state and refreshes it exactly once.
-        load_events(&s.server_url, state);
-    }
-
     let events = state.events.borrow();
     sync_ticks(state, &events, &locale);
     ensure_tick_thread(state);
@@ -1097,6 +1116,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .collect::<Vec<_>>();
     let error = state.error.borrow().clone();
     let loading = state.loading.get();
+    let refreshing = state.refreshing.get();
     drop(events);
 
     let label_input = input(
@@ -1145,11 +1165,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         page = page.child(alert("danger", error, t)).child(outline_button(
             "stopwatch-retry",
             "Retry",
-            true,
+            !refreshing,
             t,
             |s: &mut AppState, _tx| {
-                let server = s.server_url.clone();
-                load_events(&server, &s.pages.stopwatch);
+                request_events_at_requested_limits(s, StopwatchEventsAction::Refresh);
             },
         ));
     }
@@ -1179,15 +1198,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             page = page.child(row().w_full().mt(10.0).child(outline_button(
                 "stopwatch-show-more-running",
                 "Show more running timers",
-                true,
+                !refreshing,
                 t,
                 |s: &mut AppState, _tx| {
-                    let server = s.server_url.clone();
-                    s.pages
-                        .stopwatch
-                        .running_limit
-                        .set(s.pages.stopwatch.running_limit.get() + 100);
-                    load_events(&server, &s.pages.stopwatch);
+                    let state = &s.pages.stopwatch;
+                    let running_limit = state.requested_running_limit.get() + 100;
+                    state.requested_running_limit.set(running_limit);
+                    let history_limit = state.requested_history_limit.get();
+                    request_events(
+                        s,
+                        StopwatchEventsAction::Refresh,
+                        running_limit,
+                        history_limit,
+                    );
                 },
             )));
         }
@@ -1222,15 +1245,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 page = page.child(row().w_full().mt(10.0).child(outline_button(
                     "stopwatch-show-more-history",
                     "Show more history",
-                    true,
+                    !refreshing,
                     t,
                     |s: &mut AppState, _tx| {
-                        let server = s.server_url.clone();
-                        s.pages
-                            .stopwatch
-                            .history_limit
-                            .set(s.pages.stopwatch.history_limit.get() + 100);
-                        load_events(&server, &s.pages.stopwatch);
+                        let state = &s.pages.stopwatch;
+                        let running_limit = state.requested_running_limit.get();
+                        let history_limit = state.requested_history_limit.get() + 100;
+                        state.requested_history_limit.set(history_limit);
+                        request_events(
+                            s,
+                            StopwatchEventsAction::Refresh,
+                            running_limit,
+                            history_limit,
+                        );
                     },
                 )));
             }
@@ -1574,6 +1601,29 @@ mod tests {
         }
         assert!(rt.find("stopwatch-editor-dialog").is_none());
         assert!(rt.state.pages.stopwatch.edit.is_none());
+    }
+
+    #[test]
+    fn initial_event_load_is_backgrounded() {
+        let mut app = AppState::new("http://server".into());
+        ensure_events_loading(&mut app);
+        assert!(app.pages.stopwatch.events_loader.is_busy());
+        assert!(app.pages.stopwatch.refreshing.get());
+        assert!(app.pages.stopwatch.loading.get());
+        assert!(!app.pages.stopwatch.loaded.get());
+    }
+
+    #[test]
+    fn successful_refresh_commits_requested_limits() {
+        let state = State::default();
+        state.requested_running_limit.set(200);
+        state.requested_history_limit.set(300);
+        apply_events_answer(&state, (200, 300, Ok((Vec::new(), true, false))));
+        assert_eq!(state.running_limit.get(), 200);
+        assert_eq!(state.history_limit.get(), 300);
+        assert!(state.has_more_running.get());
+        assert!(!state.has_more_history.get());
+        assert!(!state.refreshing.get());
     }
 
     #[test]
