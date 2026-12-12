@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 
 use aw_models::Event;
-use chrono::Local;
+use chrono::{DateTime, Local, Offset as _, TimeZone as _, Timelike, Utc};
+use regex::Regex;
 use rune::tok::TextStyle;
 use rune::{
     Align, Color, Cursor, El, LineCap, NativeView, Shape, TextEdit, Tx, canvas, col, el, hairline,
@@ -19,8 +20,10 @@ use rune_kit::{ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectS
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::model::{CoreData, Usage, data_string, event_seconds, format_duration};
-use crate::pages::timeline::viz::{color_from_string, short_bucket_label, title_for_event};
+use crate::model::{
+    CoreData, Usage, buckets_afk, buckets_window, data_string, event_seconds, format_duration,
+};
+use crate::pages::timeline::viz::{color_from_string, friendly_duration};
 use crate::routes::Route;
 use crate::theme::awtype as type_;
 use crate::theme::{AwTheme, rgb};
@@ -834,30 +837,699 @@ fn score_row(
         )
 }
 
-fn ring_segment(
-    cx: f32,
-    cy: f32,
-    outer: f32,
-    inner: f32,
-    start_deg: f32,
-    end_deg: f32,
-) -> rune::Path {
-    let mut path = rune::Path::new();
-    let steps = 24;
-    for i in 0..=steps {
-        let angle = (start_deg + (end_deg - start_deg) * i as f32 / steps as f32).to_radians();
-        let point = [cx + angle.cos() * outer, cy + angle.sin() * outer];
-        path = if i == 0 {
-            path.move_to(point)
+#[derive(Clone)]
+struct ColorClass {
+    name: Vec<String>,
+    regex: Option<Regex>,
+    rank: i64,
+    select_keys: Vec<String>,
+    color: Option<Color>,
+}
+
+fn parse_hex_color(value: &str) -> Option<Color> {
+    let hex = value.strip_prefix('#')?;
+    let hex = if hex.len() == 3 {
+        hex.chars().map(|c| format!("{c}{c}")).collect::<String>()
+    } else {
+        hex.to_string()
+    };
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(rgb(r, g, b))
+}
+
+fn migrated_default_color<'a>(name: &[String], color: &'a str) -> &'a str {
+    match (name.join(">").as_str(), color.to_ascii_uppercase().as_str()) {
+        ("Work", "#0F0") => "#4ADE80",
+        ("Media", "#F33") => "#F87171",
+        ("Media>Games", "#F80") => "#FB923C",
+        ("Media>Video", "#F33") => "#F87171",
+        ("Media>Social Media", "#FCC400") => "#FACC15",
+        ("Media>Music", "#A8FC00") => "#A3E635",
+        ("Comms", "#9FF") => "#67E8F9",
+        _ => color,
+    }
+}
+
+fn class_rule_regex(rule: &Value) -> Option<Regex> {
+    if rule.get("type").and_then(Value::as_str) != Some("regex") {
+        return None;
+    }
+    let pattern = rule
+        .get("regex")
+        .and_then(Value::as_str)
+        .filter(|pattern| !pattern.is_empty())?;
+    let ignore_case = rule
+        .get("ignore_case")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let source = if ignore_case {
+        format!("(?im){pattern}")
+    } else {
+        format!("(?m){pattern}")
+    };
+    Regex::new(&source).ok()
+}
+
+fn normalize_select_keys(rule: &Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(values) = rule.get("select_keys").and_then(Value::as_array) {
+        for value in values.iter().filter_map(Value::as_str) {
+            if !value.is_empty() && !keys.iter().any(|key| key == value) {
+                keys.push(value.to_string());
+            }
+        }
+    }
+    keys
+}
+
+fn integer_rule_rank(rule: &Value) -> Option<i64> {
+    rule.get("priority")
+        .or_else(|| rule.get("weight"))
+        .and_then(Value::as_i64)
+}
+
+fn parse_color_class(value: &Value) -> Option<ColorClass> {
+    let name = match value.get("name") {
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.as_str().map(str::to_string))
+            .collect::<Vec<_>>(),
+        Some(Value::String(part)) => vec![part.clone()],
+        _ => return None,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let empty = Value::Null;
+    let rule = value.get("rule").unwrap_or(&empty);
+    let explicit_rank = integer_rule_rank(rule);
+    let color = value
+        .get("data")
+        .and_then(|data| data.get("color"))
+        .and_then(Value::as_str)
+        .map(|color| migrated_default_color(&name, color))
+        .and_then(parse_hex_color);
+    Some(ColorClass {
+        rank: explicit_rank.unwrap_or(name.len() as i64 * 10),
+        regex: class_rule_regex(rule),
+        select_keys: normalize_select_keys(rule),
+        name,
+        color,
+    })
+}
+
+fn create_missing_color_parents(classes: &mut Vec<ColorClass>) {
+    let mut index = 0;
+    while index < classes.len() {
+        let name = classes[index].name.clone();
+        for depth in 1..name.len() {
+            let prefix = name[..depth].to_vec();
+            if !classes.iter().any(|class| class.name == prefix) {
+                classes.push(ColorClass {
+                    rank: prefix.len() as i64 * 10,
+                    regex: None,
+                    select_keys: Vec::new(),
+                    name: prefix,
+                    color: None,
+                });
+            }
+        }
+        index += 1;
+    }
+}
+
+/// Category matcher used by VisTimeline and SunburstClock. It keeps the
+/// priority/select-keys semantics from upstream `matchString`; when the server
+/// has no stored classes, the already-loaded install defaults are reused.
+fn color_classes(settings: &Value, loaded: &[ClassRule]) -> Vec<ColorClass> {
+    let mut classes = if let Some(entries) = settings.get("classes").and_then(Value::as_array) {
+        entries.iter().filter_map(parse_color_class).collect()
+    } else {
+        loaded
+            .iter()
+            .map(|class| ColorClass {
+                rank: if class.priority != 0 {
+                    class.priority
+                } else {
+                    class.name.len() as i64 * 10
+                },
+                regex: class.regex.clone(),
+                select_keys: Vec::new(),
+                name: class.name.clone(),
+                color: class.color,
+            })
+            .collect()
+    };
+    create_missing_color_parents(&mut classes);
+    classes
+}
+
+fn match_color_class<'a>(
+    classes: &'a [ColorClass],
+    subject: &str,
+    event: &Event,
+) -> Option<&'a ColorClass> {
+    let mut best: Option<&ColorClass> = None;
+    for class in classes.iter().filter(|class| class.regex.is_some()) {
+        let Some(regex) = &class.regex else { continue };
+        let matches = if class.select_keys.is_empty() {
+            regex.is_match(subject)
         } else {
-            path.line_to(point)
+            class.select_keys.iter().any(|key| {
+                event
+                    .data
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| regex.is_match(value))
+            })
+        };
+        if matches && best.is_none_or(|current| class.rank > current.rank) {
+            best = Some(class);
+        }
+    }
+    best
+}
+
+fn inherited_class_color(classes: &[ColorClass], class: &ColorClass) -> Color {
+    if let Some(color) = class.color {
+        return color;
+    }
+    if class.name.len() > 1 {
+        let parent = class.name[..class.name.len() - 1].to_vec();
+        if let Some(parent) = classes.iter().find(|candidate| candidate.name == parent) {
+            return inherited_class_color(classes, parent);
+        }
+    }
+    rgb(204, 204, 204)
+}
+
+fn js_string(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(value)) => value.clone(),
+        Some(Value::Null) | None => "undefined".into(),
+        Some(Value::Bool(value)) => value.to_string(),
+        Some(Value::Number(value)) => value.to_string(),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => value.to_string(),
+    }
+}
+
+fn categorization_subject(bucket_type: &str, event: &Event) -> Option<String> {
+    match bucket_type {
+        "currentwindow" => Some(format!(
+            "{}\n{}",
+            js_string(event.data.get("app")),
+            js_string(event.data.get("title"))
+        )),
+        "web.tab.current" => Some(format!(
+            "{}\n{}",
+            js_string(event.data.get("title")),
+            js_string(event.data.get("url"))
+        )),
+        kind if kind.starts_with("app.editor") => Some(js_string(event.data.get("file"))),
+        kind if kind.starts_with("general.stopwatch") => Some(js_string(event.data.get("label"))),
+        _ => None,
+    }
+}
+
+/// Port of upstream `getCategoryColorFromEvent`, including the default-off
+/// uncategorized-color fallback setting.
+fn timeline_event_color(
+    bucket_type: &str,
+    event: &Event,
+    classes: &[ColorClass],
+    settings: &Value,
+) -> Color {
+    if let Some(subject) = categorization_subject(bucket_type, event) {
+        if let Some(class) = match_color_class(classes, &subject, event) {
+            return inherited_class_color(classes, class);
+        }
+        let fallback_enabled = settings
+            .get("useColorFallback")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return if fallback_enabled {
+            color_from_string(&subject)
+        } else {
+            rgb(204, 204, 204)
         };
     }
-    for i in (0..=steps).rev() {
-        let angle = (start_deg + (end_deg - start_deg) * i as f32 / steps as f32).to_radians();
-        path = path.line_to([cx + angle.cos() * inner, cy + angle.sin() * inner]);
+    if bucket_type == "afkstatus" {
+        return color_from_string(data_string(event, "status").unwrap_or(""));
     }
-    path.close()
+    color_from_string(&timeline_title_attr(bucket_type, event))
+}
+
+fn utf16_prefix(value: &str, units: usize) -> String {
+    String::from_utf16_lossy(&value.encode_utf16().take(units).collect::<Vec<_>>())
+}
+
+/// Exact `getTitleAttr` presentation key from upstream `util/color.ts`.
+fn timeline_title_attr(bucket_type: &str, event: &Event) -> String {
+    match bucket_type {
+        "currentwindow" => data_string(event, "app").unwrap_or("").to_string(),
+        "web.tab.current" => {
+            let url = data_string(event, "url").unwrap_or("");
+            let re = Regex::new(r"^.+://(?:www.)?([^/]+)").expect("domain regex");
+            re.captures(url)
+                .and_then(|captures| captures.get(1))
+                .map(|domain| domain.as_str().to_string())
+                .unwrap_or_else(|| url.to_string())
+        }
+        "afkstatus" => data_string(event, "status").unwrap_or("").to_string(),
+        kind if kind.starts_with("app.editor") => data_string(event, "file")
+            .and_then(|file| file.rsplit('/').next())
+            .unwrap_or("")
+            .to_string(),
+        kind if kind.starts_with("general.stopwatch") => {
+            data_string(event, "label").unwrap_or("").to_string()
+        }
+        _ => {
+            if let Some(title) = data_string(event, "title") {
+                return title.to_string();
+            }
+            if event.data.len() == 1
+                && let Some(value) = event.data.values().next().and_then(Value::as_str)
+            {
+                return utf16_prefix(value, 50);
+            }
+            String::new()
+        }
+    }
+}
+
+fn hsl_darken(color: Color, ratio: f32) -> Color {
+    let r = color.r.clamp(0.0, 1.0);
+    let g = color.g.clamp(0.0, 1.0);
+    let b = color.b.clamp(0.0, 1.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let mut l = (max + min) / 2.0;
+    let delta = max - min;
+    let (mut h, s) = if delta <= f32::EPSILON {
+        (0.0, 0.0)
+    } else {
+        let s = if l > 0.5 {
+            delta / (2.0 - max - min)
+        } else {
+            delta / (max + min)
+        };
+        let mut h = if max == r {
+            (g - b) / delta + if g < b { 6.0 } else { 0.0 }
+        } else if max == g {
+            (b - r) / delta + 2.0
+        } else {
+            (r - g) / delta + 4.0
+        };
+        h /= 6.0;
+        (h, s)
+    };
+    l *= 1.0 - ratio;
+    if s <= f32::EPSILON {
+        return Color {
+            r: l,
+            g: l,
+            b: l,
+            a: color.a,
+        };
+    }
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+    fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 1.0 / 2.0 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    }
+    h = h.fract();
+    Color {
+        r: hue_to_rgb(p, q, h + 1.0 / 3.0),
+        g: hue_to_rgb(p, q, h),
+        b: hue_to_rgb(p, q, h - 1.0 / 3.0),
+        a: color.a,
+    }
+}
+
+fn local_clock(ts: DateTime<Utc>) -> String {
+    ts.with_timezone(&Local).format("%H:%M:%S").to_string()
+}
+
+fn local_datetime(ts: DateTime<Utc>) -> String {
+    ts.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// Plain-text equivalent of upstream `buildTooltip`; Rune's native help rows
+/// cannot contain the original HTML table or linkified URL.
+fn timeline_tooltip(bucket_type: &str, event: &Event) -> String {
+    let start = event.timestamp;
+    let stop = event.timestamp + event.duration;
+    let same_day =
+        start.with_timezone(&Local).date_naive() == stop.with_timezone(&Local).date_naive();
+    let (start_text, stop_text) = if same_day {
+        (local_clock(start), local_clock(stop))
+    } else {
+        (local_datetime(start), local_datetime(stop))
+    };
+    let mut rows = vec![
+        format!("Start: {start_text}"),
+        format!("Stop: {stop_text}"),
+        format!("Duration: {}", friendly_duration(event_seconds(event))),
+    ];
+    match bucket_type {
+        "currentwindow" => {
+            rows.push(format!("App: {}", data_string(event, "app").unwrap_or("")));
+            rows.push(format!(
+                "Title: {}",
+                data_string(event, "title").unwrap_or("")
+            ));
+        }
+        "web.tab.current" => {
+            rows.push(format!(
+                "Title: {}",
+                data_string(event, "title").unwrap_or("")
+            ));
+            rows.push(format!("URL: {}", data_string(event, "url").unwrap_or("")));
+        }
+        kind if kind.starts_with("app.editor") => {
+            let file = data_string(event, "file").unwrap_or("");
+            rows.push(format!(
+                "Filename: {}",
+                file.rsplit('/').next().unwrap_or("")
+            ));
+            rows.push(format!("Path: {file}"));
+            rows.push(format!(
+                "Language: {}",
+                data_string(event, "language").unwrap_or("")
+            ));
+        }
+        kind if kind.starts_with("general.stopwatch") => {
+            rows.push(format!(
+                "Label: {}",
+                data_string(event, "label").unwrap_or("")
+            ));
+        }
+        _ => rows.push(format!(
+            "Data: {}",
+            serde_json::to_string(&event.data).unwrap_or_else(|_| "{}".into())
+        )),
+    }
+    rows.join("\n")
+}
+
+fn sunburst_help(event: &Event, title: &str) -> String {
+    let start = event.timestamp.with_timezone(&Local);
+    format!(
+        "{}\n{}\n{}\n{}\n{}",
+        start.format("%Y-%m-%d"),
+        title,
+        start.format("%H:%M:%S"),
+        friendly_duration(event_seconds(event)),
+        data_string(event, "title").unwrap_or("")
+    )
+}
+
+#[derive(Clone)]
+struct SunburstArc {
+    depth: usize,
+    x0: f64,
+    x1: f64,
+    event: Event,
+    title: String,
+    color: Color,
+}
+
+fn event_end_ms(event: &Event) -> i64 {
+    event.timestamp.timestamp_millis() + event.duration.num_milliseconds()
+}
+
+/// aw-transform's five-second `flood`, duplicated at this visualization seam
+/// because SunburstClock's upstream query floods both source buckets before
+/// building the hierarchy. Zero-duration events are dropped; overlaps resolve
+/// in favor of the later event and same-data neighbors merge.
+fn flood_events(events: &[Event], pulsetime: chrono::Duration) -> Vec<Event> {
+    let mut events = events.to_vec();
+    events.sort_by_key(|event| (event.timestamp, event.duration));
+    let negative_gap_trim_thres = chrono::Duration::milliseconds(100);
+    let zero = chrono::Duration::zero();
+
+    for index in 1..events.len() {
+        let (head, tail) = events.split_at_mut(index);
+        let first = &mut head[index - 1];
+        let second = &mut tail[0];
+        let first_end = first.calculate_endtime();
+        let second_end = second.calculate_endtime();
+        let gap = second.timestamp - first_end;
+        if gap < zero && first.data == second.data {
+            let start = first.timestamp.min(second.timestamp);
+            let end = first_end.max(second_end);
+            first.timestamp = start;
+            first.duration = end - start;
+            second.timestamp = end;
+            second.duration = zero;
+        } else if gap > -negative_gap_trim_thres && gap <= pulsetime {
+            if first.data == second.data {
+                if first.duration >= second.duration {
+                    first.duration = second_end - first.timestamp;
+                    second.timestamp = second_end;
+                    second.duration = zero;
+                } else {
+                    second.timestamp = first.timestamp;
+                    second.duration = second_end - second.timestamp;
+                    first.duration = zero;
+                }
+            } else {
+                let midpoint = first_end + gap / 2;
+                first.duration = midpoint - first.timestamp;
+                second.timestamp = midpoint;
+                second.duration = second_end - midpoint;
+            }
+        }
+    }
+
+    let mut normalized: Vec<Event> = Vec::with_capacity(events.len());
+    for event in events.into_iter().filter(|event| event.duration > zero) {
+        let mut merged = false;
+        while let Some(previous) = normalized.last_mut() {
+            let previous_end = previous.calculate_endtime();
+            let same_data = previous.data == event.data;
+            if previous_end < event.timestamp || (previous_end == event.timestamp && !same_data) {
+                break;
+            }
+            if same_data {
+                let end = previous_end.max(event.calculate_endtime());
+                previous.duration = end - previous.timestamp;
+                merged = true;
+                break;
+            }
+            previous.duration = event.timestamp - previous.timestamp;
+            if previous.duration > zero {
+                break;
+            }
+            normalized.pop();
+        }
+        if !merged {
+            normalized.push(event);
+        }
+    }
+    normalized
+}
+
+/// The upstream buildHierarchy scan. Despite the misleading `'desc'` argument
+/// in the Vue code, lodash sorts both arrays ascending; boundary touches fall
+/// into its catch-all arm and are still attached to the current AFK parent.
+fn sunburst_hierarchy(afk_events: &[Event], window_events: &[Event]) -> Vec<(Event, Vec<Event>)> {
+    let mut parents = afk_events.to_vec();
+    let mut children = window_events.to_vec();
+    parents.sort_by_key(|event| event.timestamp);
+    children.sort_by_key(|event| event.timestamp);
+
+    let mut result: Vec<(Event, Vec<Event>)> = Vec::new();
+    let mut child_index = 0usize;
+    for parent in parents {
+        let parent_start = parent.timestamp;
+        let parent_end = parent.timestamp + parent.duration;
+        let mut assigned = Vec::new();
+        while child_index < children.len() {
+            let child = &children[child_index];
+            let child_start = child.timestamp;
+            let child_end = child.timestamp + child.duration;
+            if child_end < parent_start {
+                child_index += 1;
+            } else if child_start > parent_start
+                && child_end < parent_end
+                && child_start < parent_end
+            {
+                assigned.push(child.clone());
+                child_index += 1;
+            } else if child_start > parent_end {
+                break;
+            } else {
+                assigned.push(child.clone());
+                child_index += 1;
+            }
+        }
+        result.push((parent, assigned));
+    }
+    result
+}
+
+fn local_offset_at_ms(ms: i64) -> i64 {
+    DateTime::<Utc>::from_timestamp_millis(ms)
+        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp_millis(0).unwrap())
+        .with_timezone(&Local)
+        .offset()
+        .fix()
+        .local_minus_utc() as i64
+}
+
+/// Millisecond exact port of the upstream DST-transition scan.
+fn sunburst_offset_transitions(start: i64, end: i64) -> Vec<i64> {
+    let mut transitions = Vec::new();
+    let mut from = start;
+    while from < end {
+        let mut low = from;
+        let mut high = (from + 3_600_000).min(end);
+        let offset = local_offset_at_ms(low);
+        if local_offset_at_ms(high) != offset {
+            while high - low > 1 {
+                let middle = (low + high) / 2;
+                if local_offset_at_ms(middle) == offset {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            if high < end {
+                transitions.push(high);
+            }
+        }
+        from += 3_600_000;
+    }
+    transitions
+}
+
+fn wall_clock_angle_ms(ms: i64) -> f64 {
+    let local = DateTime::<Utc>::from_timestamp_millis(ms)
+        .unwrap_or_else(|| DateTime::<Utc>::from_timestamp_millis(0).unwrap())
+        .with_timezone(&Local);
+    let seconds = local.hour() as f64 * 3600.0
+        + local.minute() as f64 * 60.0
+        + local.second() as f64
+        + local.timestamp_subsec_millis() as f64 / 1000.0;
+    std::f64::consts::TAU * seconds / 86_400.0
+}
+
+fn push_sunburst_arcs(
+    event: &Event,
+    depth: usize,
+    title: String,
+    color: Color,
+    period_start: i64,
+    period_end: i64,
+    transitions: &[i64],
+    out: &mut Vec<SunburstArc>,
+) {
+    let timestamp = event.timestamp.timestamp_millis();
+    let start = timestamp.max(period_start);
+    let end = event_end_ms(event).min(period_end);
+    // 0.001 radians is about 14 seconds on the fixed 24-hour dial.
+    if !(std::f64::consts::TAU * (end - start) as f64 / 86_400_000.0 > 0.001) {
+        return;
+    }
+    let mut bounds = vec![start];
+    bounds.extend(
+        transitions
+            .iter()
+            .copied()
+            .filter(|transition| *transition > start && *transition < end),
+    );
+    bounds.push(end);
+    for pair in bounds.windows(2) {
+        let from = pair[0];
+        let to = pair[1];
+        if to <= from {
+            continue;
+        }
+        let x0 = wall_clock_angle_ms(from);
+        let x1 = x0 + std::f64::consts::TAU * (to - from) as f64 / 86_400_000.0;
+        out.push(SunburstArc {
+            depth,
+            x0,
+            x1,
+            event: event.clone(),
+            title: title.clone(),
+            color,
+        });
+    }
+}
+
+fn clock_point(cx: f32, cy: f32, radius: f32, angle: f64) -> [f32; 2] {
+    [
+        cx + radius * angle.sin() as f32,
+        cy - radius * angle.cos() as f32,
+    ]
+}
+
+fn fmt_point(point: [f32; 2]) -> String {
+    format!("{:.3} {:.3}", point[0], point[1])
+}
+
+/// SVG annular sector using the same clockwise-from-twelve-o'clock angle
+/// convention as d3.arc. Full-circle sectors are split into two half arcs
+/// because SVG cannot represent one arc with coincident endpoints.
+fn ring_segment_svg(cx: f32, cy: f32, outer: f32, inner: f32, start: f64, end: f64) -> String {
+    let sweep = (end - start).max(0.0);
+    let outer_start = fmt_point(clock_point(cx, cy, outer, start));
+    let outer_end = fmt_point(clock_point(cx, cy, outer, end));
+    let inner_end = fmt_point(clock_point(cx, cy, inner, end));
+    let inner_start = fmt_point(clock_point(cx, cy, inner, start));
+    let large = u8::from(sweep > std::f64::consts::PI);
+    if sweep >= std::f64::consts::TAU - 0.000_001 {
+        let middle = start + std::f64::consts::PI;
+        let outer_mid = fmt_point(clock_point(cx, cy, outer, middle));
+        let inner_mid = fmt_point(clock_point(cx, cy, inner, middle));
+        format!(
+            "M {outer_start} A {outer:.3} {outer:.3} 0 1 1 {outer_mid} A {outer:.3} {outer:.3} 0 1 1 {outer_end} L {inner_end} A {inner:.3} {inner:.3} 0 1 0 {inner_mid} A {inner:.3} {inner:.3} 0 1 0 {inner_start} Z"
+        )
+    } else {
+        format!(
+            "M {outer_start} A {outer:.3} {outer:.3} 0 {large} 1 {outer_end} L {inner_end} A {inner:.3} {inner:.3} 0 {large} 0 {inner_start} Z"
+        )
+    }
+}
+
+fn legend_swatch(key: &'static str, label: &'static str, fill: Color) -> El {
+    el().key(key)
+        .size(75.0, 30.0)
+        .radius(3.0)
+        .fill(fill)
+        .center()
+        .child(
+            text(label)
+                .font(TextStyle::new(12.0, 600.0).lh(14.0))
+                .color(Color::WHITE),
+        )
 }
 
 fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
@@ -867,55 +1539,337 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             t,
         );
     }
-    if data.category_events.is_empty() {
+    let window_bucket = buckets_window(&data.core.buckets, data.host)
+        .first()
+        .cloned();
+    let afk_bucket = buckets_afk(&data.core.buckets, data.host).first().cloned();
+    let (Some(window_bucket), Some(afk_bucket)) = (window_bucket, afk_bucket) else {
         return missing_watcher_note(data.locale, t);
-    }
-    const SIZE: f32 = 560.0;
-    const CENTER: f32 = SIZE / 2.0;
-    let day_start = data.core.day_start.with_timezone(&Local);
+    };
+
+    const WIDTH: f32 = 750.0;
+    const HEIGHT: f32 = 600.0;
+    const CX: f32 = WIDTH / 2.0;
+    const CY: f32 = HEIGHT / 2.0;
+    const RADIUS: f32 = 300.0;
+
+    let pulse = chrono::Duration::seconds(5);
+    let afk_events = flood_events(data.core.bucket_events(&afk_bucket), pulse);
+    let window_events = flood_events(data.core.bucket_events(&window_bucket), pulse);
+    let has_data = !afk_events.is_empty() && !window_events.is_empty();
+    let period_start = data.core.day_start.timestamp_millis();
+    let period_end = data.core.day_end.timestamp_millis();
+    let transitions = sunburst_offset_transitions(period_start, period_end);
+    let classes = color_classes(&data.core.settings, data.classes);
+    let hierarchy = if has_data {
+        sunburst_hierarchy(&afk_events, &window_events)
+    } else {
+        Vec::new()
+    };
+    let max_depth = if hierarchy.iter().any(|(_, children)| !children.is_empty()) {
+        2
+    } else {
+        1
+    };
+    let rings = max_depth + 1;
+    let radius_at = |depth: usize, outer: bool| {
+        let level = depth + usize::from(outer);
+        (RADIUS * RADIUS * level as f32 / rings as f32).sqrt()
+    };
+
     let mut shape = Shape::new();
-    for hour in 0..24 {
-        let angle = hour as f32 * 15.0 - 90.0;
-        let rad = angle.to_radians();
-        shape = shape.line(
-            [CENTER + rad.cos() * 205.0, CENTER + rad.sin() * 205.0],
-            [CENTER + rad.cos() * 214.0, CENTER + rad.sin() * 214.0],
+    let mut arcs = Vec::new();
+    for (parent, children) in &hierarchy {
+        let status = data_string(parent, "status")
+            .or_else(|| data_string(parent, "app"))
+            .unwrap_or("")
+            .to_string();
+        push_sunburst_arcs(
+            parent,
+            1,
+            status.clone(),
+            color_from_string(&status),
+            period_start,
+            period_end,
+            &transitions,
+            &mut arcs,
+        );
+        for child in children {
+            let title = data_string(child, "app")
+                .or_else(|| data_string(child, "status"))
+                .unwrap_or("")
+                .to_string();
+            push_sunburst_arcs(
+                child,
+                2,
+                title,
+                timeline_event_color("currentwindow", child, &classes, &data.core.settings),
+                period_start,
+                period_end,
+                &transitions,
+                &mut arcs,
+            );
+        }
+    }
+    for arc in &arcs {
+        let outer = radius_at(arc.depth, true);
+        let inner = radius_at(arc.depth, false);
+        let sector = ring_segment_svg(CX, CY, outer, inner, arc.x0, arc.x1);
+        shape = shape.fill_svg(&sector, arc.color).stroke_svg(
+            &sector,
             1.0,
             LineCap::Butt,
-            t.border,
+            Color::WHITE,
         );
     }
-    for categorized in data.categorized {
-        let start = categorized.event.timestamp.with_timezone(&Local);
-        let end = (categorized.event.timestamp + categorized.event.duration).with_timezone(&Local);
-        let start_seconds = (start - day_start).num_seconds().clamp(0, 86_400) as f32;
-        let end_seconds = (end - day_start).num_seconds().clamp(0, 86_400) as f32;
-        if end_seconds <= start_seconds {
+
+    // Quarter-hour labels use upstream's radius-155/170 tick and radius-130/140
+    // text placement. Non-midnight startOfDay and in-range Now get the same markers.
+    let mut clock_marks: Vec<(f64, String)> = [0.0, 6.0, 12.0, 18.0]
+        .into_iter()
+        .map(|hour| (hour, format!("{:02}:00", hour as i64)))
+        .collect();
+    let day_start_local = data.core.day_start.with_timezone(&Local);
+    if day_start_local.hour() != 0 || day_start_local.minute() != 0 {
+        let hour = day_start_local.hour() as f64 + day_start_local.minute() as f64 / 60.0;
+        clock_marks.push((hour, format!("{} ☀", day_start_local.format("%H:%M"))));
+    }
+    let now = Utc::now();
+    if now >= data.core.day_start && now < data.core.day_end {
+        let local_now = now.with_timezone(&Local);
+        let hour = local_now.hour() as f64 + local_now.minute() as f64 / 60.0;
+        clock_marks.push((hour, "Now".into()));
+    }
+    let mut chart = el().key("sunburst-clock-chart").size(WIDTH, HEIGHT);
+    for (hour, _) in &clock_marks {
+        let angle = std::f64::consts::TAU * (*hour / 24.0) - std::f64::consts::FRAC_PI_2;
+        let (sin, cos) = (angle.sin() as f32, angle.cos() as f32);
+        shape = shape.line(
+            [CX + 155.0 * cos, CY + 155.0 * sin],
+            [CX + 170.0 * cos, CY + 170.0 * sin],
+            1.0,
+            LineCap::Butt,
+            rgb(204, 204, 204),
+        );
+    }
+    chart = chart.child(
+        canvas(shape.view_box(WIDTH, HEIGHT))
+            .size(WIDTH, HEIGHT)
+            .absolute(0.0, 0.0),
+    );
+    for (hour, label) in &clock_marks {
+        let angle = std::f64::consts::TAU * (*hour / 24.0) - std::f64::consts::FRAC_PI_2;
+        let x = CX + 130.0 * angle.cos() as f32;
+        let y = CY + 5.0 + 140.0 * angle.sin() as f32;
+        chart = chart.child(
+            text(label.clone())
+                .font(TextStyle::new(14.4, 400.0).lh(17.0))
+                .color(rgb(153, 153, 153))
+                .align(Align::Center)
+                .w(64.0)
+                .absolute(x - 32.0, y - 8.0),
+        );
+    }
+
+    // Native rectangular hit targets cannot exactly represent annular hit
+    // regions. A compact target on each segment still exposes the same event
+    // inspection text through Rune's accessible/help tooltip mechanism.
+    for (index, arc) in arcs.iter().enumerate() {
+        let outer = radius_at(arc.depth, true);
+        let inner = radius_at(arc.depth, false);
+        let radius = (outer + inner) / 2.0;
+        let angle = (arc.x0 + arc.x1) / 2.0;
+        let center = clock_point(CX, CY, radius, angle);
+        let width = (outer as f64 * (arc.x1 - arc.x0)).max(8.0).min(110.0) as f32 + 4.0;
+        let height = (outer - inner).max(14.0) + 4.0;
+        chart = chart.child(
+            el().key(format!("sunburst-hit-{index}"))
+                .label(arc.title.clone())
+                .help(sunburst_help(&arc.event, &arc.title))
+                .cursor(Cursor::Pointer)
+                .absolute(center[0] - width / 2.0, center[1] - height / 2.0)
+                .size(width, height),
+        );
+    }
+
+    let center_key = if has_data {
+        "ui.sunburstClock.hoverToInspect"
+    } else {
+        "visualizations.noData"
+    };
+    chart = chart.child(
+        text(crate::i18n::tr(data.locale, center_key))
+            .font(TextStyle::new(24.0, 400.0).lh(28.0))
+            .color(rgb(221, 221, 221))
+            .align(Align::Center)
+            .w(140.0)
+            .absolute(CX - 70.0, 260.0),
+    );
+
+    let legend = col()
+        .key("sunburst-clock-legend")
+        .gap(3.0)
+        .child(legend_swatch("legend-afk", "afk", color_from_string("afk")))
+        .child(legend_swatch(
+            "legend-not-afk",
+            "not-afk",
+            color_from_string("not-afk"),
+        ))
+        .child(legend_swatch(
+            "legend-hibernating",
+            "hibernating",
+            color_from_string("hibernating"),
+        ))
+        .absolute(3.0, 10.0);
+
+    el().key("sunburst-clock")
+        .w_full()
+        .h(620.0)
+        .mt(10.0)
+        .child(row().w_full().justify_center().child(chart))
+        .child(legend)
+}
+
+struct DailyTimelineLane {
+    id: String,
+    label: String,
+    bucket_type: String,
+    events: Vec<Event>,
+}
+
+fn shorten_timeline_bucket_id(bucket_id: &str) -> Option<String> {
+    let head = bucket_id.split('_').next().unwrap_or(bucket_id);
+    let body = head
+        .strip_prefix("aw-watcher-")
+        .or_else(|| head.strip_prefix("aw-"))
+        .unwrap_or(head);
+    if body.is_empty() || body == head {
+        None
+    } else {
+        Some(body.to_string())
+    }
+}
+
+fn timeline_real_host(bucket: &aw_models::Bucket) -> Option<&str> {
+    let host = if !bucket.hostname.is_empty() {
+        Some(bucket.hostname.as_str())
+    } else {
+        bucket.data.get("hostname").and_then(Value::as_str)
+    };
+    host.filter(|host| !host.is_empty() && *host != "unknown")
+}
+
+fn timeline_wrap_opportunities(value: String) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        out.push(ch);
+        if matches!(ch, '/' | '_' | '-') {
+            out.push('\u{200b}');
+        }
+    }
+    out
+}
+
+/// Text form of upstream `formatTimelineBucketLabelHtml`, including synced
+/// bucket labels, zero-width break hints and all-or-nothing host
+/// disambiguation. The full id is still exposed as the row label's native
+/// help text.
+fn timeline_bucket_label(bucket: &aw_models::Bucket, hostname_collision: bool) -> String {
+    const SYNC_MARKER: &str = "-synced-from-";
+    if let Some(index) = bucket.id.find(SYNC_MARKER) {
+        let base = &bucket.id[..index];
+        let remote = &bucket.id[index + SYNC_MARKER.len()..];
+        let watcher = shorten_timeline_bucket_id(base)
+            .unwrap_or_else(|| base.split('_').next().unwrap_or(base).to_string());
+        return timeline_wrap_opportunities(format!("{watcher} @ {remote}"));
+    }
+    let short = shorten_timeline_bucket_id(&bucket.id).unwrap_or_else(|| bucket.id.clone());
+    timeline_wrap_opportunities(
+        if hostname_collision && let Some(host) = timeline_real_host(bucket) {
+            format!("{short} @ {host}")
+        } else {
+            short
+        },
+    )
+}
+
+const TIMELINE_ROW_LABEL_STYLE: TextStyle = TextStyle::new(16.0, 400.0).lh(19.2);
+const TIMELINE_ROW_H: f32 = 51.0;
+
+/// (panel width, group height) for vis-timeline's auto-sized row label. The
+/// stylesheet caps the inner content at 250px, wraps anywhere, uses
+/// line-height 1.2, and pads it by 5px on every side. Item rows are otherwise
+/// 10px top margin + 36px item + 5px bottom residual.
+fn timeline_row_label_metrics(label: &str) -> (f32, f32) {
+    let natural = rune::text::measure(label, &[], TIMELINE_ROW_LABEL_STYLE, None).0;
+    let content_width = natural.min(250.0).max(1.0);
+    let (_, text_height) = rune::text::measure_with(
+        label,
+        &[],
+        TIMELINE_ROW_LABEL_STYLE,
+        Some(content_width),
+        rune::text::RichLayoutOptions::new().wrap_anywhere(),
+    );
+    (
+        content_width + 10.0,
+        (text_height + 10.0).ceil().max(TIMELINE_ROW_H),
+    )
+}
+
+fn collect_daily_timeline_lanes(core: &CoreData) -> Vec<DailyTimelineLane> {
+    // Upstream decides hostname suffixes over every loaded bucket, before
+    // rows without events are hidden.
+    let mut label_counts = HashMap::<String, usize>::new();
+    for bucket in core.buckets.values() {
+        if timeline_real_host(bucket).is_some() {
+            let short = shorten_timeline_bucket_id(&bucket.id).unwrap_or_else(|| bucket.id.clone());
+            *label_counts.entry(short).or_default() += 1;
+        }
+    }
+    let hostname_collision = label_counts.values().any(|count| *count > 1);
+
+    let mut bucket_ids = core.buckets.keys().collect::<Vec<_>>();
+    bucket_ids.sort();
+    let mut lanes = Vec::new();
+    for bucket_id in bucket_ids {
+        let bucket = &core.buckets[bucket_id];
+        let mut events = core
+            .bucket_events(&bucket.id)
+            .iter()
+            .filter(|event| {
+                // VisTimeline.vue's filterShortEvents drops duration <= 1s before
+                // indexing; rows consisting only of those events are hidden.
+                event_seconds(event) > 1.0
+                    && event.timestamp < core.day_end
+                    && event.timestamp + event.duration > core.day_start
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        events.sort_by_key(|event| event.timestamp);
+        if events.is_empty() {
             continue;
         }
-        let a0 = start_seconds / 86_400.0 * 360.0 - 90.0;
-        let a1 = end_seconds / 86_400.0 * 360.0 - 90.0;
-        let color = color_for_category(data.classes, &categorized.path, t.uncategorized);
-        let path = ring_segment(CENTER, CENTER, 205.0, 120.0, a0, a1.max(a0 + 0.25));
-        shape = shape
-            .fill_path(&path, color)
-            .stroke_path(&path, 0.7, LineCap::Butt, Color::WHITE);
+        lanes.push(DailyTimelineLane {
+            id: bucket.id.clone(),
+            label: timeline_bucket_label(bucket, hostname_collision),
+            bucket_type: bucket._type.clone(),
+            events,
+        });
     }
-    col()
-        .w_full()
-        .h(610.0)
-        .center()
-        .child(canvas(shape.view_box(SIZE, SIZE)).size(SIZE, SIZE))
-        .child(
-            text(crate::i18n::tr(
-                data.locale,
-                "ui.sunburstClock.windowActivityByTimeOfDay",
-            ))
-            .font(type_::LABEL)
-            .color(t.text_muted)
-            .align(Align::Center)
-            .w_full(),
-        )
+    lanes
+}
+
+/// Round an instant down to the current local wall-clock hour. This matters
+/// in half- and quarter-hour time zones, where vis-timeline's hour ticks are
+/// not aligned to UTC epoch hours.
+fn local_hour_floor_utc(instant: DateTime<Utc>) -> DateTime<Utc> {
+    let local = instant.with_timezone(&Local);
+    if let Some(naive) = local.date_naive().and_hms_opt(local.hour(), 0, 0)
+        && let Some(local_tick) = Local.from_local_datetime(&naive).earliest()
+    {
+        return local_tick.with_timezone(&Utc);
+    }
+    instant
 }
 
 fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
@@ -925,82 +1879,271 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             t,
         );
     }
-    let lanes = data
-        .core
-        .buckets
-        .values()
-        .filter_map(|bucket| {
-            let events = data.core.bucket_events(&bucket.id);
-            (!events.is_empty()).then(|| (bucket.id.clone(), bucket._type.clone(), events))
-        })
-        .collect::<Vec<_>>();
-    if lanes.is_empty() {
-        return missing_watcher_note(data.locale, t);
-    }
-    const LABEL_W: f32 = 170.0;
+    let lanes = collect_daily_timeline_lanes(data.core);
     const WIDTH: f32 = 1080.0;
-    const LANE_H: f32 = 24.0;
-    const TOP: f32 = 18.0;
-    let height = TOP + lanes.len() as f32 * (LANE_H + 5.0) + 20.0;
-    let day_start = data.core.day_start.with_timezone(&Local);
-    let mut shape = Shape::new();
-    let mut labels = el().key("vis-timeline-labels").size(WIDTH, height);
-    for hour in 0..=24 {
-        let x = LABEL_W + (WIDTH - LABEL_W - 10.0) * hour as f32 / 24.0;
-        shape = shape.line(
-            [x, 8.0],
-            [x, height - 18.0],
-            0.6,
-            LineCap::Butt,
-            t.border_light,
-        );
-        if hour % 3 == 0 {
-            labels = labels.child(
-                text(hour.to_string())
-                    .font(META_SMALL)
-                    .color(t.text_muted)
-                    .w(22.0)
-                    .align(Align::Center)
-                    .absolute(x - 11.0, height - 17.0),
-            );
-        }
+    const AXIS_H: f32 = 60.0;
+    const ITEM_H: f32 = 36.0;
+    let label_metrics = lanes
+        .iter()
+        .map(|lane| timeline_row_label_metrics(&lane.label))
+        .collect::<Vec<_>>();
+    let label_w = label_metrics
+        .iter()
+        .map(|(width, _)| *width)
+        .fold(0.0, f32::max);
+    let row_heights = label_metrics
+        .iter()
+        .map(|(_, height)| *height)
+        .collect::<Vec<_>>();
+    let mut row_tops = Vec::with_capacity(row_heights.len());
+    let mut row_top = 0.0;
+    for height in &row_heights {
+        row_tops.push(row_top);
+        row_top += *height;
     }
-    for (lane, (bucket_id, bucket_type, events)) in lanes.iter().enumerate() {
-        let y = TOP + lane as f32 * (LANE_H + 5.0);
-        labels = labels.child(
-            text(short_bucket_label(bucket_id))
-                .font(META_SMALL)
-                .color(t.text_muted)
-                .w(LABEL_W - 8.0)
-                .truncate()
-                .absolute(0.0, y + 4.0),
+    let plot_h = if lanes.is_empty() { 31.0 } else { row_top };
+    let height = plot_h + AXIS_H;
+    let plot_x = label_w;
+    let plot_w = WIDTH - label_w - 2.0;
+    let start = data.core.day_start;
+    let end = data.core.day_end;
+    let range_ms = (end - start).num_milliseconds().max(1) as f64;
+    let x_for_ms =
+        |ms: i64| plot_x + ((ms - start.timestamp_millis()) as f64 / range_ms) as f32 * plot_w;
+
+    let axis_line = rgb(191, 191, 191);
+    let minor_grid = rgb(229, 229, 229);
+    let axis_text = rgb(77, 77, 77);
+    let mut shape = Shape::new().rect([0.0, 0.0, WIDTH, height], t.surface);
+    shape = shape.line([0.0, 0.0], [WIDTH, 0.0], 1.0, LineCap::Butt, axis_line);
+    shape = shape.line(
+        [0.0, height - 1.0],
+        [WIDTH, height - 1.0],
+        1.0,
+        LineCap::Butt,
+        axis_line,
+    );
+    shape = shape.line([0.0, 0.0], [0.0, height], 1.0, LineCap::Butt, axis_line);
+    shape = shape.line(
+        [WIDTH - 1.0, 0.0],
+        [WIDTH - 1.0, height],
+        1.0,
+        LineCap::Butt,
+        axis_line,
+    );
+    if !lanes.is_empty() {
+        shape = shape.line(
+            [plot_x, 0.0],
+            [plot_x, plot_h],
+            0.7,
+            LineCap::Butt,
+            axis_line,
         );
-        shape = shape.fill(
-            super::rect(LABEL_W, y, WIDTH - LABEL_W - 10.0, LANE_H),
-            t.surface_muted.alpha(0.45),
-        );
-        for event in events.iter().take(600) {
-            let start = event.timestamp.with_timezone(&Local);
-            let end = (event.timestamp + event.duration).with_timezone(&Local);
-            let s = (start - day_start).num_seconds().clamp(0, 86_400) as f32 / 86_400.0;
-            let e = (end - day_start).num_seconds().clamp(0, 86_400) as f32 / 86_400.0;
-            if e <= s {
+    }
+    for row_index in 1..lanes.len() {
+        let y = row_tops[row_index];
+        shape = shape.line([0.0, y], [WIDTH, y], 1.0, LineCap::Butt, axis_line);
+    }
+
+    // A whole-day window gets vis-timeline's hourly minor grid. The axis uses
+    // wall-clock ticks rather than evenly dividing a 23/25-hour DST day.
+    let mut first_tick = local_hour_floor_utc(start);
+    while first_tick < start {
+        first_tick += chrono::Duration::hours(1);
+    }
+    let mut tick = first_tick;
+    while tick <= end + chrono::Duration::hours(1) {
+        if tick >= start {
+            let x = x_for_ms(tick.timestamp_millis());
+            if x <= WIDTH - 1.0 {
+                let major = tick.with_timezone(&Local).hour() == 0;
+                shape = shape.line(
+                    [x, 0.0],
+                    [x, height - 1.0],
+                    1.0,
+                    LineCap::Butt,
+                    if major { axis_line } else { minor_grid },
+                );
+            }
+        }
+        tick += chrono::Duration::hours(1);
+    }
+    shape = shape.line(
+        [0.0, plot_h],
+        [WIDTH, plot_h],
+        1.0,
+        LineCap::Butt,
+        axis_line,
+    );
+
+    let classes = color_classes(&data.core.settings, data.classes);
+    for (row_index, lane) in lanes.iter().enumerate() {
+        let y = row_tops[row_index] + 10.0;
+        for event in &lane.events {
+            let event_start = event.timestamp.max(start);
+            let event_end = (event.timestamp + event.duration).min(end);
+            if event_end <= event_start {
                 continue;
             }
-            let x = LABEL_W + s * (WIDTH - LABEL_W - 10.0);
-            let w = ((e - s) * (WIDTH - LABEL_W - 10.0)).max(1.0);
-            let title = title_for_event(bucket_type, event);
-            shape = shape.fill(
-                super::rect(x, y + 2.0, w, LANE_H - 4.0),
-                color_from_string(&title),
-            );
+            let x = x_for_ms(event_start.timestamp_millis()).max(plot_x);
+            let x2 = x_for_ms(event_end.timestamp_millis()).min(plot_x + plot_w);
+            let width = (x2 - x).max(2.0);
+            let color =
+                timeline_event_color(&lane.bucket_type, event, &classes, &data.core.settings);
+            let border = hsl_darken(color, 0.3);
+            shape = shape
+                .rounded_rect([x, y, width, ITEM_H], 2.0, color)
+                .stroke_with(
+                    vec![
+                        [x, y],
+                        [x + width, y],
+                        [x + width, y + ITEM_H],
+                        [x, y + ITEM_H],
+                        [x, y],
+                    ],
+                    true,
+                    1.0,
+                    LineCap::Butt,
+                    border,
+                );
         }
     }
-    labels.child(
+
+    // vis-timeline's default `showCurrentTime` marker is a two-pixel
+    // #ff7f6e line when the fixed day contains the current instant.
+    let now = Utc::now();
+    if now >= start && now < end {
+        let x = x_for_ms(now.timestamp_millis());
+        shape = shape.line(
+            [x, 0.0],
+            [x, plot_h],
+            2.0,
+            LineCap::Butt,
+            rgb(255, 127, 110),
+        );
+    }
+
+    let mut overlay = el()
+        .key("vis-timeline-chart")
+        .w_full()
+        .h(height)
+        .label(crate::i18n::tr(data.locale, "visualizations.dailyTimeline"));
+    overlay = overlay.child(
         canvas(shape.view_box(WIDTH, height))
             .size(WIDTH, height)
             .absolute(0.0, 0.0),
-    )
+    );
+
+    for (row_index, lane) in lanes.iter().enumerate() {
+        let y = row_tops[row_index];
+        overlay = overlay.child(
+            text(lane.label.clone())
+                .font(TIMELINE_ROW_LABEL_STYLE)
+                .color(axis_text)
+                .help(lane.id.clone())
+                .wrap_anywhere()
+                .size(
+                    (label_metrics[row_index].0 - 10.0).max(1.0),
+                    (row_heights[row_index] - 10.0).max(1.0),
+                )
+                .absolute(5.0, y + 5.0),
+        );
+        for (event_index, event) in lane.events.iter().enumerate() {
+            let event_start = event.timestamp.max(start);
+            let event_end = (event.timestamp + event.duration).min(end);
+            if event_end <= event_start {
+                continue;
+            }
+            let x = x_for_ms(event_start.timestamp_millis()).max(plot_x);
+            let x2 = x_for_ms(event_end.timestamp_millis()).min(plot_x + plot_w);
+            let width = (x2 - x).max(2.0);
+            let y = row_tops[row_index] + 10.0;
+            let title = timeline_title_attr(&lane.bucket_type, event);
+            if width > 12.0 {
+                overlay = overlay.child(
+                    text(title.clone())
+                        .font(type_::BODY)
+                        .color(rgb(26, 26, 26))
+                        .size((width - 10.0).max(1.0), 24.0)
+                        .absolute(x + 5.0, y + 6.0),
+                );
+            }
+            overlay = overlay.child(
+                el().key(format!(
+                    "vis-timeline-hit-{}-{}-{}",
+                    lane.id,
+                    event_index,
+                    event.timestamp.timestamp_millis()
+                ))
+                .role("button")
+                .label(if title.is_empty() {
+                    lane.label.clone()
+                } else {
+                    title
+                })
+                .help(timeline_tooltip(&lane.bucket_type, event))
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .absolute(x, y)
+                .size(width, ITEM_H),
+            );
+        }
+    }
+
+    // Bottom axis time labels.
+    let mut tick = first_tick;
+    while tick <= end {
+        if tick >= start {
+            let x = x_for_ms(tick.timestamp_millis());
+            overlay = overlay.child(
+                text(tick.with_timezone(&Local).format("%H:%M").to_string())
+                    .font(type_::BODY)
+                    .color(axis_text)
+                    .absolute(x - 18.0, plot_h + 7.0)
+                    .w(42.0),
+            );
+        }
+        tick += chrono::Duration::hours(1);
+    }
+
+    // Major date labels at the left edge and at midnight crossings.
+    let start_day = start.with_timezone(&Local).date_naive();
+    let end_day = (end - chrono::Duration::seconds(1))
+        .with_timezone(&Local)
+        .date_naive();
+    let mut day = start_day;
+    while day <= end_day {
+        let x = if day == start_day {
+            plot_x + 3.0
+        } else {
+            day.and_hms_opt(0, 0, 0)
+                .and_then(|naive| Local.from_local_datetime(&naive).single())
+                .map(|midnight| x_for_ms(midnight.with_timezone(&Utc).timestamp_millis()) + 3.0)
+                .unwrap_or(f32::NAN)
+        };
+        if x.is_finite() && x < WIDTH - 20.0 {
+            overlay = overlay.child(
+                text(day.format("%a %-d %B").to_string())
+                    .font(type_::BODY)
+                    .color(axis_text)
+                    .absolute(x, plot_h + 36.0),
+            );
+        }
+        day += chrono::Duration::days(1);
+    }
+
+    let mut out = col().w_full().child(overlay);
+    if data.core.buckets.len() != 1 {
+        out = out.child(
+            text(crate::i18n::tr(data.locale, "ui.timeline.bucketsNoEvents"))
+                .font(type_::SMALL.italic())
+                .color(t.text_muted)
+                .my(8.0),
+        );
+    }
+    out
 }
 
 fn format_bucket_value(value: Option<Value>) -> String {
@@ -2755,5 +3898,105 @@ mod tests {
         assert_eq!(state.save_error, "offline");
         assert!(state.editing);
         assert!(state.views_dirty);
+    }
+
+    fn test_event(second: i64, duration_seconds: i64, key: &str, value: &str) -> Event {
+        Event::new(
+            DateTime::<Utc>::from_timestamp(second, 0).unwrap(),
+            chrono::Duration::seconds(duration_seconds),
+            json!({ key: value }).as_object().unwrap().clone(),
+        )
+    }
+
+    #[test]
+    fn flood_splits_short_uncertainty_gaps_at_their_midpoint() {
+        let events = vec![
+            test_event(0, 2, "status", "not-afk"),
+            test_event(4, 2, "status", "afk"),
+        ];
+        let flooded = flood_events(&events, chrono::Duration::seconds(5));
+        assert_eq!(flooded.len(), 2);
+        assert_eq!(flooded[0].duration, chrono::Duration::seconds(3));
+        assert_eq!(flooded[1].timestamp.timestamp(), 3);
+        assert_eq!(flooded[1].duration, chrono::Duration::seconds(3));
+    }
+
+    #[test]
+    fn sunburst_hierarchy_keeps_upstream_boundary_catchall_behavior() {
+        let parent = test_event(10, 10, "status", "not-afk");
+        // Touching the parent's start is not strictly `within_parent` upstream,
+        // so it falls into the catch-all arm and is still attached.
+        let touching = test_event(5, 5, "app", "touching");
+        let strictly_before = test_event(2, 2, "app", "before");
+        let hierarchy = sunburst_hierarchy(&[parent], &[touching, strictly_before]);
+        assert_eq!(hierarchy.len(), 1);
+        assert_eq!(hierarchy[0].1.len(), 1);
+        assert_eq!(hierarchy[0].1[0].data["app"], "touching");
+    }
+
+    fn test_bucket(id: &str, hostname: &str) -> aw_models::Bucket {
+        aw_models::Bucket {
+            bid: None,
+            id: id.into(),
+            _type: "currentwindow".into(),
+            client: "test".into(),
+            hostname: hostname.into(),
+            created: None,
+            data: Default::default(),
+            metadata: Default::default(),
+            events: None,
+            last_updated: None,
+        }
+    }
+
+    #[test]
+    fn timeline_labels_match_synced_and_host_collision_forms() {
+        let synced = test_bucket("aw-watcher-afk_host-synced-from-my_phone", "host");
+        assert_eq!(
+            timeline_bucket_label(&synced, false),
+            "afk @ my_\u{200b}phone"
+        );
+        let window = test_bucket("aw-watcher-window_host-one", "host-one");
+        assert_eq!(
+            timeline_bucket_label(&window, true),
+            "window @ host-\u{200b}one"
+        );
+    }
+
+    #[test]
+    fn timeline_category_color_honors_priority_select_keys_and_gray_default() {
+        let settings = json!({
+            "classes": [
+                {"name":["Base"],"rule":{"type":"regex","regex":"Editor","priority":1},"data":{"color":"#111111"}},
+                {"name":["Base","Specific"],"rule":{"type":"regex","regex":"main.rs","priority":2,"select_keys":["title"]},"data":{"color":"#224466"}}
+            ]
+        });
+        let classes = color_classes(&settings, &[]);
+        let mut event = test_event(0, 10, "app", "Editor");
+        event
+            .data
+            .insert("title".into(), Value::String("main.rs".into()));
+        let color = timeline_event_color("currentwindow", &event, &classes, &settings);
+        assert_eq!(color, rgb(34, 68, 102));
+
+        let unmatched = test_event(0, 10, "app", "Unknown");
+        assert_eq!(
+            timeline_event_color("currentwindow", &unmatched, &classes, &settings),
+            rgb(204, 204, 204)
+        );
+    }
+
+    #[test]
+    fn timeline_title_attr_uses_generic_single_key_utf16_truncation() {
+        let long_ascii = "x".repeat(60);
+        let event = test_event(0, 10, "message", &long_ascii);
+        assert_eq!(timeline_title_attr("unknown.type", &event).len(), 50);
+        let multi_key = json!({"one":"1","two":"2"}).as_object().unwrap().clone();
+        let event = Event::new(
+            DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
+            chrono::Duration::seconds(10),
+            multi_key,
+        );
+        assert_eq!(timeline_title_attr("unknown.type", &event), "");
     }
 }
