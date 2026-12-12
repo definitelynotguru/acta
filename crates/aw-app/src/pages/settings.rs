@@ -2699,6 +2699,44 @@ mod tests {
     }
 
     #[test]
+    fn clean_category_tree_save_button_is_disabled_like_upstream() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core);
+        let source = crate::pages::settings::categories::load_editor_state(&app).classes;
+        app.pages.category_builder.editor.ensure_loaded(source);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        rt.click("cat-save");
+        rt.frame(0.016);
+
+        assert!(
+            !rt.state
+                .pages
+                .category_builder
+                .editor
+                .classes_write_loader
+                .is_busy(),
+            "upstream disables Save while classes_unsaved_changes is false"
+        );
+        assert!(rt.find("cat-discard").is_none());
+    }
+
+    #[test]
     fn category_mutation_loads_upstream_default_classes_when_settings_key_is_missing() {
         let mut app = crate::AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
@@ -2732,6 +2770,49 @@ mod tests {
             .expect("classes loaded");
         assert!(classes.iter().any(|cat| cat.name == vec!["Work"]));
         assert!(classes.iter().any(|cat| cat.name == vec!["New class"]));
+    }
+
+    #[test]
+    fn category_rows_use_upstream_two_column_rule_layout() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let elements = rt.elements();
+        let work = elements
+            .iter()
+            .find(|element| element.text.as_deref() == Some("Work"))
+            .expect("Work row");
+        let prefix = elements
+            .iter()
+            .find(|element| element.text.as_deref() == Some("Rule (regex):"))
+            .expect("separate rule prefix");
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.text.as_deref() == Some("Minecraft|RimWorld")),
+            "the regex is a separate Bootstrap code-styled segment upstream"
+        );
+        assert!(
+            prefix.rect[0] - work.rect[0] > 180.0,
+            "rule column should start in the right two-thirds column, got {} after name at {}",
+            prefix.rect[0],
+            work.rect[0]
+        );
     }
 
     #[test]
