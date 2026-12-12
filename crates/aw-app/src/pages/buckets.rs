@@ -1683,7 +1683,6 @@ fn alert(
 fn modal_frame(title: String, t: AwTheme, body: El, buttons: El) -> El {
     el().key("modal-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal(true, |s: &mut AppState| close_delete_modals(s))
         .fill(Color {
             r: 0.0,
             g: 0.0,
@@ -1694,6 +1693,7 @@ fn modal_frame(title: String, t: AwTheme, body: El, buttons: El) -> El {
         .child(
             col()
                 .key("modal-dialog")
+                .modal(true, |s: &mut AppState| close_delete_modals(s))
                 .role("dialog")
                 .label(title.clone())
                 .w(500.0)

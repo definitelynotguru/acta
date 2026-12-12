@@ -2197,6 +2197,7 @@ mod tests {
     fn category_builder_create_modal_outside_click_cancels_like_upstream() {
         let mut rt = create_modal_runtime();
         rt.frame(0.0);
+        rt.frame(0.016);
         assert!(rt.find("category-builder-modal").is_some());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);

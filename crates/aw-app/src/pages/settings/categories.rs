@@ -4021,6 +4021,7 @@ mod tests {
     fn settings_category_modal_outside_click_cancels_like_upstream() {
         let mut rt = settings_modal_runtime();
         rt.frame(0.0);
+        rt.frame(0.016);
         assert!(rt.find("settings-category-modal").is_some());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);

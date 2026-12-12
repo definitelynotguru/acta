@@ -1184,6 +1184,13 @@ fn editor_modal(
 
     let mut dialog = col()
         .key("editor-dialog")
+        .modal(true, |s: &mut AppState| {
+            if !s.pages.bucket_detail.edit_busy {
+                let state = &mut s.pages.bucket_detail;
+                state.edit = None;
+                state.edit_datetime_picker = None;
+            }
+        })
         .role("dialog")
         .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
         .w(500.0)
@@ -1245,22 +1252,25 @@ fn editor_modal(
             .child(
                 row()
                     .gap(8.0)
-                    .child(editor_button(
-                        "event-cancel",
-                        crate::i18n::tr(locale, "common.cancel").into(),
-                        &TIMES,
-                        rgb(108, 117, 125),
-                        rgb(90, 98, 104),
-                        !busy,
-                        t,
-                        |s, _tx| {
-                            if !s.pages.bucket_detail.edit_busy {
-                                let state = &mut s.pages.bucket_detail;
-                                state.edit = None;
-                                state.edit_datetime_picker = None;
-                            }
-                        },
-                    ))
+                    .child(
+                        editor_button(
+                            "event-cancel",
+                            crate::i18n::tr(locale, "common.cancel").into(),
+                            &TIMES,
+                            rgb(108, 117, 125),
+                            rgb(90, 98, 104),
+                            !busy,
+                            t,
+                            |s, _tx| {
+                                if !s.pages.bucket_detail.edit_busy {
+                                    let state = &mut s.pages.bucket_detail;
+                                    state.edit = None;
+                                    state.edit_datetime_picker = None;
+                                }
+                            },
+                        )
+                        .autofocus(),
+                    )
                     .child(editor_button(
                         "event-save",
                         crate::i18n::tr(locale, "common.save").into(),
@@ -1318,13 +1328,6 @@ fn editor_modal(
     let mut scrim = el()
         .key("editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal(true, |s: &mut AppState| {
-            if !s.pages.bucket_detail.edit_busy {
-                let state = &mut s.pages.bucket_detail;
-                state.edit = None;
-                state.edit_datetime_picker = None;
-            }
-        })
         .fill(Color {
             r: 0.0,
             g: 0.0,
@@ -1645,7 +1648,6 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
         root = Some(
             el().key("editor-loading-scrim")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .modal(true, move |s: &mut AppState| close_loading(s))
                 .fill(Color {
                     r: 0.0,
                     g: 0.0,
@@ -1656,6 +1658,7 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
                 .child(
                     col()
                         .key("editor-loading-dialog")
+                        .modal(true, move |s: &mut AppState| close_loading(s))
                         .role("dialog")
                         .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
                         .w(500.0)

@@ -782,16 +782,19 @@ fn editor_modal(
         .child(
             row()
                 .gap(8.0)
-                .child(sw_editor_button(
-                    "stopwatch-event-cancel",
-                    format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
-                    None,
-                    t,
-                    |s, _tx| {
-                        s.pages.stopwatch.edit = None;
-                        s.pages.stopwatch.edit_datetime_picker = None;
-                    },
-                ))
+                .child(
+                    sw_editor_button(
+                        "stopwatch-event-cancel",
+                        format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
+                        None,
+                        t,
+                        |s, _tx| {
+                            s.pages.stopwatch.edit = None;
+                            s.pages.stopwatch.edit_datetime_picker = None;
+                        },
+                    )
+                    .autofocus(),
+                )
                 .child(sw_editor_button(
                     "stopwatch-event-save",
                     format!("▣ {}", crate::i18n::tr(locale, "common.save")),
@@ -824,8 +827,14 @@ fn editor_modal(
 
     let dialog = col()
         .key("stopwatch-editor-dialog")
+        .modal(true, |s: &mut AppState| {
+            s.pages.stopwatch.edit = None;
+            s.pages.stopwatch.edit_datetime_picker = None;
+        })
         .role("dialog")
         .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+        .focusable(true)
+        .tab_index(-1)
         .w(560.0)
         .radius(6.0)
         .fill(t.surface)
@@ -849,10 +858,6 @@ fn editor_modal(
     let mut scrim = el()
         .key("stopwatch-editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal(true, |s: &mut AppState| {
-            s.pages.stopwatch.edit = None;
-            s.pages.stopwatch.edit_datetime_picker = None;
-        })
         .fill(Color {
             r: 0.0,
             g: 0.0,
@@ -1284,6 +1289,38 @@ mod tests {
             key,
             mods: rune::Mods::default(),
         }
+    }
+
+    #[test]
+    fn editor_outside_click_cancels_like_upstream() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Stopwatch;
+        app.pages.stopwatch.edit = Some(StopwatchEdit {
+            event_id: 12,
+            start: TextEdit::new("2024-06-15 13:45"),
+            end: TextEdit::new("2024-06-15 14:45"),
+            data_fields: Vec::new(),
+            error: None,
+        });
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("stopwatch-editor-dialog").is_some());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("stopwatch-editor-dialog").is_none());
+        assert!(rt.state.pages.stopwatch.edit.is_none());
     }
 
     #[test]

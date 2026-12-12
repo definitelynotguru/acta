@@ -722,18 +722,21 @@ fn timeline_editor_modal(
         .child(
             row()
                 .gap(8.0)
-                .child(editor_button(
-                    "timeline-event-cancel",
-                    format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
-                    None,
-                    t,
-                    |s, _tx| {
-                        if !s.pages.timeline.edit_busy {
-                            s.pages.timeline.edit = None;
-                            s.pages.timeline.edit_datetime_picker = None;
-                        }
-                    },
-                ))
+                .child(
+                    editor_button(
+                        "timeline-event-cancel",
+                        format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
+                        None,
+                        t,
+                        |s, _tx| {
+                            if !s.pages.timeline.edit_busy {
+                                s.pages.timeline.edit = None;
+                                s.pages.timeline.edit_datetime_picker = None;
+                            }
+                        },
+                    )
+                    .autofocus(),
+                )
                 .child(editor_button(
                     "timeline-event-save",
                     format!("▣ {}", crate::i18n::tr(locale, "common.save")),
@@ -769,6 +772,12 @@ fn timeline_editor_modal(
 
     let dialog = col()
         .key("timeline-editor-dialog")
+        .modal(true, |s: &mut AppState| {
+            if !s.pages.timeline.edit_busy {
+                s.pages.timeline.edit = None;
+                s.pages.timeline.edit_datetime_picker = None;
+            }
+        })
         .w(560.0)
         .radius(6.0)
         .fill(t.surface)
