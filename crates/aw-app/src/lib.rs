@@ -662,6 +662,38 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some((is_save, result, refresh)) = s.pages.stopwatch.edit_mutation_loader.take() {
+        let state = &mut s.pages.stopwatch;
+        state.edit_busy = false;
+        match result {
+            Ok(()) => {
+                state.edit = None;
+                state.edit_busy_backup = None;
+                if let Some(refresh) = refresh {
+                    crate::pages::stopwatch::apply_events_refresh(state, refresh);
+                }
+            }
+            Err(error) => {
+                let mut draft = state.edit_busy_backup.take().unwrap_or_else(|| {
+                    crate::pages::stopwatch::StopwatchEdit {
+                        event_id: 0,
+                        start: rune::TextEdit::default(),
+                        end: rune::TextEdit::default(),
+                        data_fields: Vec::new(),
+                        error: None,
+                    }
+                });
+                draft.error = Some(if is_save {
+                    format!("Failed to save event: {error}")
+                } else {
+                    format!("Failed to delete event: {error}")
+                });
+                state.edit = Some(draft);
+            }
+        }
+        tx.instant();
+        changed = true;
+    }
     if let Some((version, result)) = s.pages.ai_summary.loader.take() {
         crate::pages::ai_summary::apply_result(&mut s.pages.ai_summary, version, result);
         tx.instant();
@@ -835,6 +867,7 @@ pub fn async_work_busy(s: &AppState) -> bool {
         || s.core_loader.is_busy()
         || s.updater.check_loader.is_busy()
         || s.updater.install_loader.is_busy()
+        || s.pages.stopwatch.edit_mutation_loader.is_busy()
         || s.pages.timeline.category_loader.is_busy()
         || s.pages.timeline.afk_loader.is_busy()
         || s.pages.timeline.range_events_loader.is_busy()
@@ -1101,6 +1134,10 @@ pub fn spec() -> AppSpec<AppState> {
             s.core_loader.set_waker(waker.clone());
             s.updater.check_loader.set_waker(waker.clone());
             s.updater.install_loader.set_waker(waker.clone());
+            s.pages
+                .stopwatch
+                .edit_mutation_loader
+                .set_waker(waker.clone());
             s.pages.timeline.category_loader.set_waker(waker.clone());
             s.pages.timeline.afk_loader.set_waker(waker.clone());
             s.pages
