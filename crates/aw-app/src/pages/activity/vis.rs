@@ -3049,9 +3049,13 @@ pub fn render_activity_view(
     let mut current_row = row().w_full().items_start().gap(32.0).flex_wrap();
     let mut columns = 0usize;
     let mut row_count = 0usize;
+    let mut active_custom_vis_keys = std::collections::HashSet::new();
     for (index, element) in view.elements.iter().enumerate() {
         if !editing && hide_unsupported && !visualization_available(&element.kind, data) {
             continue;
+        }
+        if element.kind == "custom_vis" {
+            active_custom_vis_keys.insert(format!("{}-{index}", view.id));
         }
         let large = views::is_large(&element.kind);
         if columns == 3 || (large && columns > 0) {
@@ -3092,6 +3096,13 @@ pub fn render_activity_view(
     if columns > 0 {
         out = out.child(current_row);
     }
+    // A removed or retyped custom visualization unmounts its iframe upstream.
+    // Drop the matching native container slot as soon as it is no longer in
+    // the rendered view instead of keeping hidden webviews alive by stale key.
+    state
+        .custom_vis_surfaces
+        .borrow_mut()
+        .retain(|key, _| active_custom_vis_keys.contains(key));
 
     if editing {
         let view_add = view.id.clone();
@@ -3726,6 +3737,26 @@ mod tests {
             bucket_value_identity(Some(&json!(1))),
             bucket_value_identity(Some(&json!("1")))
         );
+    }
+
+    #[test]
+    fn leaving_activity_drops_custom_visualization_surfaces() {
+        let mut state = AppState::default();
+        state.set_route(Route::Activity {
+            host: "oracle-host".into(),
+            period_length: None,
+            date: None,
+            view_id: None,
+        });
+        state
+            .pages
+            .activity
+            .custom_vis_surfaces
+            .borrow_mut()
+            .insert("summary-0".into(), CustomVisSurface::new());
+
+        state.set_route(Route::Home);
+        assert!(state.pages.activity.custom_vis_surfaces.borrow().is_empty());
     }
 
     #[test]

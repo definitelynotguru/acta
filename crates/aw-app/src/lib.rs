@@ -129,6 +129,9 @@ impl AppState {
             _ => None,
         };
         self.route = route;
+        if !matches!(self.route, Route::Activity { .. }) {
+            self.pages.activity.custom_vis_surfaces.borrow_mut().clear();
+        }
         let on_home = matches!(self.route, Route::Home);
         crate::pages::home::update_engagement_active(&mut self.pages.home, on_home);
         if let Some(query) = query_navigation {
@@ -973,7 +976,15 @@ scene!(
         view_id: None,
     }
 );
-scene!(scene_buckets, Route::Buckets);
+fn scene_buckets(s: &mut AppState) {
+    server_scene_state(Route::Buckets)(s);
+    // The web oracle is a production build, while headless Acta normally runs
+    // as a debug build. This capture-only opt-out hides upstream's dev-only
+    // bucket tools without changing normal debug-build behavior.
+    if std::env::var_os("AW_ORACLE_PRODUCTION").is_some() {
+        s.pages.buckets.bucket_tools_hidden = true;
+    }
+}
 scene!(
     scene_bucket_detail,
     Route::Bucket {

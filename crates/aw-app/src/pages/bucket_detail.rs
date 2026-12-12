@@ -1666,15 +1666,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(0.0)
         .child(page_title(id.clone(), t).mb(10.0));
 
-    // Metadata table. Upstream's iso8601 filter renders second precision in
-    // the timestamp's original offset; first/last event echoes the server's UTC Z form.
+    // Metadata table. Upstream's client parses bucket timestamps into Date
+    // objects before the iso8601 filter formats them, so the zone is the
+    // viewer's local zone rather than the server's original UTC spelling.
+    // First/last event echoes the server's UTC Z form.
     let created = bucket
         .created
         .map(|c| {
-            // The Rust API model has already normalized the server's timestamp
-            // to UTC. Preserve that offset (`+00:00`), as moment.parseZone does,
-            // rather than silently rewriting it to the viewer's local zone.
-            c.with_timezone(&Utc)
+            c.with_timezone(&Local)
                 .format("%Y-%m-%dT%H:%M:%S%:z")
                 .to_string()
         })
