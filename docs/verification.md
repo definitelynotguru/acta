@@ -20,7 +20,7 @@ Latest central results on this VM:
 
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
-- `cargo test --workspace`: **1391 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test --workspace`: **1392 passed, 0 failed, 16 ignored** across 40 test suites.
 - `cargo test -p aw-app --lib`: **542 passed, 0 failed** after the Unix process-group regression test.
 - `cargo test -p aw-app --test embedded_server`: **19 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
@@ -51,7 +51,7 @@ Latest local measurement on this VM, using 1000 inserted window events and one l
 startup_ms=45.7 insert_1000_ms=26.4 canonical_query_mean_ms=5.2 shutdown_ms=0.6
 ```
 
-These are smoke baselines, not benchmark conclusions. They measure a small deterministic fixture through loopback HTTP with debug builds. Shutdown still prints upstream datastore-worker `RecvError` noise after the successful graceful close.
+These are smoke baselines, not benchmark conclusions. They measure a small deterministic fixture through loopback HTTP with debug builds. After the datastore reader/writer close-order fix, current runtime smokes no longer print the upstream datastore-worker `RecvError` noise during graceful shutdown.
 
 ## Visual oracle workflow
 
@@ -98,7 +98,6 @@ Latest scale-2 oracle comparison after the Bootstrap geometry passes for raw-dat
 
 Average changed pixels: **4.39%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
 
-After upgrading the pinned Rune revision to `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, a four-scene spot comparison (`home`, `activity`, `settings`, `timeline`) produced materially unchanged diffs: 11.60%, 13.89%, 9.45%, and 13.14% changed pixels respectively.
 
 ## Rune headless rendering
 
@@ -123,7 +122,7 @@ cargo build -p aw-server -p aw-watcher-window -p aw-watcher-afk -p aw-watcher-in
 python3 tools/runtime-smoke.py --seconds 120
 ```
 
-The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest 120-second result on this VM after the final depth-parity wave: passed. The server became ready; all three watcher buckets were created; AFK delivered 3 events, input delivered 2 events, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "ActivityWatch"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown. This is a real-runtime smoke, not a multi-hour soak test or a cross-platform matrix.
+The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest central result on this VM after the platform-validation fixes: passed in a 15-second run. The server became ready; all three watcher buckets were created; AFK delivered 3 events, input delivered 2 events, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "Acta"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown with zero `RecvError` or `ERROR` lines after both datastore close requests. This is a real-runtime smoke, not a multi-hour soak test or a cross-platform matrix.
 
 ## Recent shell/server validation
 
@@ -133,59 +132,74 @@ The smoke uses an isolated temporary database and loopback port, starts the real
 - Manual daemon smoke previously confirmed isolated-profile startup, `/api/0/info`, and SIGTERM shutdown behavior.
 
 
-## First-pass Windows and Linux runtime validation
+## Windows and Linux runtime validation
 
-Two platform-specific validation sessions tested commit `cb8bde0` before remediation. Their reports are validation evidence, not proof of complete platform parity.
+Two platform-specific validation sessions first tested commit `cb8bde0`, then revalidated fixed revisions on real Windows and Linux machines. Their results are validation evidence, not proof of complete platform parity.
 
-### Linux first pass
+### Linux validation
 
-Environment: Ubuntu 22.04.5, kernel 6.8, KDE Plasma 5 on X11 over Xtigervnc; no Wayland session and no user D-Bus session bus. Rust 1.99.1 and Python 3.12 were used.
+Environment: Ubuntu 22.04.5, kernel 6.8, KDE Plasma 5 on X11 over Xtigervnc; no Wayland compositor or user D-Bus session bus. Rust 1.99.1 and Python 3.12 were used. Fedora RPM installation was tested in a `fedora:40` container with rpm 4.19.1.1.
 
-Passed:
+First-pass runtime behavior already passed: real server plus window, AFK, and input watchers ran for 60 seconds, produced correct real events, and shut down. `aw-app` rendered Home, spawned watcher modules, and exited cleanly on SIGINT.
 
-- `python3 tools/runtime-smoke.py --seconds 60` passed twice unchanged with real server, window, AFK, and input watcher processes.
-- The window watcher recorded real focus transitions, AFK recorded AFK/not-AFK transitions, and the input watcher recorded real XRecord counts.
-- `aw-app` started, rendered Home, spawned watcher modules, and exited cleanly on SIGINT.
-- No application crashes were observed.
+The first pass exposed platform defects that central fixes subsequently addressed:
 
-Defects found and centrally fixed in commits `9c0badc` and `18f87ff`:
+- Unix module termination used procps `kill -s TERM -PGID`, which procps interpreted as `kill(0, SIGTERM)` and could signal the caller's own process group. Production code now uses `nix::sys::signal::killpg` directly.
+- Linux release builds omitted required X11/Xtst/DBus/OpenSSL development packages.
+- Linux lifecycle fixtures were Unix shell scripts rather than portable executables.
+- Deb dependency metadata omitted windowing-system packages; the RPM header lacked modern immutable-region metadata and could not register in rpmdb.
+- `vendor/awatcher/Cargo.lock` was stale under `--locked`.
+- The Linux packaging path built the separate awatcher workspace into the main Cargo target directory, poisoning later main-workspace release builds with duplicate `chrono` versions.
 
-- Unix module termination used procps `kill -s TERM -PGID`; procps parsed that as `kill(0, SIGTERM)` and could signal the caller's own process group. Production code now uses `nix::sys::signal::killpg` directly, with a regression test.
-- The release workflow omitted X11/Xtst/DBus/OpenSSL development packages needed by the Linux build.
-- The deb dependency metadata omitted X11/Xtst/xcb runtime packages, the hand-written RPM header included an invalid `RPMTAG_ARCHIVESIZE` entry, and RPM directory entries were not normalized.
-- The desktop template used a category combination rejected by `desktop-file-validate`; it now matches upstream's `Categories=Utility;`.
-- Packaging validation did not pass `SCRIPTDIR` to ShellCheck and validated the desktop template under a non-`.desktop` temporary filename.
+Targeted Linux revalidation at `53241a5` passed:
 
-Still unverified on Linux: Wayland, tray behavior in a real desktop session, systemd user activation, real login autostart, AppImage installation/execution, multi-hour soak behavior, updater handoff, and correct RPM dependency generation. The RPM v3 deprecation warning is cosmetic but remains unresolved.
+- `cargo metadata --format-version=1 --locked` in `vendor/awatcher`: exit 0, lockfile unchanged.
+- `cargo test -p aw-app --lib lifecycle::tests`: **12 passed, 0 failed**; the fixtures are compiled Rust helper executables and strace showed no `kill(0, ...)` calls.
+- `DISPLAY=:0 python3 tools/runtime-smoke.py --seconds 60`: passed, server ready, all three watchers exited 0, buckets contained AFK/input/window events, and the server log had zero `RecvError` or `ERROR` lines. The writer checkpointed WAL on close after the reader closed.
+- `make -C packaging validate`: passed.
+- Fedora 40 `rpm -ivh`: registered the package; `rpm -q`, `rpm -qa`, `rpm -V`, and `rpm -e` all succeeded. `rpm -qip`, `rpm -qlp`, and `rpm -Kv` passed with all digests OK, and the “RPM v3 packages are deprecated” warning was gone.
 
-### Windows first pass
+RPM dependency validation at `fc6367f` passed for the direct ELF requirements then present (`libX11.so.6`, `libXtst.so.6`, `libxcb.so.1`, `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`): plain `rpm -ivh` correctly refused a minimal Fedora image with missing dependencies, while `dnf install` of the local RPM resolved them, installed and registered the package, left no `not found` entries in `ldd`, and `aw-server --help`/`aw-watcher-input --help` exited 0.
+
+Final packaging validation at `c85754f`/`2c6d6dc` passed with no new defects. Running `make -C packaging linux` twice from an empty target directory now succeeds; the second main and awatcher builds are no-ops rather than failing with duplicate `chrono` versions, because awatcher uses its own Cargo target root. At `2c6d6dc`, `make -C packaging validate` passed, all 16 RPM library capabilities resolved to Fedora 40 packages, Fedora `dnf install ./rpm` installed/registered/verified/removed the package successfully, all 15 deb `Depends` names existed on Ubuntu 22.04, and Ubuntu `apt-get install ./deb` installed/registered/verified/removed the package successfully. Installed binaries had no missing `ldd` entries on either distro, and `aw-server --help` exited 0. A strace of roughly 10 seconds of X11 `aw-app` startup found every opened shared library either declared or pulled in by a declared package, apart from the optional `dconf-gsettings-backend` GIO settings module; no GL/EGL/Vulkan library was opened in that X11 run.
+
+Still unverified on Linux: Wayland runtime behavior and Wayland-specific dynamic library loading, tray behavior in a full desktop D-Bus session, systemd user activation, real login autostart, AppImage execution, multi-hour soak behavior, updater handoff, and minimum glibc version constraints in generated package metadata.
+
+### Windows validation
 
 Environment: Windows Server 2022 10.0.20348 x64, Administrator user, no GPU, Rust 1.99.1 MSVC, Visual Studio Build Tools 17.14.46/MSVC 14.44.35207, Windows SDK 10.0.26100.0, Python 3.13.12, Git for Windows 2.47.1, and WebView2 131.0.2903.86.
 
-Passed:
+First-pass behavior already passed: native MSVC check/debug/release builds, a 60-second real server/watcher smoke, Rune Home/Activity rendering, WebView2 custom visualization at upstream's 300×150 size, tray/module operation, notifications, and clean module shutdown.
 
-- Native MSVC `cargo check --workspace`, debug build, and release build passed.
-- `python tools/runtime-smoke.py --seconds 60` passed with real server/watcher processes: window 2 events, AFK 3 events, input 10 events.
-- `aw-app` rendered Home/Activity; WebView2 custom visualization rendered at 300×150 and hid beneath a modal as expected.
-- A packaged release app's tray/module manager worked, and Quit shut down child modules plus the embedded server.
-- A Windows toast appeared when notifications were enabled.
+The first pass exposed platform defects that central fixes subsequently addressed:
 
-Defects found and centrally fixed in commits `9c0badc`, `18f87ff`, and `43f7c18`:
+- An `aw-watcher-window` test referenced a macOS-only helper.
+- Unix shell-script lifecycle fixtures did not compile or run as Windows executables.
+- Default CRLF Git for Windows checkouts corrupted shell scripts.
+- The mock `.py` updater signer could not execute directly on Windows.
+- Windows zip fallback paths mixed MSYS and native path forms.
+- Stock python.org Windows often provides `python` but not `python3`.
+- Runtime smoke used forced `TerminateProcess`, so graceful shutdown was not exercised.
 
-- An `aw-watcher-window` test referenced a macOS-only helper; it is now macOS-gated.
-- Unix shell-script lifecycle fixtures did not compile/run as Windows executables. They are temporarily Unix-gated so Windows test compilation is restored; replacing them with portable helper executables remains a test-coverage follow-up.
-- A default CRLF Git for Windows checkout broke shell scripts. `*.sh text eol=lf` now enforces LF in fresh checkouts.
-- The mock `.py` updater signer could not be executed directly on Windows; `.py` overrides now execute through `sys.executable`.
-- The PowerShell zip fallback received MSYS `/c/...` paths. Packaging now prefers a tested Python zip helper with forward-slash archive entries and converts paths with `cygpath` before PowerShell fallback.
-- Windows runtime smoke previously used `TerminateProcess`, so graceful watcher/server shutdown was not exercised. The harness now creates child console process groups and sends CTRL_BREAK; the server also handles CTRL_BREAK as a graceful shutdown trigger on Windows.
+Final targeted Windows revalidation at `53241a5` passed all scoped items:
 
-Still unverified on Windows: actual login autostart, installer execution, updater handoff, standard-user permissions, crash-restart behavior, GNU fallback packaging, and long-running operation. Toast attribution showed “Windows PowerShell” for a shell-launched test; AppUserModelID branding is not fixed. Possible console-window flashing from console helper processes and the installer/startup-shortcut duplication risk remain unaudited. One low-confidence automated UI note suggested mouse focus behavior in the New view modal needs interactive confirmation.
+- `cargo test -p aw-app lifecycle::tests --lib`: **11 passed, 0 failed** (the Unix-only process-group regression test is filtered); all first-pass lifecycle fixture failures now run and pass on Windows.
+- `python tools/runtime-smoke.py --seconds 60`: passed with CTRL_BREAK shutdown; server ready, AFK/input/window buckets received real events, all three watchers exited 0, and the server log had zero `RecvError` or `ERROR` lines.
+- Per-process CTRL_BREAK checks: server and all three watchers exited 0 in about 0.02 seconds each.
+- Packaging under a stock python.org PATH with `python3` absent: `packaging/scripts/validate.sh` and `package-windows.sh` both exited 0.
+- The resulting zip was valid, had 13 entries, no backslash archive names, and all entries under `activitywatch/`; fresh default-CRLF checkouts kept all packaging shell scripts LF.
+
+Still unverified on Windows: actual Inno installer wizard execution, updater handoff, real login autostart, standard-user/UAC behavior, GNU fallback packaging, crash-restart behavior in the packaged app, and long-running operation. Toast attribution appeared as “Windows PowerShell” for a shell-launched test; AppUserModelID branding is not fixed. Application-managed module stop still uses `taskkill /T /F`; the new graceful handlers apply to external supervisors and smoke shutdown. Possible console-window flashing and installer/startup-shortcut duplication remain unaudited.
+
+### Release packaging CI
+
+GitHub Actions release dry-run [`48944368014`](https://github.com/definitelynotguru/acta/actions/runs/48944368014), dispatched at `2c6d6dc`, completed successfully. The packaging validator and all four platform package jobs passed: Linux x86_64, Windows x86_64, macOS arm64, and macOS x86_64. Publishing correctly remained skipped because the manual dry run has no tag/signing release context. Earlier dry-run [`48941016393`](https://github.com/definitelynotguru/acta/actions/runs/48941016393) at `c85754f` also completed successfully after the awatcher target-directory isolation fix.
 
 ## Known unverified or incomplete areas
 
-- Cross-platform desktop/runtime matrices are only partially covered. A 120-second real macOS watcher smoke passes, and first-pass Windows/Linux runtime validation passed core server/watcher operation; however multi-hour operation, full permission journeys, installer/update execution, and post-fix Windows/Linux revalidation remain open.
+- Cross-platform desktop/runtime matrices are only partially covered. A 120-second real macOS watcher smoke passes, and post-fix Windows/Linux targeted validation passed core server/watcher startup, event collection, graceful shutdown, lifecycle fixtures, and packaging validation; however multi-hour operation, full permission journeys, installer/update execution, Wayland, real login autostart, and standard-user Windows operation remain open.
 - Production release signing keys, notarization/Authenticode, updater feed publication, and runtime validation of the installer handoff paths.
-- Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated. First-pass validation verified the original header/dependency defects and the fixed metadata centrally, but real package installation, runtime dependency resolution, and updater handoff remain unverified on Linux.
+- Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated. RPM installation/registration and dependency resolution have now passed on Fedora 40, and deb installation/registration and dependency resolution have passed on Ubuntu 22.04; AppImage execution, minimum-glibc constraints, and updater handoff remain unverified on Linux.
 - Browser/editor watcher producers themselves remain outside the native port; their upstream bucket shapes and canonical query consumption are preserved.
 - Custom server-hosted HTML visualizations now embed through Rune `NativeView` plus `WKWebView` on macOS and through `wry`/WebView2 on Windows. The macOS path passed a manual loopback smoke on this VM, and first-pass Windows validation rendered and hid a WebView2 custom visualization correctly. Linux support remains the filed upstream gap, and unsupported platforms use the external-link fallback.
 - Upstream root-font `textSize` behavior is approximated with Rune page zoom. Acta now pins a Rune revision with text-scale hooks that supersede the original broad framework finding, but Acta still needs exact rem-only integration.
