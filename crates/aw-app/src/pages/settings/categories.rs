@@ -1613,7 +1613,7 @@ fn small_button(
         .on_press(on_press)
 }
 
-const PALETTE: &[&str] = &[
+pub(crate) const PALETTE: &[&str] = &[
     "#4ADE80", "#A3E635", "#FACC15", "#FB923C", "#F87171", "#F472B6", "#C084FC", "#818CF8",
     "#60A5FA", "#67E8F9", "#2dd36f", "#54d1ea", "#CCC",
 ];
