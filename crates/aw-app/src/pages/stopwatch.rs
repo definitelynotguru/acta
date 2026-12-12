@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::theme::{AwTheme, awtype as type_, rgb};
@@ -106,6 +106,7 @@ pub struct State {
     pub label: TextEdit,
     events: RefCell<Vec<Event>>,
     event_cache: RefCell<HashMap<i64, Event>>,
+    prefetch_pending: RefCell<HashSet<i64>>,
     pub event_prefetch_loader: Latest<StopwatchPrefetchAnswer>,
     prefetch_serial: Cell<u64>,
     error: RefCell<String>,
@@ -123,6 +124,7 @@ pub struct State {
     pub has_more_history: Cell<bool>,
     pub edit: Option<StopwatchEdit>,
     pub edit_loading: bool,
+    pub edit_loading_id: Option<i64>,
     pub edit_load_loader: Latest<(i64, Result<Option<Event>, String>)>,
     pub edit_busy: bool,
     pub edit_busy_backup: Option<StopwatchEdit>,
@@ -138,6 +140,7 @@ impl Default for State {
             label: TextEdit::default(),
             events: RefCell::new(Vec::new()),
             event_cache: RefCell::new(HashMap::new()),
+            prefetch_pending: RefCell::new(HashSet::new()),
             event_prefetch_loader: Latest::default(),
             prefetch_serial: Cell::new(0),
             error: RefCell::new(String::new()),
@@ -155,6 +158,7 @@ impl Default for State {
             has_more_history: Cell::new(false),
             edit: None,
             edit_loading: false,
+            edit_loading_id: None,
             edit_load_loader: Latest::default(),
             edit_busy: false,
             edit_busy_backup: None,
@@ -375,6 +379,42 @@ pub(crate) fn apply_mutation_success(state: &State, success: StopwatchMutationSu
     }
 }
 
+fn parallel_chunks_ordered<T, R>(
+    items: Vec<T>,
+    chunk_size: usize,
+    map: impl Fn(T) -> R + Sync,
+) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+{
+    let map = &map;
+    let mut chunks: Vec<Vec<T>> = Vec::new();
+    for item in items {
+        if chunks.last().is_none_or(|chunk| chunk.len() == chunk_size) {
+            chunks.push(Vec::new());
+        }
+        chunks.last_mut().expect("chunk").push(item);
+    }
+
+    let mut output = Vec::new();
+    for chunk in chunks {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (index, item) in chunk.into_iter().enumerate() {
+                handles.push((index, scope.spawn(move || map(item))));
+            }
+            let mut mapped = handles
+                .into_iter()
+                .map(|(index, handle)| (index, handle.join().expect("prefetch worker panicked")))
+                .collect::<Vec<_>>();
+            mapped.sort_by_key(|(index, _)| *index);
+            output.extend(mapped.into_iter().map(|(_, value)| value));
+        });
+    }
+    output
+}
+
 /// Upstream mounts one EventEditor per visible row, so every row starts an
 /// authoritative event fetch before its edit button is pressed. Acta keeps the
 /// successful results in a small latest-only cache and uses it to open the
@@ -390,31 +430,84 @@ pub(crate) fn prefetch_event_drafts(s: &mut AppState) {
     state.prefetch_serial.set(state.prefetch_serial.get() + 1);
     let serial = state.prefetch_serial.get();
     if ids.is_empty() {
+        state.prefetch_pending.borrow_mut().clear();
         state.event_prefetch_loader.cancel();
         return;
+    }
+    {
+        let mut pending = state.prefetch_pending.borrow_mut();
+        pending.clear();
+        pending.extend(ids.iter().copied());
     }
     state.event_prefetch_loader.request(
         (s.server_url.clone(), ids, serial),
         |(server_url, ids, serial)| {
-            let answers = ids
-                .into_iter()
-                .map(|event_id| (event_id, util::get_event(&server_url, BUCKET_ID, event_id)))
-                .collect();
+            // Chromium's per-origin connection cap is six. The upstream page
+            // issues one request per mounted row editor concurrently rather
+            // than serially walking the list, while preserving row order here.
+            let answers = parallel_chunks_ordered(ids, 6, |event_id| {
+                (event_id, util::get_event(&server_url, BUCKET_ID, event_id))
+            });
             (serial, answers)
         },
     )
 }
 
-pub(crate) fn apply_prefetch_answer(state: &State, answer: StopwatchPrefetchAnswer) {
+pub(crate) fn edit_draft_from_load(
+    event_id: i64,
+    result: Result<Option<Event>, String>,
+) -> StopwatchEdit {
+    match result {
+        Ok(Some(event)) => draft_from_event(&event),
+        Ok(None) => StopwatchEdit {
+            event_id,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: Some("Failed to load event: event no longer exists".into()),
+            ready: false,
+        },
+        Err(error) => StopwatchEdit {
+            event_id,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: Some(error),
+            ready: false,
+        },
+    }
+}
+
+pub(crate) fn apply_prefetch_answer(state: &mut State, answer: StopwatchPrefetchAnswer) {
     let (serial, answers) = answer;
     if serial != state.prefetch_serial.get() {
         return;
     }
-    let mut cache = state.event_cache.borrow_mut();
-    for (event_id, result) in answers {
-        if let Ok(Some(event)) = result {
-            cache.insert(event_id, event);
+    let mut waiting_result = None;
+    {
+        let mut pending = state.prefetch_pending.borrow_mut();
+        let mut cache = state.event_cache.borrow_mut();
+        for (event_id, result) in answers {
+            pending.remove(&event_id);
+            if state.edit_loading && state.edit_loading_id == Some(event_id) {
+                waiting_result = Some((event_id, result));
+                continue;
+            }
+            if let Ok(Some(event)) = result {
+                cache.insert(event_id, event);
+            }
         }
+    }
+    if let Some((event_id, result)) = waiting_result {
+        if let Ok(Some(event)) = &result {
+            state
+                .event_cache
+                .borrow_mut()
+                .insert(event_id, event.clone());
+        }
+        state.edit_loading = false;
+        state.edit_loading_id = None;
+        state.edit = Some(edit_draft_from_load(event_id, result));
     }
 }
 
@@ -640,10 +733,16 @@ fn load_event_draft(s: &mut AppState, event_id: i64) {
     if let Some(event) = state.event_cache.borrow().get(&event_id).cloned() {
         state.edit_load_loader.cancel();
         state.edit_loading = false;
+        state.edit_loading_id = None;
         state.edit = Some(draft_from_event(&event));
         return;
     }
     state.edit_loading = true;
+    state.edit_loading_id = Some(event_id);
+    if state.prefetch_pending.borrow().contains(&event_id) {
+        state.edit_load_loader.cancel();
+        return;
+    }
     state.edit_load_loader.request(
         (s.server_url.clone(), event_id),
         |(server_url, event_id)| (event_id, util::get_event(&server_url, BUCKET_ID, event_id)),
@@ -1308,6 +1407,7 @@ fn live_for(state: &State, event_id: Option<i64>) -> Option<LiveText> {
 fn cancel_edit_loading(s: &mut AppState) {
     s.pages.stopwatch.edit_load_loader.cancel();
     s.pages.stopwatch.edit_loading = false;
+    s.pages.stopwatch.edit_loading_id = None;
 }
 
 fn cancel_edit_loading_tx(s: &mut AppState, _tx: &mut Tx) {
@@ -1874,6 +1974,21 @@ mod tests {
     }
 
     #[test]
+    fn prefetch_chunk_mapping_is_concurrent_and_ordered() {
+        let started = std::time::Instant::now();
+        let answers = parallel_chunks_ordered((0..12).collect(), 6, |value| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            value * 2
+        });
+        assert_eq!(answers, (0..12).map(|value| value * 2).collect::<Vec<_>>());
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(150),
+            "mapping was not concurrent: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn stop_action_does_not_enter_refresh_state_before_refresh() {
         let mut app = AppState::new("http://server".into());
         *app.pages.stopwatch.error.borrow_mut() = "old".into();
@@ -1935,6 +2050,39 @@ mod tests {
         assert!(app.pages.stopwatch.edit.is_none());
         assert!(app.pages.stopwatch.edit_loading);
         assert!(app.pages.stopwatch.edit_load_loader.is_busy());
+    }
+
+    #[test]
+    fn pending_prefetch_open_waits_instead_of_duplicating_fetch() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.stopwatch.prefetch_pending.borrow_mut().insert(12);
+
+        load_event_draft(&mut app, 12);
+
+        assert!(app.pages.stopwatch.edit_loading);
+        assert_eq!(app.pages.stopwatch.edit_loading_id, Some(12));
+        assert!(!app.pages.stopwatch.edit_load_loader.is_busy());
+    }
+
+    #[test]
+    fn prefetch_answer_completes_waiting_editor_modal() {
+        let mut state = State::default();
+        state.prefetch_serial.set(3);
+        state.prefetch_pending.borrow_mut().insert(12);
+        state.edit_loading = true;
+        state.edit_loading_id = Some(12);
+        let mut event = Event::new(
+            Utc::now(),
+            chrono::Duration::seconds(4),
+            serde_json::Map::new(),
+        );
+        event.id = Some(12);
+
+        apply_prefetch_answer(&mut state, (3, vec![(12, Ok(Some(event)))]));
+
+        assert!(!state.edit_loading);
+        assert!(state.edit.as_ref().expect("draft").ready);
+        assert!(!state.prefetch_pending.borrow().contains(&12));
     }
 
     #[test]

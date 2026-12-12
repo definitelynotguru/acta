@@ -695,34 +695,21 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(answer) = s.pages.stopwatch.event_prefetch_loader.take() {
-        crate::pages::stopwatch::apply_prefetch_answer(&s.pages.stopwatch, answer);
+        crate::pages::stopwatch::apply_prefetch_answer(&mut s.pages.stopwatch, answer);
         tx.instant();
         changed = true;
     }
     if let Some((event_id, result)) = s.pages.stopwatch.edit_load_loader.take() {
         let state = &mut s.pages.stopwatch;
-        state.edit_loading = false;
-        state.edit = Some(match result {
-            Ok(Some(event)) => crate::pages::stopwatch::draft_from_event(&event),
-            Ok(None) => crate::pages::stopwatch::StopwatchEdit {
-                event_id,
-                start: rune::TextEdit::default(),
-                end: rune::TextEdit::default(),
-                data_fields: Vec::new(),
-                error: Some("Failed to load event: event no longer exists".into()),
-                ready: false,
-            },
-            Err(error) => crate::pages::stopwatch::StopwatchEdit {
-                event_id,
-                start: rune::TextEdit::default(),
-                end: rune::TextEdit::default(),
-                data_fields: Vec::new(),
-                error: Some(error),
-                ready: false,
-            },
-        });
-        tx.instant();
-        changed = true;
+        if state.edit_loading_id == Some(event_id) {
+            state.edit_loading = false;
+            state.edit_loading_id = None;
+            state.edit = Some(crate::pages::stopwatch::edit_draft_from_load(
+                event_id, result,
+            ));
+            tx.instant();
+            changed = true;
+        }
     }
     if let Some((is_save, result)) = s.pages.stopwatch.edit_mutation_loader.take() {
         let state = &mut s.pages.stopwatch;
