@@ -12,6 +12,7 @@ cargo check --workspace
 cargo test --workspace
 cargo test -p aw-app --test embedded_server
 cargo test -p aw-app --test api_matrix
+cargo test -p aw-datastore --features legacy_import_tests legacy_import
 tools/check-i18n.py
 make -C packaging validate
 ```
@@ -24,6 +25,7 @@ Latest central results on this VM:
 - `cargo test -p aw-app --lib`: **557 passed, 0 failed**.
 - `cargo test -p aw-app --test embedded_server`: **20 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
+- `cargo test -p aw-datastore --features legacy_import_tests legacy_import`: **12 passed, 0 failed**, covering pinned legacy database location, override paths, absent databases, bucket/event import, insertion failures, forced idempotent re-import, and merge-only-new-events behavior.
 - `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
 - `make -C packaging validate`: passed with ShellCheck/actionlint available locally, including source-path-aware script checks, desktop-file validation, Windows archive/signing fixtures, and structural/package-layout checks.
 

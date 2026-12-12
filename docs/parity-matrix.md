@@ -25,7 +25,7 @@ Status values are intentionally conservative. Nothing is “done” until it is 
 | Query endpoint | `POST /api/0/query`, named/cache query parameters, timeout, cache invalidation | vendored `aw-query` + server cache logic | success, errors, timeout surface, and cache invalidation covered by embedded contract and API-matrix tests |
 | Settings | get/set/delete single key and full settings object | vendored `aw-server` | get/set/delete/missing/type-replacement behavior covered by embedded contract and API-matrix tests |
 | Datastore | SQLite schema/migrations, nanosecond intervals, indexes, compaction/locking, WAL behavior | vendored `aw-datastore` | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
-| Legacy import | optional import from Python peewee database | vendored `aw-datastore` | implementation preserved; migration-specific oracle coverage still limited |
+| Legacy import | optional import from Python peewee database | vendored `aw-datastore` | implementation preserved; focused fixture coverage passes for location/override, absent databases, import failures, idempotent re-import, and merge-only-new-events behavior |
 | Encryption | SQLCipher feature gates | preserve feature options and fail-fast behavior | feature surface preserved in vendored core; production encrypted-database validation not integrated |
 | Reader datastore | separate read-only query connection where possible | vendored server state behavior | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
 | Query cache | invalidation, write-read race protection, cache disable/timeout config | vendored server cache logic | covered by vendored upstream tests and embedded-server integration; production runtime matrix may still be pending |
@@ -147,7 +147,7 @@ If Rune lacks a required primitive (rich text measurement, clipping, hit-testing
 |---|---|---|
 | Wire compatibility | ActivityWatch JSON shape, duration fractional seconds, timestamps RFC3339, bucket type/data contracts | vendored models plus embedded contract smoke coverage; exhaustive matrix pending |
 | Database compatibility | read existing aw-server-rust database without loss | vendored datastore; compatibility inherited from upstream implementation, with migration-specific oracle coverage still limited |
-| Python legacy migration | optional exact peewee import behavior | vendored datastore; compatibility inherited from upstream implementation, with migration-specific oracle coverage still limited |
+| Python legacy migration | optional exact peewee import behavior | vendored datastore; focused fixture coverage passes for location/override, absent databases, import failures, idempotent re-import, and merge-only-new-events behavior |
 | Export/import roundtrip | lossless JSON exports for supported shapes and tolerant imports | embedded-server and API-matrix tests cover export, import, tolerance, duplicate semantics, and duplicate-resistant re-import |
 | Query compatibility | same result JSON for canonical UI queries and fixtures | generated desktop/android/multidevice/editor/browser/search/screentime/app queries are unit-tested and canonical desktop/editor execution is embedded-tested |
 | Multi-host/device behavior | hostname/device id separation, sync identity | multidevice union/screentime/remapping embedded-tested; real sync-fleet runtime validation pending |
