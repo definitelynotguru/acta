@@ -764,7 +764,12 @@ pub fn small_chip(label: impl Into<String>, t: AwTheme) -> El {
         .radius(4.0)
         .fill(t.surface)
         .border(1.0, rgb(222, 226, 230))
-        .child(text(label.into()).font(type_::LABEL).color(t.text_muted))
+        .border_layout()
+        .child(
+            text(label.into())
+                .font(rune::tok::TextStyle::new(14.0, 400.0).lh(17.5))
+                .color(t.text_muted),
+        )
 }
 
 pub fn clickable_chip(
@@ -800,6 +805,7 @@ pub fn warning_alert(message: impl Into<String>, _t: AwTheme) -> El {
         .radius(4.0)
         .fill(rgb(255, 243, 205))
         .border(1.0, rgb(255, 238, 186))
+        .border_layout()
         .child(
             text(message.into())
                 .font(type_::BODY)
@@ -814,6 +820,7 @@ pub fn danger_alert(message: impl Into<String>, _t: AwTheme) -> El {
         .radius(4.0)
         .fill(rgb(248, 215, 218))
         .border(1.0, rgb(245, 198, 203))
+        .border_layout()
         .child(
             text(message.into())
                 .font(type_::BODY)

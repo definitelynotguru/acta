@@ -3004,19 +3004,22 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(el().w(12.0));
     if state.last_duration_mode {
         for hours in DURATIONS {
-            range_row = range_row.child(button_light(
-                format!("timeline-duration-{hours}"),
-                duration_label(hours),
-                (state.duration_hours - hours).abs() < 0.001,
-                t,
-                move |s, _| {
-                    s.pages.timeline.duration_hours = hours;
-                    s.pages.timeline.pan_offset_seconds = 0.0;
-                    s.pages.timeline.last_duration_mode = true;
-                    refresh_last_duration_range(s);
-                    load_timeline_server_queries(s);
-                },
-            ));
+            range_row = range_row.child(
+                button_light(
+                    format!("timeline-duration-{hours}"),
+                    duration_label(hours),
+                    (state.duration_hours - hours).abs() < 0.001,
+                    t,
+                    move |s, _| {
+                        s.pages.timeline.duration_hours = hours;
+                        s.pages.timeline.pan_offset_seconds = 0.0;
+                        s.pages.timeline.last_duration_mode = true;
+                        refresh_last_duration_range(s);
+                        load_timeline_server_queries(s);
+                    },
+                )
+                .mb(8.0),
+            );
         }
     } else {
         range_row = range_row
@@ -3189,8 +3192,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .center_y()
-        .h(31.0)
+        .h(31.5)
         .px(10.0)
+        .w(131.688)
         .radius(4.0)
         .fill(Color::WHITE)
         .hover_fill(t.surface_muted)
@@ -3199,7 +3203,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row()
                 .center_y()
                 .gap(5.0)
-                .child(icon(&FILTER_ICON, 12.0).color(t.text))
+                .child(icon(&FILTER_ICON, 16.0).color(t.text))
                 .child(
                     text(format!(
                         "{}: {filter_summary}",
@@ -3215,24 +3219,31 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let view_buttons = row()
         .center_y()
         .gap(0.0)
-        .child(button(
-            "timeline-view-timeline",
-            crate::i18n::tr(locale, "timeline.title"),
-            state.view_mode == TimelineViewMode::Timeline,
-            t,
-            |s, _| {
-                s.pages.timeline.view_mode = TimelineViewMode::Timeline;
-            },
-        ))
-        .child(button(
-            "timeline-view-list",
-            crate::i18n::tr(locale, "ui.timeline.list"),
-            state.view_mode == TimelineViewMode::List,
-            t,
-            |s, _| {
-                s.pages.timeline.view_mode = TimelineViewMode::List;
-            },
-        ));
+        .child(
+            button(
+                "timeline-view-timeline",
+                crate::i18n::tr(locale, "timeline.title"),
+                state.view_mode == TimelineViewMode::Timeline,
+                t,
+                |s, _| {
+                    s.pages.timeline.view_mode = TimelineViewMode::Timeline;
+                },
+            )
+            .w(72.344),
+        )
+        .child(
+            button(
+                "timeline-view-list",
+                crate::i18n::tr(locale, "ui.timeline.list"),
+                state.view_mode == TimelineViewMode::List,
+                t,
+                |s, _| {
+                    s.pages.timeline.view_mode = TimelineViewMode::List;
+                },
+            )
+            .w(41.156)
+            .ml(-1.0),
+        );
     let kebab = el()
         .key("timeline-swimlanes")
         .role("button")
@@ -3244,7 +3255,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(31.0)
+        .w(30.0)
+        .h(29.0)
         .px(6.0)
         .center()
         .fill(Color::TRANSPARENT)
@@ -3256,7 +3268,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .mt(16.0)
         .center_y()
-        .gap(7.0)
+        .gap(8.0)
         .child(filter_chip)
         .child(view_buttons)
         .child(kebab)
@@ -3271,7 +3283,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if state.view_mode == TimelineViewMode::Timeline {
         toolbar = toolbar.child(
             text(crate::i18n::tr(locale, "timeline.scrollHint"))
-                .font(type_::SMALL)
+                .font(type_::LABEL)
                 .color(t.text_muted),
         );
     }
