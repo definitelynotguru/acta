@@ -2477,6 +2477,211 @@ fn bucket_tools(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) 
         .child(merge_tool(state, bucket_ids, locale, t))
 }
 
+/// Window-level bucket/host deletion confirmation overlays.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let state = &s.pages.buckets;
+    if state.confirm_delete_bucket.is_none() && state.confirm_delete_host.is_none() {
+        return None;
+    }
+    let mut root =
+        col()
+            .key("buckets-delete-modal-root")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+
+    // Delete bucket confirmation modal
+    if let Some(bucket_id) = state.confirm_delete_bucket.clone() {
+        let mut body = col()
+            .px(16.0)
+            .py(16.0)
+            .gap(8.0)
+            .child(
+                text(crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "buckets.deleteConfirm"),
+                    &[("id", bucket_id.as_str())],
+                ))
+                .font(type_::body())
+                .color(t.text),
+            )
+            .child(
+                text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
+                    .font(rune::tok::TextStyle {
+                        weight: 700.0,
+                        ..type_::body()
+                    })
+                    .color(t.text),
+            );
+        if let Some(err) = &state.delete_bucket_error {
+            body = body.child(
+                row()
+                    .w_full()
+                    .px(20.0)
+                    .py(12.0)
+                    .radius(4.0)
+                    .fill(rgb_hex(t, 248, 215, 218))
+                    .border(1.0, rgb_hex(t, 245, 198, 203))
+                    .child(
+                        text(err.clone())
+                            .font(type_::body())
+                            .color(rgb_hex(t, 114, 28, 36)),
+                    ),
+            );
+        }
+        let id_for_confirm = bucket_id.clone();
+        let deleting = state.delete_loader.is_busy();
+        let buttons = row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .px(16.0)
+            .py(12.0)
+            .child(modal_button(
+                "delete-cancel",
+                crate::i18n::tr(&locale, "common.cancel").into(),
+                None,
+                true,
+                t,
+                |s, _tx| close_delete_modals(s),
+            ))
+            .child(modal_button(
+                "delete-confirm",
+                if deleting {
+                    crate::i18n::tr(&locale, "buckets.deleting").into()
+                } else {
+                    crate::i18n::tr(&locale, "common.confirm").into()
+                },
+                Some(t.danger),
+                !deleting,
+                t,
+                move |s, _tx| {
+                    begin_delete_bucket(s, id_for_confirm.clone());
+                },
+            ));
+        root = root.child(modal_frame(
+            crate::i18n::tr(&locale, "buckets.deleteBucketTitle").into(),
+            t,
+            body,
+            buttons,
+        ));
+    }
+
+    // Delete host confirmation modal
+    if let Some(selection) = &state.confirm_delete_host {
+        let mut body = col()
+            .px(16.0)
+            .py(16.0)
+            .gap(8.0)
+            .child(
+                text(format!(
+                    "{} {} {}",
+                    crate::i18n::tr(&locale, "buckets.deleteHostConfirmPrefix"),
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "buckets.deleteHostConfirmCount"),
+                        &[("count", selection.bucket_ids.len().to_string().as_str())],
+                    ),
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "buckets.deleteHostConfirmSuffix"),
+                        &[("hostname", selection.hostname.as_str())],
+                    )
+                ))
+                .font(type_::body())
+                .color(t.text),
+            )
+            .child(
+                text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
+                    .font(rune::tok::TextStyle {
+                        weight: 700.0,
+                        ..type_::body()
+                    })
+                    .color(t.text),
+            )
+            .child(
+                text(crate::i18n::tr(&locale, "buckets.bucketsToDelete"))
+                    .font(type_::small())
+                    .color(t.text_muted),
+            );
+        let mut id_list = col().w_full().pl(24.0);
+        for id in &selection.bucket_ids {
+            id_list = id_list.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.0)
+                    .child(text("•").font(type_::small()).color(t.text_muted))
+                    .child(
+                        text(id.clone())
+                            .font(type_::mono_small())
+                            .color(rgb_hex(t, 189, 65, 71)),
+                    ),
+            );
+        }
+        // Bootstrap caps this list at 200px rather than letting a large host
+        // push the confirmation buttons out of the centered modal viewport.
+        if selection.bucket_ids.len() > 10 {
+            id_list = id_list.h(200.0).scroll(ScrollSpec::default());
+        }
+        body = body.child(id_list);
+        if let Some(err) = &selection.error {
+            body = body.child(
+                row()
+                    .w_full()
+                    .px(20.0)
+                    .py(12.0)
+                    .radius(4.0)
+                    .fill(rgb_hex(t, 248, 215, 218))
+                    .border(1.0, rgb_hex(t, 245, 198, 203))
+                    .child(
+                        text(err.clone())
+                            .font(type_::body())
+                            .color(rgb_hex(t, 114, 28, 36)),
+                    ),
+            );
+        }
+        // Upstream's single-flight `deleting_host` remains true across modal
+        // dismissal/reopening while the operation is still in flight.
+        let deleting = selection.deleting || state.delete_loader.is_busy();
+        let buttons = row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .px(16.0)
+            .py(12.0)
+            .child(modal_button(
+                "delete-host-cancel",
+                crate::i18n::tr(&locale, "common.cancel").into(),
+                None,
+                true,
+                t,
+                |s, _tx| close_delete_modals(s),
+            ))
+            .child(modal_button(
+                "delete-host-confirm",
+                if deleting {
+                    crate::i18n::tr(&locale, "buckets.deleting").into()
+                } else {
+                    crate::i18n::tr(&locale, "common.confirm").into()
+                },
+                Some(t.danger),
+                !deleting,
+                t,
+                move |s, _tx| {
+                    begin_delete_host(s);
+                },
+            ));
+        root = root.child(modal_frame(
+            crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "buckets.deleteHostTitleNamed"),
+                &[("hostname", selection.hostname.as_str())],
+            ),
+            t,
+            body,
+            buttons,
+        ));
+    }
+
+    Some(root)
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.buckets;
@@ -2830,196 +3035,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Rust's closest production boundary is the debug-assertions build profile.
     if cfg!(debug_assertions) && !state.bucket_tools_hidden {
         page = page.child(bucket_tools(state, &bucket_ids, &locale, t));
-    }
-
-    // Delete bucket confirmation modal
-    if let Some(bucket_id) = state.confirm_delete_bucket.clone() {
-        let mut body = col()
-            .px(16.0)
-            .py(16.0)
-            .gap(8.0)
-            .child(
-                text(crate::i18n::interpolate(
-                    crate::i18n::tr(&locale, "buckets.deleteConfirm"),
-                    &[("id", bucket_id.as_str())],
-                ))
-                .font(type_::body())
-                .color(t.text),
-            )
-            .child(
-                text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
-                    .font(rune::tok::TextStyle {
-                        weight: 700.0,
-                        ..type_::body()
-                    })
-                    .color(t.text),
-            );
-        if let Some(err) = &state.delete_bucket_error {
-            body = body.child(
-                row()
-                    .w_full()
-                    .px(20.0)
-                    .py(12.0)
-                    .radius(4.0)
-                    .fill(rgb_hex(t, 248, 215, 218))
-                    .border(1.0, rgb_hex(t, 245, 198, 203))
-                    .child(
-                        text(err.clone())
-                            .font(type_::body())
-                            .color(rgb_hex(t, 114, 28, 36)),
-                    ),
-            );
-        }
-        let id_for_confirm = bucket_id.clone();
-        let deleting = state.delete_loader.is_busy();
-        let buttons = row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .px(16.0)
-            .py(12.0)
-            .child(modal_button(
-                "delete-cancel",
-                crate::i18n::tr(&locale, "common.cancel").into(),
-                None,
-                true,
-                t,
-                |s, _tx| close_delete_modals(s),
-            ))
-            .child(modal_button(
-                "delete-confirm",
-                if deleting {
-                    crate::i18n::tr(&locale, "buckets.deleting").into()
-                } else {
-                    crate::i18n::tr(&locale, "common.confirm").into()
-                },
-                Some(t.danger),
-                !deleting,
-                t,
-                move |s, _tx| {
-                    begin_delete_bucket(s, id_for_confirm.clone());
-                },
-            ));
-        page = page.child(modal_frame(
-            crate::i18n::tr(&locale, "buckets.deleteBucketTitle").into(),
-            t,
-            body,
-            buttons,
-        ));
-    }
-
-    // Delete host confirmation modal
-    if let Some(selection) = &state.confirm_delete_host {
-        let mut body = col()
-            .px(16.0)
-            .py(16.0)
-            .gap(8.0)
-            .child(
-                text(format!(
-                    "{} {} {}",
-                    crate::i18n::tr(&locale, "buckets.deleteHostConfirmPrefix"),
-                    crate::i18n::interpolate(
-                        crate::i18n::tr(&locale, "buckets.deleteHostConfirmCount"),
-                        &[("count", selection.bucket_ids.len().to_string().as_str())],
-                    ),
-                    crate::i18n::interpolate(
-                        crate::i18n::tr(&locale, "buckets.deleteHostConfirmSuffix"),
-                        &[("hostname", selection.hostname.as_str())],
-                    )
-                ))
-                .font(type_::body())
-                .color(t.text),
-            )
-            .child(
-                text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
-                    .font(rune::tok::TextStyle {
-                        weight: 700.0,
-                        ..type_::body()
-                    })
-                    .color(t.text),
-            )
-            .child(
-                text(crate::i18n::tr(&locale, "buckets.bucketsToDelete"))
-                    .font(type_::small())
-                    .color(t.text_muted),
-            );
-        let mut id_list = col().w_full().pl(24.0);
-        for id in &selection.bucket_ids {
-            id_list = id_list.child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .gap(6.0)
-                    .child(text("•").font(type_::small()).color(t.text_muted))
-                    .child(
-                        text(id.clone())
-                            .font(type_::mono_small())
-                            .color(rgb_hex(t, 189, 65, 71)),
-                    ),
-            );
-        }
-        // Bootstrap caps this list at 200px rather than letting a large host
-        // push the confirmation buttons out of the centered modal viewport.
-        if selection.bucket_ids.len() > 10 {
-            id_list = id_list.h(200.0).scroll(ScrollSpec::default());
-        }
-        body = body.child(id_list);
-        if let Some(err) = &selection.error {
-            body = body.child(
-                row()
-                    .w_full()
-                    .px(20.0)
-                    .py(12.0)
-                    .radius(4.0)
-                    .fill(rgb_hex(t, 248, 215, 218))
-                    .border(1.0, rgb_hex(t, 245, 198, 203))
-                    .child(
-                        text(err.clone())
-                            .font(type_::body())
-                            .color(rgb_hex(t, 114, 28, 36)),
-                    ),
-            );
-        }
-        // Upstream's single-flight `deleting_host` remains true across modal
-        // dismissal/reopening while the operation is still in flight.
-        let deleting = selection.deleting || state.delete_loader.is_busy();
-        let buttons = row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .px(16.0)
-            .py(12.0)
-            .child(modal_button(
-                "delete-host-cancel",
-                crate::i18n::tr(&locale, "common.cancel").into(),
-                None,
-                true,
-                t,
-                |s, _tx| close_delete_modals(s),
-            ))
-            .child(modal_button(
-                "delete-host-confirm",
-                if deleting {
-                    crate::i18n::tr(&locale, "buckets.deleting").into()
-                } else {
-                    crate::i18n::tr(&locale, "common.confirm").into()
-                },
-                Some(t.danger),
-                !deleting,
-                t,
-                move |s, _tx| {
-                    begin_delete_host(s);
-                },
-            ));
-        page = page.child(modal_frame(
-            crate::i18n::interpolate(
-                crate::i18n::tr(&locale, "buckets.deleteHostTitleNamed"),
-                &[("hostname", selection.hostname.as_str())],
-            ),
-            t,
-            body,
-            buttons,
-        ));
     }
 
     page

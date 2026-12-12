@@ -800,9 +800,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
         )
 }
 
-pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    let content = crate::pages::view(s, cx, t);
-    let mut overlays = Vec::new();
+fn push_modal_overlays(s: &AppState, t: AwTheme, overlays: &mut Vec<El>) {
     if matches!(
         s.route,
         Route::Settings {
@@ -833,6 +831,26 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             overlays.push(modal);
         }
     }
+    if matches!(s.route, Route::Buckets) {
+        if let Some(modal) = crate::pages::buckets::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
+    if matches!(s.route, Route::Activity { .. }) {
+        if let Some(modal) = crate::pages::activity::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
+    if matches!(s.route, Route::Query { .. }) {
+        if let Some(modal) = crate::pages::query::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
+}
+
+pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let content = crate::pages::view(s, cx, t);
+    let mut overlays = Vec::new();
     let kit = nav_kit();
     let frame = col()
         .key("app-shell")
@@ -880,6 +898,8 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     footer_container.child(footer(s, t))
                 }),
         );
+    // Modal scrims must paint above navigation menus as well as page content.
+    push_modal_overlays(s, t, &mut overlays);
     rune_kit::root(frame, overlays)
 }
 

@@ -1733,6 +1733,42 @@ fn activity_diagnostic(
     None
 }
 
+/// Window-level Activity view/editor dialogs.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let state = &s.pages.activity;
+    if !state.new_view_open && !state.custom_vis_open {
+        return None;
+    }
+    let mut root = col()
+        .key("activity-modal-root")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    if state.new_view_open {
+        root = root.child(vis::modal_overlay(
+            "new-view-modal",
+            vis::new_view_panel(state, &locale, t),
+        ));
+    }
+    if state.custom_vis_open {
+        if let Some(core) = core_or_empty(s) {
+            let requested_view_id = match &s.route {
+                Route::Activity { view_id, .. } => view_id.clone(),
+                _ => None,
+            };
+            let display_views = vis::effective_views(state, core);
+            if let views::ViewResolution::Found(index) =
+                views::resolve_view(&display_views, requested_view_id.as_deref())
+            {
+                root = root.child(vis::modal_overlay(
+                    "custom-vis-modal",
+                    vis::custom_vis_panel(state, &display_views[index].id, &locale, t),
+                ));
+            }
+        }
+    }
+    Some(root)
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let (host, date, period, requested_view_id) = match &s.route {
@@ -2974,13 +3010,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         });
     root = root.child(tabs.child(spacer()).child(new_view));
 
-    if state.new_view_open {
-        root = root.child(vis::modal_overlay(
-            "new-view-modal",
-            vis::new_view_panel(state, &locale, t),
-        ));
-    }
-
     // Routed view content. `default` and an absent id mean the first view; a
     // stale explicit id renders upstream's warning rather than wrong content.
     let app_cats = key_category_map(&key_categorized, "app");
@@ -3032,12 +3061,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 &kit,
                 &mut overlays,
             ));
-            if state.custom_vis_open {
-                root = root.child(vis::modal_overlay(
-                    "custom-vis-modal",
-                    vis::custom_vis_panel(state, &view.id, &locale, t),
-                ));
-            }
             root = root.child(vis::edit_controls(&view, state, &locale, t));
         }
     }

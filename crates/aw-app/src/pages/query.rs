@@ -1995,197 +1995,28 @@ fn input_line(
     )
 }
 
-pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    // The oracle captures Chromium's day-first `<input type=date>` presentation.
-    let date_order = DateOrder::Dmy;
-    let viewport_width = cx.window_size().0;
+/// Window-level saved-query dialogs.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     let locale = crate::effective_locale(s);
-    load_saved_queries_if_needed(s);
     let state = &s.pages.query;
-    let saved_queries = sorted_saved_queries(state);
-    let selected = saved_queries
-        .iter()
-        .find(|q| q.id == state.selected_saved_query_id)
-        .cloned();
-    let mut options = vec![SelectOption::new(
-        "",
-        crate::i18n::tr(&locale, "ui.query.selectSaved"),
-    )];
-    options.extend(
-        saved_queries
-            .iter()
-            .map(|q| SelectOption::new(q.id.clone(), q.name.clone())),
-    );
-    let selected_exists = selected.is_some();
-    let selected_name = selected
-        .as_ref()
-        .map(|q| q.name.clone())
-        .unwrap_or_default();
-    let selected_id = selected.as_ref().map(|q| q.id.clone()).unwrap_or_default();
+    if !state.confirm_update
+        && !state.show_save_panel
+        && !state.show_rename_panel
+        && !state.confirm_delete
+    {
+        return None;
+    }
     let saved_query_pending = state.saved_query_pending;
-
-    let kit = Kit::neutral(false);
-    let mut overlays = Vec::new();
-    let saved_select = Select::options("query-saved-select", options)
-        .current(Some(state.selected_saved_query_id.as_str()))
-        .placeholder(crate::i18n::tr(&locale, "ui.query.selectSaved"))
-        .label(crate::i18n::tr(&locale, "ui.query.savedQueries"))
-        .appearance(SelectAppearance::Field)
-        .control_size(ControlSize::ExtraLarge)
-        .width(540.0)
-        .open_state(&state.saved_select_state, |s: &mut AppState| {
-            &mut s.pages.query.saved_select_state
-        })
-        .on_choose(|s: &mut AppState, id, _tx| {
-            s.pages.query.selected_saved_query_id = id.to_string();
-            if !id.is_empty() {
-                load_selected_query(s);
-            }
-        })
-        .build(&kit, &mut overlays);
-
-    let mut root = page_card("page-query", t)
-        .gap(10.0)
-        .child(page_title(crate::i18n::tr(&locale, "query.title"), t))
-        .child(
-            row().flex_wrap().items_baseline().gap(3.0)
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpPrefix")).font(type_::body()).color(t.text))
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpLink")).font(type_::body()).color(t.primary).cursor(rune::Cursor::Pointer)
-                    .role("link").label(crate::i18n::tr(&locale, "query.docsHelpLink")).focusable(true).press_on_return()
-                    .on_press(|_s: &mut AppState, tx: &mut Tx| {
-                        let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
-                    }))
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpSuffix")).font(type_::body()).color(t.text)),
-        )
-        .child(divider(t).mt(6.0).mb(6.0));
-
-    if !state.error.is_empty() {
-        root = root.child(alert(state.error.clone(), t));
-    }
-    if !state.saved_query_error.is_empty() {
-        root = root.child(alert(state.saved_query_error.clone(), t));
-    }
-
-    root = root.child(
-        row()
-            .w_full()
-            .items_end()
-            .gap(10.0)
-            .pb(6.0)
-            .child(
-                col()
-                    .w(540.0)
-                    .gap(4.0)
-                    .child(form_label(
-                        crate::i18n::tr(&locale, "ui.query.savedQueries"),
-                        t,
-                    ))
-                    .child(saved_select),
-            )
-            .child(
-                row()
-                    .gap(7.0)
-                    .pb(1.0)
-                    .child(button(
-                        "query-save-current",
-                        crate::i18n::tr(&locale, "ui.query.saveCurrent"),
-                        ButtonKind::Success,
-                        saved_query_pending,
-                        t,
-                        move |s, tx| {
-                            if s.pages.query.saved_query_pending {
-                                return;
-                            }
-                            close_panels(s);
-                            let selected_id = s.pages.query.selected_saved_query_id.clone();
-                            let (selected_id, selected_name) = s
-                                .pages
-                                .query
-                                .saved_queries
-                                .borrow()
-                                .iter()
-                                .find(|q| q.id == selected_id)
-                                .map(|q| (q.id.clone(), q.name.clone()))
-                                .unwrap_or_default();
-                            // Bind the snapshot before confirmation, matching the upstream
-                            // modal: later editor/date edits must not alter the saved draft.
-                            let draft = build_saved_query(s, selected_id, selected_name);
-                            if draft.id.is_empty() {
-                                let draft_name = default_saved_query_name(&draft.query_code);
-                                s.pages.query.saved_query_error.clear();
-                                s.pages.query.save_query_draft = Some(draft);
-                                s.pages.query.save_query_name.replace_text(draft_name);
-                                s.pages.query.show_save_panel = true;
-                                tx.focus_when_shown("query-save-name", false);
-                            } else {
-                                s.pages.query.save_query_draft = Some(draft);
-                                s.pages.query.confirm_update = true;
-                                tx.focus_when_shown("Update Query-dialog", false);
-                            }
-                        },
-                    ))
-                    .child(button(
-                        "query-rename",
-                        crate::i18n::tr(&locale, "ui.query.rename"),
-                        ButtonKind::Secondary,
-                        !selected_exists || saved_query_pending,
-                        t,
-                        move |s, tx| {
-                            if s.pages.query.saved_query_pending {
-                                return;
-                            }
-                            close_panels(s);
-                            s.pages.query.saved_query_error.clear();
-                            let id = s.pages.query.selected_saved_query_id.clone();
-                            if let Some(saved) = s
-                                .pages
-                                .query
-                                .saved_queries
-                                .borrow()
-                                .iter()
-                                .find(|q| q.id == id)
-                                .cloned()
-                            {
-                                s.pages
-                                    .query
-                                    .rename_query_name
-                                    .replace_text(saved.name.clone());
-                                s.pages.query.rename_query_target = Some(saved);
-                                s.pages.query.show_rename_panel = true;
-                                tx.focus_when_shown("query-rename-name", false);
-                            }
-                        },
-                    ))
-                    .child(icon_button(
-                        "query-delete",
-                        crate::i18n::tr(&locale, "common.delete"),
-                        &AW_TRASH,
-                        ButtonKind::Danger,
-                        !selected_exists || saved_query_pending,
-                        t,
-                        move |s, tx| {
-                            if s.pages.query.saved_query_pending {
-                                return;
-                            }
-                            close_panels(s);
-                            let id = s.pages.query.selected_saved_query_id.clone();
-                            if let Some(saved) = s
-                                .pages
-                                .query
-                                .saved_queries
-                                .borrow()
-                                .iter()
-                                .find(|q| q.id == id)
-                                .cloned()
-                            {
-                                s.pages.query.delete_query_target = Some(saved);
-                                s.pages.query.confirm_delete = true;
-                                tx.focus_when_shown("Delete Query-dialog", false);
-                            }
-                        },
-                    )),
-            ),
-    );
+    let (selected_id, selected_name) = state
+        .saved_queries
+        .borrow()
+        .iter()
+        .find(|query| query.id == state.selected_saved_query_id)
+        .map(|query| (query.id.clone(), query.name.clone()))
+        .unwrap_or_else(|| (state.selected_saved_query_id.clone(), String::new()));
+    let mut root = col()
+        .key("query-modal-root")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
 
     if state.confirm_update {
         let update_id = selected_id.clone();
@@ -2488,6 +2319,196 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             true,
         ));
     }
+
+    Some(root)
+}
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    // The oracle captures Chromium's day-first `<input type=date>` presentation.
+    let date_order = DateOrder::Dmy;
+    let viewport_width = cx.window_size().0;
+    let locale = crate::effective_locale(s);
+    load_saved_queries_if_needed(s);
+    let state = &s.pages.query;
+    let saved_queries = sorted_saved_queries(state);
+    let selected = saved_queries
+        .iter()
+        .find(|q| q.id == state.selected_saved_query_id)
+        .cloned();
+    let mut options = vec![SelectOption::new(
+        "",
+        crate::i18n::tr(&locale, "ui.query.selectSaved"),
+    )];
+    options.extend(
+        saved_queries
+            .iter()
+            .map(|q| SelectOption::new(q.id.clone(), q.name.clone())),
+    );
+    let selected_exists = selected.is_some();
+    let saved_query_pending = state.saved_query_pending;
+
+    let kit = Kit::neutral(false);
+    let mut overlays = Vec::new();
+    let saved_select = Select::options("query-saved-select", options)
+        .current(Some(state.selected_saved_query_id.as_str()))
+        .placeholder(crate::i18n::tr(&locale, "ui.query.selectSaved"))
+        .label(crate::i18n::tr(&locale, "ui.query.savedQueries"))
+        .appearance(SelectAppearance::Field)
+        .control_size(ControlSize::ExtraLarge)
+        .width(540.0)
+        .open_state(&state.saved_select_state, |s: &mut AppState| {
+            &mut s.pages.query.saved_select_state
+        })
+        .on_choose(|s: &mut AppState, id, _tx| {
+            s.pages.query.selected_saved_query_id = id.to_string();
+            if !id.is_empty() {
+                load_selected_query(s);
+            }
+        })
+        .build(&kit, &mut overlays);
+
+    let mut root = page_card("page-query", t)
+        .gap(10.0)
+        .child(page_title(crate::i18n::tr(&locale, "query.title"), t))
+        .child(
+            row().flex_wrap().items_baseline().gap(3.0)
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpPrefix")).font(type_::body()).color(t.text))
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpLink")).font(type_::body()).color(t.primary).cursor(rune::Cursor::Pointer)
+                    .role("link").label(crate::i18n::tr(&locale, "query.docsHelpLink")).focusable(true).press_on_return()
+                    .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                        let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
+                    }))
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpSuffix")).font(type_::body()).color(t.text)),
+        )
+        .child(divider(t).mt(6.0).mb(6.0));
+
+    if !state.error.is_empty() {
+        root = root.child(alert(state.error.clone(), t));
+    }
+    if !state.saved_query_error.is_empty() {
+        root = root.child(alert(state.saved_query_error.clone(), t));
+    }
+
+    root = root.child(
+        row()
+            .w_full()
+            .items_end()
+            .gap(10.0)
+            .pb(6.0)
+            .child(
+                col()
+                    .w(540.0)
+                    .gap(4.0)
+                    .child(form_label(
+                        crate::i18n::tr(&locale, "ui.query.savedQueries"),
+                        t,
+                    ))
+                    .child(saved_select),
+            )
+            .child(
+                row()
+                    .gap(7.0)
+                    .pb(1.0)
+                    .child(button(
+                        "query-save-current",
+                        crate::i18n::tr(&locale, "ui.query.saveCurrent"),
+                        ButtonKind::Success,
+                        saved_query_pending,
+                        t,
+                        move |s, tx| {
+                            if s.pages.query.saved_query_pending {
+                                return;
+                            }
+                            close_panels(s);
+                            let selected_id = s.pages.query.selected_saved_query_id.clone();
+                            let (selected_id, selected_name) = s
+                                .pages
+                                .query
+                                .saved_queries
+                                .borrow()
+                                .iter()
+                                .find(|q| q.id == selected_id)
+                                .map(|q| (q.id.clone(), q.name.clone()))
+                                .unwrap_or_default();
+                            // Bind the snapshot before confirmation, matching the upstream
+                            // modal: later editor/date edits must not alter the saved draft.
+                            let draft = build_saved_query(s, selected_id, selected_name);
+                            if draft.id.is_empty() {
+                                let draft_name = default_saved_query_name(&draft.query_code);
+                                s.pages.query.saved_query_error.clear();
+                                s.pages.query.save_query_draft = Some(draft);
+                                s.pages.query.save_query_name.replace_text(draft_name);
+                                s.pages.query.show_save_panel = true;
+                                tx.focus_when_shown("query-save-name", false);
+                            } else {
+                                s.pages.query.save_query_draft = Some(draft);
+                                s.pages.query.confirm_update = true;
+                                tx.focus_when_shown("Update Query-dialog", false);
+                            }
+                        },
+                    ))
+                    .child(button(
+                        "query-rename",
+                        crate::i18n::tr(&locale, "ui.query.rename"),
+                        ButtonKind::Secondary,
+                        !selected_exists || saved_query_pending,
+                        t,
+                        move |s, tx| {
+                            if s.pages.query.saved_query_pending {
+                                return;
+                            }
+                            close_panels(s);
+                            s.pages.query.saved_query_error.clear();
+                            let id = s.pages.query.selected_saved_query_id.clone();
+                            if let Some(saved) = s
+                                .pages
+                                .query
+                                .saved_queries
+                                .borrow()
+                                .iter()
+                                .find(|q| q.id == id)
+                                .cloned()
+                            {
+                                s.pages
+                                    .query
+                                    .rename_query_name
+                                    .replace_text(saved.name.clone());
+                                s.pages.query.rename_query_target = Some(saved);
+                                s.pages.query.show_rename_panel = true;
+                                tx.focus_when_shown("query-rename-name", false);
+                            }
+                        },
+                    ))
+                    .child(icon_button(
+                        "query-delete",
+                        crate::i18n::tr(&locale, "common.delete"),
+                        &AW_TRASH,
+                        ButtonKind::Danger,
+                        !selected_exists || saved_query_pending,
+                        t,
+                        move |s, tx| {
+                            if s.pages.query.saved_query_pending {
+                                return;
+                            }
+                            close_panels(s);
+                            let id = s.pages.query.selected_saved_query_id.clone();
+                            if let Some(saved) = s
+                                .pages
+                                .query
+                                .saved_queries
+                                .borrow()
+                                .iter()
+                                .find(|q| q.id == id)
+                                .cloned()
+                            {
+                                s.pages.query.delete_query_target = Some(saved);
+                                s.pages.query.confirm_delete = true;
+                                tx.focus_when_shown("Delete Query-dialog", false);
+                            }
+                        },
+                    )),
+            ),
+    );
 
     let today = date_value(Local::now().date_naive()).expect("today is a valid date");
     let tomorrow = date_value(Local::now().date_naive() + chrono::Duration::days(1))
