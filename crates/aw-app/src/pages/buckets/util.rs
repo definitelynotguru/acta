@@ -350,46 +350,8 @@ pub fn write_file(path: &std::path::Path, contents: &str) -> Result<(), String> 
     std::fs::write(path, contents).map_err(|err| err.to_string())
 }
 
-/// ASCII-primary ordering approximating Chromium's default English
-/// `localeCompare`, which upstream `sortedBuckets` uses. Bucket ids are almost
-/// always ASCII watcher names, where punctuation ordering is user-visible:
-/// upstream orders `_` before `-`, both before digits, and digits before
-/// letters. Rust's byte ordering places `-` before digits before uppercase
-/// before `_` before lowercase, a visibly different ordering.
-fn primary_collation_rank(c: char) -> u32 {
-    const PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
-    if let Some(index) = PUNCTUATION.find(c) {
-        return index as u32;
-    }
-    if c.is_ascii_digit() {
-        return 40 + c as u32 - '0' as u32;
-    }
-    if c.is_ascii_alphabetic() {
-        return 50 + c.to_ascii_lowercase() as u32 - 'a' as u32;
-    }
-    // Non-ASCII bucket ids are rare. Ordering lowercase scalar values after
-    // ASCII is deterministic and keeps the comparator total; full UCA/ICU
-    // collation is a central-platform dependency rather than a page-local one.
-    1000 + c.to_lowercase().next().unwrap_or(c) as u32
-}
-
-fn collation_keys(s: &str) -> (Vec<u32>, Vec<u32>) {
-    let mut primary = Vec::new();
-    let mut case = Vec::new();
-    for c in s.chars() {
-        primary.push(primary_collation_rank(c));
-        case.push(u32::from(c.is_uppercase()));
-    }
-    (primary, case)
-}
-
 pub fn upstream_id_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (a_primary, a_case) = collation_keys(a);
-    let (b_primary, b_case) = collation_keys(b);
-    a_primary
-        .cmp(&b_primary)
-        .then_with(|| a_case.cmp(&b_case))
-        .then_with(|| a.cmp(b))
+    crate::collation::upstream_locale_compare(a, b)
 }
 
 /// Bucket rows are sorted by id with upstream `sortedBuckets`' `localeCompare`

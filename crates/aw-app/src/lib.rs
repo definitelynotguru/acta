@@ -5,6 +5,7 @@ pub mod app_config;
 pub mod app_profile;
 pub mod autostart;
 pub mod canonical_queries;
+mod collation;
 pub mod fixtures;
 pub mod i18n;
 pub mod lifecycle;

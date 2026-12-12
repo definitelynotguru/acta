@@ -216,76 +216,8 @@ pub fn parse_day(value: &str) -> Result<chrono::DateTime<Utc>, String> {
         .ok_or_else(|| format!("The date '{value}' cannot be resolved in local time."))
 }
 
-/// Small root-locale approximation of JavaScript's default `localeCompare`.
-/// Rust has no ICU collator in the standard library, but comparing folded base
-/// letters before accents and case already matches the common Latin ordering
-/// that raw Unicode scalar ordering gets wrong (notably ASCII uppercase sorting
-/// before lowercase, and accented Latin letters sorting after all ASCII letters).
 fn locale_compare_approx(a: &str, b: &str) -> std::cmp::Ordering {
-    fn folded(ch: char) -> (String, u32) {
-        let lower = ch.to_lowercase().collect::<String>();
-        let (base, accented) = match lower.as_str() {
-            "à" | "á" | "â" | "ã" | "ä" | "å" | "ā" | "ă" | "ą" => ("a", true),
-            "ç" | "ć" | "ĉ" | "ċ" | "č" => ("c", true),
-            "ď" | "đ" => ("d", true),
-            "è" | "é" | "ê" | "ë" | "ē" | "ĕ" | "ė" | "ę" | "ě" => ("e", true),
-            "ĝ" | "ğ" | "ġ" | "ģ" => ("g", true),
-            "ĥ" | "ħ" => ("h", true),
-            "ì" | "í" | "î" | "ï" | "ĩ" | "ī" | "ĭ" | "į" | "ı" => ("i", true),
-            "ĵ" => ("j", true),
-            "ķ" => ("k", true),
-            "ĺ" | "ļ" | "ľ" | "ŀ" | "ł" => ("l", true),
-            "ñ" | "ń" | "ņ" | "ň" => ("n", true),
-            "ò" | "ó" | "ô" | "õ" | "ö" | "ø" | "ō" | "ŏ" | "ő" => ("o", true),
-            "ŕ" | "ŗ" | "ř" => ("r", true),
-            "ś" | "ŝ" | "ş" | "š" => ("s", true),
-            "ţ" | "ť" | "ŧ" => ("t", true),
-            "ù" | "ú" | "û" | "ü" | "ũ" | "ū" | "ŭ" | "ů" | "ű" | "ų" => ("u", true),
-            "ŵ" => ("w", true),
-            "ý" | "ÿ" | "ŷ" => ("y", true),
-            "ź" | "ż" | "ž" => ("z", true),
-            "æ" => ("ae", true),
-            "œ" => ("oe", true),
-            "ß" => ("ss", true),
-            _ => (lower.as_str(), false),
-        };
-        let weight = if accented {
-            lower.chars().next().map_or(0, |lower| lower as u32)
-        } else {
-            0
-        };
-        (base.into(), weight)
-    }
-
-    let key = |value: &str| {
-        value
-            .chars()
-            .map(|ch| {
-                let (base, accent) = folded(ch);
-                let case = if ch.is_lowercase() { 0 } else { 1 };
-                (base, accent, case)
-            })
-            .collect::<Vec<_>>()
-    };
-    let akey = key(a);
-    let bkey = key(b);
-    let a_primary = akey.iter().map(|part| part.0.as_str()).collect::<String>();
-    let b_primary = bkey.iter().map(|part| part.0.as_str()).collect::<String>();
-    a_primary
-        .cmp(&b_primary)
-        .then_with(|| {
-            akey.iter()
-                .map(|part| part.1)
-                .cmp(bkey.iter().map(|part| part.1))
-        })
-        .then_with(|| {
-            akey.iter()
-                .map(|part| part.2)
-                .cmp(bkey.iter().map(|part| part.2))
-        })
-        // ICU has many further punctuation/weighting rules. Keep a stable total
-        // order for otherwise-equivalent strings instead of depending on input order.
-        .then_with(|| a.cmp(b))
+    crate::collation::upstream_locale_compare(a, b)
 }
 
 fn compare_saved_queries(a: &SavedQuery, b: &SavedQuery) -> std::cmp::Ordering {
