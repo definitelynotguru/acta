@@ -1,6 +1,6 @@
 # Rune framework findings index
 
-Acta pins Rune revision `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`. Before filing upstream issues, each finding was checked against Rune `dev` at `e4a1b8386a5bda1302828b79844c6eaeba7a280b` because Rune is moving quickly.
+Acta now pins Rune revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`, which includes upstream fixes for all four filed issues. Before filing upstream issues, each finding had been checked against Rune `dev` at `e4a1b8386a5bda1302828b79844c6eaeba7a280b` because Rune was moving quickly.
 
 This directory separates verified framework limitations from Acta implementation gaps. Reproductions under `repros/` target the original pinned revision `76271df103869e47017b6a0a32879c745e18b0ff` and are historical evidence for the original findings.
 
@@ -12,7 +12,7 @@ Filed as [anomalyco/rune#6476](https://github.com/anomalyco/rune/issues/6476).
 
 Evidence: `El::absolute(left, top)` and `El::pin(...)` accept fixed logical-point insets. `w_frac` and `h_frac` size children proportionally, but no public equivalent exists for x/y position. `El::style` is crate-private, so applications cannot use Taffy's percentage inset representation directly.
 
-Port impact: time-ruler "now" markers and similar proportional overlays must estimate pixel positions or use fragile spacer structures, so they drift when resized.
+Status: fixed upstream and adopted in Acta. Activity period-ruler hit targets and the today marker now use fractional absolute insets rather than fixed-width pixel estimates.
 
 Detailed note: `activity.md`. Historical issue-ready draft: `issue-ready/proportional-positioning.md`.
 
@@ -22,7 +22,7 @@ Filed as [anomalyco/rune#6477](https://github.com/anomalyco/rune/issues/6477).
 
 Evidence: `Latest::is_pending()` becomes false for every `Request::Settled(_)`, including a settled answer that has not been consumed with `take()`. No public API exposes the untaken-answer state. Current headless settle logic handles readiness that flips during a drain or frame, but not an answer that was already settled before the first readiness check.
 
-Port impact: asynchronous scenes need duplicate request/answer bookkeeping outside every `Latest` to make `--settle` deterministic. Acta hit this in CategoryBuilder before adding route-level state tracking.
+Status: fixed upstream and adopted in Acta. Acta uses `Latest::is_busy` for loading UI and `settle_ready`, covering both in-flight requests and landed-but-untaken answers.
 
 Historical issue-ready draft: `issue-ready/latest-settle-visibility.md`. Compile-fail reproduction: `repros/latest-settle-visibility`.
 
@@ -32,7 +32,7 @@ Filed as [anomalyco/rune#6478](https://github.com/anomalyco/rune/issues/6478).
 
 Evidence: Rune can rotate an entire text element but exposes no SVG `textPath` equivalent and no integrated public per-glyph placement API for curved text. `rune_text` re-exports `parley`, but using `parley` directly requires the application to recreate font selection, fallback, shaping integration, and rendering behavior that Rune already owns.
 
-Port impact: upstream Timespiral date labels follow quarter-circle spiral paths. Acta uses midpoint-tangent rigid rotated labels, so long or localized labels are not geometrically identical.
+Status: fixed upstream and adopted in Acta. Timespiral date labels now render on the same upstream SVG arc through `TextPath`; the former midpoint-tangent approximation is removed.
 
 Historical issue-ready draft: `issue-ready/text-along-path.md`. Compile-fail reproduction: `repros/text-along-path`.
 
@@ -42,7 +42,7 @@ Filed as [anomalyco/rune#6479](https://github.com/anomalyco/rune/issues/6479).
 
 Evidence: current Rune `dev` has `El::native_view` for macOS, iOS, Windows, and the web, but Linux still uses an unbacked stub. `NativeView::is_supported()` excludes Linux, and `window_handle()` returns `HandleError::Unavailable` there.
 
-Port impact: upstream ActivityWatch `custom_vis` visualizations are server-hosted HTML pages embedded in Activity views. Current Rune makes in-place hosting possible on some platforms, but Linux cannot host the visualization inline. This issue is narrower than the original broad embedded-webview finding.
+Status: fixed upstream and adopted in Acta for X11. Linux `NativeView` now backs the slot and Acta attaches WebKitGTK through wry on X11. Rune upstream still explicitly documents that GTK/WebKitGTK cannot attach to Rune-owned Wayland subsurfaces in v1 because GTK opens its own `wl_display`; Acta keeps the external-link fallback there.
 
 ## Superseded original findings
 

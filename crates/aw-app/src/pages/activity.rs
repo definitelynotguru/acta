@@ -34,6 +34,8 @@ use bars::{Bars, summary_bars};
 use categorize::{ClassRule, categorize, color_for_category, load_classes};
 use transform::{categorize_events, filter_window_by_afk};
 use tree::{build_tree, category_tree, sunburst};
+#[cfg(target_os = "linux")]
+pub(crate) use vis::pump_custom_visualization_events;
 pub(crate) use vis::{
     ViewsReloadAnswer, ViewsSaveAnswer, apply_views_reload_answer, apply_views_save_answer,
 };
@@ -1492,8 +1494,9 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .fill(Color::TRANSPARENT)
-                .absolute(x, 0.0)
-                .size(bar_w, H)
+                .absolute_frac(x / W, 0.0)
+                .w_frac(bar_w / W)
+                .h(H)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     let mut selected = date.clone();
                     if let Some(parsed) = parse_date(&selected) {
@@ -1528,7 +1531,8 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
             text(crate::i18n::tr(locale, "common.today"))
                 .font(type_::BODY)
                 .color(crate::theme::rgb(51, 51, 51))
-                .absolute(x, 15.0),
+                .absolute(0.0, 15.0)
+                .left_frac(x / W),
         );
     }
     root

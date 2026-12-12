@@ -441,7 +441,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     initialize(s);
     let state = &s.pages.alerts;
-    let check_busy = state.check_loader.is_pending();
+    let check_busy = state.check_loader.is_busy();
     let saving = state.saving;
     if state.autorefresh
         && !check_busy

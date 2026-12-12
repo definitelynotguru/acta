@@ -2568,7 +2568,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
                 |s, _| execute_query(s),
             ))
-            .child(if state.query_loader.is_pending() {
+            .child(if state.query_loader.is_busy() {
                 text(crate::i18n::tr(&locale, "ui.query.running"))
                     .font(type_::BODY)
                     .color(t.text_muted)

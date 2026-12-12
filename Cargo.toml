@@ -22,9 +22,9 @@ license = "MPL-2.0"
 rust-version = "1.99"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26", features = ["markdown"] }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f", features = ["markdown"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -41,11 +41,11 @@ clap = { version = "4", features = ["derive"] }
 regex = "1"
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8e7af7183f35fafc91df4af7c4a17bdf7c68ce26" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7f249a58d598119ec15a6df28c124e6b2a9f012f" }
 
 [profile.dev]
 debug = 0

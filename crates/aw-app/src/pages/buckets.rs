@@ -1535,7 +1535,7 @@ fn start_delete_mutation(s: &mut AppState, request: DeleteRequest) {
 }
 
 fn begin_delete_bucket(s: &mut AppState, bucket_id: String) {
-    if s.pages.buckets.delete_loader.is_pending() {
+    if s.pages.buckets.delete_loader.is_busy() {
         return;
     }
     s.pages.buckets.delete_bucket_error = None;
@@ -1551,7 +1551,7 @@ fn begin_delete_bucket(s: &mut AppState, bucket_id: String) {
 }
 
 fn begin_delete_host(s: &mut AppState) {
-    if s.pages.buckets.delete_loader.is_pending() {
+    if s.pages.buckets.delete_loader.is_busy() {
         return;
     }
     let (selection_id, hostname, bucket_ids) = {
@@ -2858,7 +2858,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             );
         }
         let id_for_confirm = bucket_id.clone();
-        let deleting = state.delete_loader.is_pending();
+        let deleting = state.delete_loader.is_busy();
         let buttons = row()
             .w_full()
             .justify_end()
@@ -2969,7 +2969,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
         // Upstream's single-flight `deleting_host` remains true across modal
         // dismissal/reopening while the operation is still in flight.
-        let deleting = selection.deleting || state.delete_loader.is_pending();
+        let deleting = selection.deleting || state.delete_loader.is_busy();
         let buttons = row()
             .w_full()
             .justify_end()

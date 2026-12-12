@@ -104,7 +104,7 @@ pub fn configure(s: &mut AppState, auto_download: bool) {
 }
 
 pub fn begin_check(s: &mut AppState) {
-    if s.updater.phase != UpdaterPhase::Idle || s.updater.check_loader.is_pending() {
+    if s.updater.phase != UpdaterPhase::Idle || s.updater.check_loader.is_busy() {
         return;
     }
     let Some(config) = s.updater.config.clone() else {
@@ -141,7 +141,7 @@ fn start_install(s: &mut AppState, tx: &mut Tx) {
     let Some(offer) = s.updater.offer.clone() else {
         return;
     };
-    if s.updater.install_loader.is_pending() {
+    if s.updater.install_loader.is_busy() {
         return;
     }
     s.updater.phase = UpdaterPhase::Downloading;

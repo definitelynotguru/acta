@@ -288,7 +288,7 @@ def deb_control(version: str, arch: str, entries: list[PackageEntry], edition: s
     text = f"""Package: {package}
 Architecture: {deb_arch(arch)}
 Maintainer: Erik Bjäreholt <erik@bjareho.lt>
-Depends: libc6, libgcc-s1, libglib2.0-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxtst6, libxcb1, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1
+Depends: libc6, libgcc-s1, libglib2.0-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxtst6, libxcb1, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libwebkit2gtk-4.1-0, libgtk-3-0, libsoup-3.0-0, libjavascriptcoregtk-4.1-0
 Priority: optional
 Version: {version}
 Installed-Size: {installed_size}
@@ -463,6 +463,13 @@ def rpm_library_requires(arch: str) -> list[str]:
         f"libwayland-egl.so.1{suffix}",
         f"libgio-2.0.so.0{suffix}",
         f"libfontconfig.so.1{suffix}",
+        f"libwebkit2gtk-4.1.so.0{suffix}",
+        f"libgtk-3.so.0{suffix}",
+        f"libgdk-3.so.0{suffix}",
+        f"libsoup-3.0.so.0{suffix}",
+        f"libjavascriptcoregtk-4.1.so.0{suffix}",
+        f"libgobject-2.0.so.0{suffix}",
+        f"libglib-2.0.so.0{suffix}",
         f"libc.so.6{suffix}",
         f"libm.so.6{suffix}",
         f"libgcc_s.so.1{suffix}",

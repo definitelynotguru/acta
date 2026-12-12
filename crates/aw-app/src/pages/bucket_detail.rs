@@ -2116,7 +2116,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         state.range_events_key.as_ref() == Some(&exact_key) && !state.range_events_failed;
     let source_events = if exact_events_available {
         state.range_events.clone()
-    } else if state.range_loader.is_pending()
+    } else if state.range_loader.is_busy()
         || state.range_events_failed
         || state.loaded_for.as_deref() == Some(id.as_str())
     {
@@ -2145,7 +2145,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let events: Vec<Event> = if showing_fallback {
         if !state.recent_events.is_empty() {
             state.recent_events.clone()
-        } else if !state.detail_loader.is_pending() {
+        } else if !state.detail_loader.is_busy() {
             // Without a navigation prefetch (fixture scenes, deep links) the
             // day-range events are the best local approximation of the bucket's
             // most recent events.

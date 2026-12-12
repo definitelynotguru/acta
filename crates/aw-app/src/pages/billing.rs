@@ -326,7 +326,7 @@ fn cancel_pending_query(state: &mut State) {
 }
 
 fn calculate(s: &mut AppState) {
-    if *s.pages.billing.loading.borrow() || s.pages.billing.loader.is_pending() {
+    if *s.pages.billing.loading.borrow() || s.pages.billing.loader.is_busy() {
         return;
     }
     if !s.pages.billing.hosts_initialized {

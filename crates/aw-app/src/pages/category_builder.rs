@@ -350,7 +350,7 @@ pub fn ensure_words(s: &mut AppState) {
     }
     let class_write_settled = {
         let editor = &s.pages.category_builder.editor;
-        s.pages.category_builder.refetch_after_save && !editor.classes_write_loader.is_pending()
+        s.pages.category_builder.refetch_after_save && !editor.classes_write_loader.is_busy()
     };
     if class_write_settled {
         // `mark_saved` clears the local tree only after a successful write.
@@ -363,7 +363,7 @@ pub fn ensure_words(s: &mut AppState) {
             state.words_key = None;
         }
     }
-    let core_refresh_pending = s.force_refresh || s.core_loader.is_pending();
+    let core_refresh_pending = s.force_refresh || s.core_loader.is_busy();
     let core_retry_settled = s.core_ready().is_some()
         || (matches!(s.core, crate::model::Load::Error(_)) && !core_refresh_pending);
     if core_retry_settled {
@@ -854,7 +854,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let stop_label = date_label(st.stopdate.value());
     let loading = matches!(s.core, crate::model::Load::Loading)
         || st.core_retry_pending
-        || st.words_loader.is_pending()
+        || st.words_loader.is_busy()
         || (st.requested_key.is_some() && st.requested_key != st.words_key);
     let core_error = matches!(s.core, crate::model::Load::Error(_));
     let kit = Kit::neutral(false);

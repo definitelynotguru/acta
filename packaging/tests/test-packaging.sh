@@ -193,6 +193,10 @@ for dependency in (
     "libxkbcommon0",
     "libxkbcommon-x11-0",
     "libfontconfig1",
+    "libwebkit2gtk-4.1-0",
+    "libgtk-3-0",
+    "libsoup-3.0-0",
+    "libjavascriptcoregtk-4.1-0",
 ):
     assert dependency in control
 data_tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["data.tar.gz"])))
@@ -274,6 +278,13 @@ for dependency in (
     "libwayland-egl.so.1()(64bit)",
     "libgio-2.0.so.0()(64bit)",
     "libfontconfig.so.1()(64bit)",
+    "libwebkit2gtk-4.1.so.0()(64bit)",
+    "libgtk-3.so.0()(64bit)",
+    "libgdk-3.so.0()(64bit)",
+    "libsoup-3.0.so.0()(64bit)",
+    "libjavascriptcoregtk-4.1.so.0()(64bit)",
+    "libgobject-2.0.so.0()(64bit)",
+    "libglib-2.0.so.0()(64bit)",
     "libc.so.6()(64bit)",
     "libm.so.6()(64bit)",
     "libgcc_s.so.1()(64bit)",

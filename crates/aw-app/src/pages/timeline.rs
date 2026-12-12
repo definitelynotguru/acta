@@ -1251,7 +1251,7 @@ fn collect_rows(
     let mut rows = Vec::new();
     let mut total_events = 0usize;
     let empty_range_events = HashMap::new();
-    let events_by_bucket = if !s.last_duration_mode && s.range_events_loader.is_pending() {
+    let events_by_bucket = if !s.last_duration_mode && s.range_events_loader.is_busy() {
         &empty_range_events
     } else {
         effective_event_map(core, s, start, end)
@@ -1276,7 +1276,7 @@ fn collect_rows(
         if s.filter_afk && bucket._type == "afkstatus" {
             continue;
         }
-        if s.filter_afk && bucket._type == "currentwindow" && s.afk_loader.is_pending() {
+        if s.filter_afk && bucket._type == "currentwindow" && s.afk_loader.is_busy() {
             // Upstream does not publish partially filtered rows while its
             // canonical AFK query is still in flight.
             continue;
@@ -1542,7 +1542,7 @@ fn collect_rows(
     // fallback before the first server query has been initiated; while one is
     // pending upstream clears the old category row rather than pairing stale
     // or approximated intervals with the new range.
-    if s.category_loader.is_pending() {
+    if s.category_loader.is_busy() {
         rows.retain(|row| row.bucket_type != "categorized");
     }
     let server_key = category_query_key(core, s, start, end);

@@ -1,7 +1,7 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Datelike, Duration, Local, Timelike, Utc};
-use rune::{Cx, El, Latest, LineCap, Shape, canvas, el, row, text};
+use rune::{Cx, El, Latest, LineCap, Shape, TextPath, canvas, el, row, text};
 
 use crate::AppState;
 use crate::model::{Load, data_string};
@@ -254,34 +254,23 @@ fn clock_label_geometry(
     )
 }
 
-#[derive(Clone, Copy, Debug)]
-struct DateLabelGeometry {
-    point: [f32; 2],
-    rotation: f32,
-    font_factor: f32,
-}
-
-/// Approximate SVG textPath geometry for one date label. Upstream starts at the top of the
-/// midnight quadrant with radius `yScale(date+8h)` and follows a quarter arc whose radius
-/// grows toward `yScale(date+14h)`. Rune cannot yet place glyphs along a path, so choose the
-/// tangent at the label's estimated midpoint instead of using a fixed two-hour offset.
-fn date_label_geometry(
-    scales: &SpiralScales,
-    date: DateTime<Utc>,
-    estimated_text_width: f32,
-) -> DateLabelGeometry {
-    let radius_start = scales.y_scale(date + Duration::hours(8));
-    let radius_end = scales.y_scale(date + Duration::hours(14));
-    let quarter = std::f32::consts::FRAC_PI_2;
-    let radius_mean = ((radius_start + radius_end) / 2.0).max(1.0);
-    let fraction = ((estimated_text_width * 0.5) / (radius_mean * quarter)).clamp(0.16, 0.46);
-    let screen_angle = -std::f32::consts::FRAC_PI_2 + fraction * quarter;
-    let radius = radius_start + (radius_end - radius_start) * fraction;
-    DateLabelGeometry {
-        point: [radius * screen_angle.cos(), radius * screen_angle.sin()],
-        rotation: screen_angle + std::f32::consts::FRAC_PI_2,
-        font_factor: (scales.thick_scale(date) / scales.thickness).max(0.5),
-    }
+/// Upstream's SVG textPath for one date label. The arc starts at the top of
+/// the midnight quadrant with radius `yScale(date+8h)`, uses the same
+/// quarter-radius inflation as upstream's elliptical arc command, and ends on
+/// the positive x axis at `yScale(date+14h)`. Rune's SVG path parser flattens
+/// the same arc semantics, so the glyphs can follow the actual curve.
+fn date_label_path(scales: &SpiralScales, date: DateTime<Utc>, cx: f32, cy: f32) -> rune::Path {
+    let radius = scales.y_scale(date + Duration::hours(8));
+    let radius_next_quad = scales.y_scale(date + Duration::hours(14));
+    let radius_diff = (radius_next_quad - radius) / 4.0;
+    let arc_radius = radius + radius_diff;
+    let start_x = cx + 2.0 * scales.scale;
+    let start_y = cy - radius;
+    let end_x = cx + radius_next_quad;
+    let d = format!(
+        "M {start_x:.3},{start_y:.3} A {arc_radius:.3},{arc_radius:.3} 0 0 1 {end_x:.3},{cy:.3}"
+    );
+    rune::Path::from_svg(&d)
 }
 
 /// Upstream `seconds_to_duration`: hour/minute/second suffixes come from the
@@ -577,26 +566,23 @@ fn timespiral_shape(
             .absolute(x, cy + point[1] - clock_font * 0.55),
     );
 
-    // Date labels follow the first quadrant of each midnight spiral arm. The midpoint-tangent
-    // approximation is intentionally geometric (rather than a fixed two-hour offset), so inner
-    // thin arms and outer thick arms both stay on their own path.
+    // Date labels follow the first quadrant of each midnight spiral arm on the
+    // same curved SVG path as upstream. The text element spans the visualization
+    // because TextPath coordinates are local to that element.
     for date in local_time_days(scales.domain_start, scales.domain_end) {
         let label = upstream_date_label(date);
-        let font_size = clock_font * (scales.thick_scale(date) / scales.thickness).max(0.5);
-        let estimated_width = label.chars().count() as f32 * font_size * 0.55;
-        let geometry = date_label_geometry(&scales, date, estimated_width);
+        let font_factor = (scales.thick_scale(date) / scales.thickness).max(0.5);
+        let path = date_label_path(&scales, date, cx, cy);
         root = root.child(
             text(label)
                 .font(rune::tok::TextStyle::new(
-                    16.0 * font_scale * geometry.font_factor,
+                    16.0 * font_scale * font_factor,
                     400.0,
                 ))
                 .color(rgb(85, 85, 85))
-                .absolute(
-                    cx + geometry.point[0] - estimated_width / 2.0,
-                    cy + geometry.point[1] - font_size * 0.55,
-                )
-                .rotate(geometry.rotation),
+                .absolute(0.0, 0.0)
+                .size(width, height)
+                .text_path(TextPath::new(path)),
         );
     }
 
@@ -629,7 +615,7 @@ fn selected_afk_bucket_id(core: &crate::model::CoreData) -> Option<String> {
 }
 
 /// Whether the page owns all server state it needs to paint its final loading
-/// outcome. Headless settle uses this as well as `Latest::is_pending` because
+/// outcome. Headless settle uses this as well as `Latest::is_busy` because
 /// the page-specific request can only be started after core data arrives.
 pub(crate) fn data_ready(s: &AppState) -> bool {
     if !matches!(s.route, crate::routes::Route::Timespiral) {
@@ -767,7 +753,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(8.0),
             );
         }
-        if s.pages.timespiral.loader.is_pending() {
+        if s.pages.timespiral.loader.is_busy() {
             root = root.child(
                 row()
                     .center_y()
@@ -978,17 +964,20 @@ mod tests {
     }
 
     #[test]
-    fn date_label_geometry_tracks_first_quadrant_tangent() {
+    fn date_label_path_matches_upstream_svg_arc_endpoints() {
         let scales = test_scales();
         let date = local_start_of_day(scales.domain_start + Duration::days(1));
-        let geometry = date_label_geometry(&scales, date, 88.0);
-        let radius_start = scales.y_scale(date + Duration::hours(8));
-        let radius_end = scales.y_scale(date + Duration::hours(14));
-        let point_radius = geometry.point[0].hypot(geometry.point[1]);
-        assert!(point_radius >= radius_start.min(radius_end));
-        assert!(point_radius <= radius_start.max(radius_end));
-        assert!(geometry.rotation > 0.0);
-        assert!(geometry.rotation < std::f32::consts::FRAC_PI_2);
+        let path = date_label_path(&scales, date, 300.0, 300.0);
+        let radius = scales.y_scale(date + Duration::hours(8));
+        let radius_next = scales.y_scale(date + Duration::hours(14));
+        let start = path.sample_at(0.0).expect("nonempty date label path");
+        let end = path
+            .sample_at(path.length())
+            .expect("date label path has an end");
+        assert!((start.point[0] - 302.0).abs() < 0.5);
+        assert!((start.point[1] - (300.0 - radius)).abs() < 0.5);
+        assert!((end.point[0] - (300.0 + radius_next)).abs() < 0.5);
+        assert!((end.point[1] - 300.0).abs() < 0.5);
     }
 
     #[test]

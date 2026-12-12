@@ -295,7 +295,7 @@ pub fn enqueue_startup_write(s: &mut AppState, key: &str, value: Value) {
 }
 
 pub fn pump_startup_writes(s: &mut AppState) {
-    if s.pages.notifications.startup_write_loader.is_pending()
+    if s.pages.notifications.startup_write_loader.is_busy()
         || s.pages.notifications.startup_write_queue.is_empty()
     {
         return;

@@ -11,10 +11,6 @@ This inventory is a development-package notice. A release that requires full
 license-text reproduction should additionally run cargo-about (or an equivalent
 audited license aggregation tool) and distribute its generated license texts.
 
-- CoreFoundation-sys 0.1.4: MIT
-  upstream: https://github.com/dcuddeback/core-foundation-sys
-- IOKit-sys 0.1.5: MIT
-  upstream: https://github.com/dcuddeback/iokit-sys
 - ab_glyph 0.2.32: Apache-2.0
   upstream: https://github.com/alexheretic/ab-glyph
 - ab_glyph_rasterizer 0.1.10: Apache-2.0
@@ -117,6 +113,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/smol-rs/async-task
 - async-trait 0.1.92: MIT OR Apache-2.0
   upstream: https://github.com/dtolnay/async-trait
+- atk 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
+- atk-sys 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
 - atomic 0.6.1: Apache-2.0/MIT
   upstream: https://github.com/Amanieu/atomic-rs
 - atomic-waker 1.1.2: Apache-2.0 OR MIT
@@ -186,6 +186,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/bitflags/bitflags
 - bitstream-io 4.10.0: MIT/Apache-2.0
   upstream: https://github.com/tuffy/bitstream-io
+- bitvec 1.1.1: MIT
+  upstream: https://github.com/bitvecto-rs/bitvec
 - blake3 1.8.9: CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception
   upstream: https://github.com/BLAKE3-team/BLAKE3
 - block 0.1.6: MIT
@@ -218,6 +220,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/image-rs/byteorder-lite
 - bytes 1.12.2: MIT
   upstream: https://github.com/tokio-rs/bytes
+- cairo-rs 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- cairo-sys-rs 0.22.9: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
 - calloop 0.13.0: MIT
   upstream: https://github.com/Smithay/calloop
 - calloop-wayland-source 0.3.0: MIT
@@ -232,6 +238,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/emk/cesu8-rs
 - cexpr 0.6.0: Apache-2.0/MIT
   upstream: https://github.com/jethrogb/rust-cexpr
+- cfg-expr 0.20.11: MIT OR Apache-2.0
+  upstream: https://github.com/EmbarkStudios/cfg-expr
 - cfg-if 1.0.5: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/cfg-if
 - cfg_aliases 0.2.2: MIT
@@ -331,8 +339,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/RustCrypto/traits
 - crypto-common 0.2.2: MIT OR Apache-2.0
   upstream: https://github.com/RustCrypto/traits
-- cstr 0.2.12: MIT
-  upstream: https://github.com/upsuper/cstr
+- cssparser 0.38.0: MPL-2.0
+  upstream: https://github.com/servo/rust-cssparser
+- cssparser-macros 0.7.1: MPL-2.0
+  upstream: https://github.com/servo/rust-cssparser
 - ctrlc 3.5.4: MIT OR Apache-2.0
   upstream: https://github.com/Detegr/rust-ctrlc.git
 - cursor-icon 1.2.0: MIT OR Apache-2.0 OR Zlib
@@ -351,6 +361,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/diwic/dbus-rs
 - deranged 0.5.9: MIT OR Apache-2.0
   upstream: https://github.com/jhpratt/deranged
+- derive_arbitrary 1.5.0: MIT OR Apache-2.0
+  upstream: https://github.com/rust-fuzz/arbitrary
 - derive_builder 0.20.2: MIT OR Apache-2.0
   upstream: https://github.com/colin-kiegel/rust-derive-builder
 - derive_builder_core 0.20.2: MIT OR Apache-2.0
@@ -375,6 +387,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/soc/dirs-rs
 - dirs 6.0.0: MIT OR Apache-2.0
   upstream: https://github.com/soc/dirs-rs
+- dirs 7.0.0: MIT OR Apache-2.0
+  upstream: https://codeberg.org/dirs/dirs-rs
 - dirs-sys 0.4.1: MIT OR Apache-2.0
   upstream: https://github.com/dirs-dev/dirs-sys-rs
 - dirs-sys 0.5.0: MIT OR Apache-2.0
@@ -389,10 +403,18 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/elinorbgr/dlib
 - document-features 0.2.12: MIT OR Apache-2.0
   upstream: https://github.com/slint-ui/document-features
+- dom_query 0.30.0: MIT
+  upstream: https://github.com/niklak/dom_query
 - downcast-rs 1.2.1: MIT/Apache-2.0
   upstream: https://github.com/marcianx/downcast-rs
 - dpi 0.1.2: Apache-2.0 AND MIT
   upstream: https://github.com/rust-windowing/winit
+- dtoa 1.0.11: MIT OR Apache-2.0
+  upstream: https://github.com/dtolnay/dtoa
+- dtoa-short 0.3.5: MPL-2.0
+  upstream: https://github.com/upsuper/dtoa-short
+- dunce 1.0.5: CC0-1.0 OR MIT-0 OR Apache-2.0
+  upstream: https://gitlab.com/kornelski/dunce
 - dyn-clone 1.0.20: MIT OR Apache-2.0
   upstream: https://github.com/dtolnay/dyn-clone
 - either 1.19.0: MIT OR Apache-2.0
@@ -421,6 +443,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/DoumanAsh/error-code
 - euclid 0.22.14: MIT OR Apache-2.0
   upstream: https://github.com/servo/euclid
+- evdev 0.13.2: Apache-2.0 OR MIT
+  upstream: https://github.com/cmr/evdev
 - event-listener 5.4.2: Apache-2.0 OR MIT
   upstream: https://github.com/smol-rs/event-listener
 - event-listener-strategy 0.5.4: Apache-2.0 OR MIT
@@ -443,6 +467,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/daboross/fern
 - fern 0.7.1: MIT
   upstream: https://github.com/daboross/fern
+- field-offset 0.3.6: MIT OR Apache-2.0
+  upstream: https://github.com/Diggsey/rust-field-offset
 - figment 0.10.19: MIT OR Apache-2.0
   upstream: https://github.com/SergioBenitez/Figment
 - find-msvc-tools 0.1.17: MIT OR Apache-2.0
@@ -479,11 +505,15 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/servo/rust-url
 - fs4 0.13.1: MIT OR Apache-2.0
   upstream: https://github.com/al8n/fs4-rs
+- funty 2.0.0: MIT
+  upstream: https://github.com/myrrlyn/funty
 - futures 0.3.34: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/futures-rs
 - futures-channel 0.3.34: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/futures-rs
 - futures-core 0.3.34: MIT OR Apache-2.0
+  upstream: https://github.com/rust-lang/futures-rs
+- futures-executor 0.3.34: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/futures-rs
 - futures-io 0.3.34: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/futures-rs
@@ -499,6 +529,18 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/async-rs/futures-timer
 - futures-util 0.3.34: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/futures-rs
+- gdk 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
+- gdk-pixbuf 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- gdk-pixbuf-sys 0.22.9: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- gdk-sys 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
+- gdkx11 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
+- gdkx11-sys 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
 - generator 0.7.5: MIT/Apache-2.0
   upstream: https://github.com/Xudong-Huang/generator-rs.git
 - generic-array 0.14.7: MIT
@@ -517,16 +559,34 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/image-rs/image-gif
 - gimli 0.34.0: MIT OR Apache-2.0
   upstream: https://github.com/gimli-rs/gimli
+- gio 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- gio-sys 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
 - gl_generator 0.14.0: Apache-2.0
   upstream: https://github.com/brendanzab/gl-rs/
+- glib 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- glib-macros 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- glib-sys 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
 - glob 0.3.4: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/glob
 - glow 0.17.0: MIT OR Apache-2.0 OR Zlib
   upstream: https://github.com/grovesNL/glow
 - glutin_wgl_sys 0.6.1: Apache-2.0
   upstream: https://github.com/rust-windowing/glutin
+- gobject-sys 0.22.9: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
 - gpu-allocator 0.28.0: MIT OR Apache-2.0
   upstream: https://github.com/Traverse-Research/gpu-allocator
+- gtk 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
+- gtk-sys 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
+- gtk3-macros 0.19.0: MIT
+  upstream: https://github.com/gtk-rs/gtk3-rs
 - h2 0.4.21: MIT
   upstream: https://github.com/hyperium/h2
 - half 2.7.1: MIT OR Apache-2.0
@@ -555,6 +615,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/rust-lang/cargo
 - hostname 0.3.1: MIT
   upstream: https://github.com/svartalf/hostname
+- html5ever 0.40.1: MIT OR Apache-2.0
+  upstream: https://github.com/servo/html5ever
 - http 0.2.12: MIT OR Apache-2.0
   upstream: https://github.com/hyperium/http
 - http 1.6.0: MIT OR Apache-2.0
@@ -639,6 +701,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/rust-itertools/itertools
 - itoa 1.0.19: MIT OR Apache-2.0
   upstream: https://github.com/dtolnay/itoa
+- javascriptcore-rs 2.1.0: MIT
+  upstream: https://github.com/tauri-apps/javascriptcore-rs
+- javascriptcore-rs-sys 2.1.0: MIT
+  upstream: https://github.com/tauri-apps/javascriptcore-rs
 - jemalloc-sys 0.5.4+5.3.0-patched: MIT/Apache-2.0
   upstream: https://github.com/tikv/jemallocator
 - jemallocator 0.5.4: MIT/Apache-2.0
@@ -729,12 +795,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/Ralith/lru-slab
 - mac-notification-sys 0.6.16: MIT/Apache-2.0
   upstream: https://github.com/h4llow3En/mac-notification-sys
-- mach 0.1.2: BSD-2-Clause
-  upstream: https://github.com/fitzgen/mach
-- mach 0.3.2: BSD-2-Clause
-  upstream: https://github.com/fitzgen/mach
 - malloc_buf 0.0.6: MIT
   upstream: https://github.com/SSheldon/malloc_buf
+- markup5ever 0.40.0: MIT OR Apache-2.0
+  upstream: https://github.com/servo/html5ever
 - match_cfg 0.1.0: MIT/Apache-2.0
   upstream: https://github.com/gnzlbg/match_cfg
 - matchers 0.2.0: MIT
@@ -755,6 +819,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/abonander/mime_guess
 - minimal-lexical 0.2.1: MIT/Apache-2.0
   upstream: https://github.com/Alexhuszagh/minimal-lexical
+- minisign-verify 0.2.5: MIT
+  upstream: https://github.com/jedisct1/rust-minisign-verify
 - miniz_oxide 0.8.9: MIT OR Zlib OR Apache-2.0
   upstream: https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 - miniz_oxide 0.9.1: MIT OR Zlib OR Apache-2.0
@@ -787,6 +853,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/rust-mobile/ndk
 - new_debug_unreachable 1.0.6: MIT
   upstream: https://github.com/mbrubeck/rust-debug-unreachable
+- nix 0.29.0: MIT
+  upstream: https://github.com/nix-rust/nix
 - nix 0.32.0: MIT
   upstream: https://github.com/nix-rust/nix
 - no_std_io2 0.9.4: Apache-2.0 OR MIT
@@ -863,6 +931,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/madsmtm/objc2
 - objc2-encode 4.1.0: MIT
   upstream: https://github.com/madsmtm/objc2
+- objc2-exception-helper 0.1.1: Zlib OR Apache-2.0 OR MIT
+  upstream: https://github.com/madsmtm/objc2
 - objc2-foundation 0.2.2: MIT
   upstream: https://github.com/madsmtm/objc2
 - objc2-foundation 0.3.2: MIT
@@ -883,9 +953,13 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/madsmtm/objc2
 - objc2-ui-kit 0.2.2: MIT
   upstream: https://github.com/madsmtm/objc2
+- objc2-ui-kit 0.3.2: Zlib OR Apache-2.0 OR MIT
+  upstream: https://github.com/madsmtm/objc2
 - objc2-uniform-type-identifiers 0.2.2: MIT
   upstream: https://github.com/madsmtm/objc2
 - objc2-user-notifications 0.2.2: MIT
+  upstream: https://github.com/madsmtm/objc2
+- objc2-web-kit 0.3.2: Zlib OR Apache-2.0 OR MIT
   upstream: https://github.com/madsmtm/objc2
 - object 0.39.1: Apache-2.0 OR MIT
   upstream: https://github.com/gimli-rs/object
@@ -920,6 +994,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/alexheretic/owned-ttf-parser
 - page_size 0.6.0: MIT/Apache-2.0
   upstream: https://github.com/Elzair/page_size_rs
+- pango 0.22.9: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
+- pango-sys 0.22.11: MIT
+  upstream: https://github.com/gtk-rs/gtk-rs-core
 - parking 2.2.1: Apache-2.0 OR MIT
   upstream: https://github.com/smol-rs/parking
 - parking_lot 0.12.5: MIT OR Apache-2.0
@@ -969,6 +1047,8 @@ audited license aggregation tool) and distribute its generated license texts.
 - phf 0.13.1: MIT
   upstream: https://github.com/rust-phf/rust-phf
 - phf 0.14.0: MIT
+  upstream: https://github.com/rust-phf/rust-phf
+- phf_codegen 0.14.0: MIT
   upstream: https://github.com/rust-phf/rust-phf
 - phf_generator 0.11.3: MIT
   upstream: https://github.com/rust-phf/rust-phf
@@ -1028,6 +1108,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/jhpratt/powerfmt
 - ppv-lite86 0.2.21: MIT OR Apache-2.0
   upstream: https://github.com/cryptocorrosion/cryptocorrosion
+- precomputed-hash 0.1.1: MIT
+  upstream: https://github.com/emilio/precomputed-hash
 - presser 0.3.1: MIT OR Apache-2.0
   upstream: https://github.com/EmbarkStudios/presser
 - prettyplease 0.2.37: MIT OR Apache-2.0
@@ -1073,6 +1155,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/r-efi/r-efi
 - r-efi 7.2.0: MIT OR Apache-2.0 OR LGPL-2.1-or-later
   upstream: https://github.com/r-efi/r-efi
+- radium 0.7.0: MIT
+  upstream: https://github.com/bitvecto-rs/radium
 - rand 0.10.5: MIT OR Apache-2.0
   upstream: https://github.com/rust-random/rand
 - rand 0.8.8: MIT OR Apache-2.0
@@ -1243,6 +1327,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/kornelski/rust-security-framework
 - security-framework-sys 2.17.0: MIT OR Apache-2.0
   upstream: https://github.com/kornelski/rust-security-framework
+- selectors 0.41.0: MPL-2.0
+  upstream: https://github.com/servo/stylo
 - semver 1.0.28: MIT OR Apache-2.0
   upstream: https://github.com/dtolnay/semver
 - serde 1.0.230: MIT OR Apache-2.0
@@ -1265,6 +1351,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/toml-rs/toml
 - serde_urlencoded 0.7.1: MIT/Apache-2.0
   upstream: https://github.com/nox/serde_urlencoded
+- servo_arc 0.5.0: MIT OR Apache-2.0
+  upstream: https://github.com/servo/stylo
 - sha2 0.10.9: MIT OR Apache-2.0
   upstream: https://github.com/RustCrypto/hashes
 - sha2 0.11.3: MIT OR Apache-2.0
@@ -1309,6 +1397,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/rust-analyzer/smol_str
 - socket2 0.6.5: MIT OR Apache-2.0
   upstream: https://github.com/rust-lang/socket2
+- soup3 0.9.0: MIT
+  upstream: https://gitlab.gnome.org/World/Rust/soup3-rs
+- soup3-sys 0.9.0: MIT
+  upstream: https://gitlab.gnome.org/World/Rust/soup3-rs
 - spellbook 0.4.2: MPL-2.0
   upstream: https://github.com/helix-editor/spellbook
 - spin 0.9.9: MIT
@@ -1327,6 +1419,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/nvzqz/static-assertions-rs
 - strict-num 0.1.1: MIT
   upstream: https://github.com/RazrFalcon/strict-num
+- string_cache 0.11.0: MIT OR Apache-2.0
+  upstream: https://github.com/servo/string-cache
+- string_cache_codegen 0.11.2: MIT OR Apache-2.0
+  upstream: https://github.com/servo/string-cache
 - strsim 0.11.1: MIT
   upstream: https://github.com/rapidfuzz/strsim-rs
 - subtle 2.6.1: BSD-3-Clause
@@ -1345,14 +1441,26 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/mullvad/system-configuration-rs
 - system-configuration-sys 0.6.0: MIT OR Apache-2.0
   upstream: https://github.com/mullvad/system-configuration-rs
+- system-deps 7.0.8: MIT OR Apache-2.0
+  upstream: https://github.com/gdesmott/system-deps
+- system-deps 9.0.1: MIT OR Apache-2.0
+  upstream: https://github.com/gdesmott/system-deps
 - taffy 0.15.1: MIT
   upstream: https://github.com/DioxusLabs/taffy
+- tao-macros 0.1.4: MIT OR Apache-2.0
+  upstream: https://github.com/tauri-apps/tao
+- tap 1.0.1: MIT
+  upstream: https://github.com/myrrlyn/tap
 - target-features 0.1.6: MIT OR Apache-2.0
   upstream: https://github.com/calebzulawski/target-features
+- target-lexicon 0.13.5: Apache-2.0 WITH LLVM-exception
+  upstream: https://github.com/bytecodealliance/target-lexicon
 - tauri-winrt-notification 0.8.1: MIT OR Apache-2.0
   upstream: https://github.com/tauri-apps/winrt-notification
 - tempfile 3.27.0: MIT OR Apache-2.0
   upstream: https://github.com/Stebalien/tempfile
+- tendril 0.5.1: MIT OR Apache-2.0
+  upstream: https://github.com/servo/html5ever
 - termcolor 1.4.1: Unlicense OR MIT
   upstream: https://github.com/BurntSushi/termcolor
 - thiserror 1.0.69: MIT OR Apache-2.0
@@ -1467,6 +1575,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/lawliet89/unicase_serde
 - unicode-ident 1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0
   upstream: https://github.com/dtolnay/unicode-ident
+- unicode-normalization 0.1.26: (MIT OR Apache-2.0) AND Unicode-3.0
+  upstream: https://github.com/unicode-rs/unicode-normalization
 - unicode-segmentation 1.14.0: MIT OR Apache-2.0
   upstream: https://github.com/unicode-rs/unicode-segmentation
 - unicode-width 0.2.3: MIT OR Apache-2.0
@@ -1479,8 +1589,6 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/algesten/ureq
 - url 2.5.9: MIT OR Apache-2.0
   upstream: https://github.com/servo/rust-url
-- user-idle 0.6.0: MIT OR Apache-2.0
-  upstream: https://github.com/olback/user-idle-rs
 - usvg 0.50.0: Apache-2.0 OR MIT
   upstream: https://github.com/linebender/resvg
 - utf8_iter 1.1.0: Apache-2.0 OR MIT
@@ -1497,6 +1605,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/tokio-rs/valuable
 - vcpkg 0.2.15: MIT/Apache-2.0
   upstream: https://github.com/mcgoo/vcpkg-rs
+- version-compare 0.2.1: MIT
+  upstream: https://gitlab.com/timvisee/version-compare
 - version_check 0.9.5: MIT/Apache-2.0
   upstream: https://github.com/SergioBenitez/version_check
 - vswhom 0.1.0: MIT
@@ -1550,6 +1660,18 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
 - web-time 1.1.0: MIT OR Apache-2.0
   upstream: https://github.com/daxpedda/web-time
+- web_atoms 0.3.0: MIT OR Apache-2.0
+  upstream: https://github.com/servo/html5ever
+- webkit2gtk 3.1.0: MIT
+  upstream: https://github.com/tauri-apps/webkit2gtk-rs
+- webkit2gtk-sys 3.1.0: MIT
+  upstream: https://github.com/tauri-apps/webkit2gtk-rs
+- webview2-com 0.39.1: MIT
+  upstream: https://github.com/wravery/webview2-rs
+- webview2-com-macros 0.8.1: MIT
+  upstream: https://github.com/wravery/webview2-rs
+- webview2-com-sys 0.39.1: MIT
+  upstream: https://github.com/wravery/webview2-rs
 - weezl 0.1.12: MIT OR Apache-2.0
   upstream: https://github.com/image-rs/weezl
 - wgpu 30.0.2: MIT OR Apache-2.0
@@ -1614,6 +1736,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/microsoft/windows-rs
 - windows-sys 0.59.0: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
+- windows-sys 0.60.2: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
 - windows-sys 0.61.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows-targets 0.42.2: MIT OR Apache-2.0
@@ -1621,6 +1745,8 @@ audited license aggregation tool) and distribute its generated license texts.
 - windows-targets 0.48.5: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows-targets 0.52.6: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
+- windows-targets 0.53.5: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows-threading 0.2.1: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
@@ -1632,11 +1758,15 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/microsoft/windows-rs
 - windows_aarch64_gnullvm 0.52.6: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
+- windows_aarch64_gnullvm 0.53.1: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
 - windows_aarch64_msvc 0.42.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_aarch64_msvc 0.48.5: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_aarch64_msvc 0.52.6: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
+- windows_aarch64_msvc 0.53.1: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_i686_gnu 0.42.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
@@ -1644,7 +1774,11 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/microsoft/windows-rs
 - windows_i686_gnu 0.52.6: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
+- windows_i686_gnu 0.53.1: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
 - windows_i686_gnullvm 0.52.6: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
+- windows_i686_gnullvm 0.53.1: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_i686_msvc 0.42.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
@@ -1652,11 +1786,15 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/microsoft/windows-rs
 - windows_i686_msvc 0.52.6: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
+- windows_i686_msvc 0.53.1: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_gnu 0.42.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_gnu 0.48.5: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_gnu 0.52.6: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
+- windows_x86_64_gnu 0.53.1: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_gnullvm 0.42.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
@@ -1664,11 +1802,15 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_gnullvm 0.52.6: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
+- windows_x86_64_gnullvm 0.53.1: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_msvc 0.42.2: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_msvc 0.48.5: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - windows_x86_64_msvc 0.52.6: MIT OR Apache-2.0
+  upstream: https://github.com/microsoft/windows-rs
+- windows_x86_64_msvc 0.53.1: MIT OR Apache-2.0
   upstream: https://github.com/microsoft/windows-rs
 - winit 0.30.13: Apache-2.0
   upstream: https://github.com/rust-windowing/winit
@@ -1684,6 +1826,10 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/YaLTeR/wl-clipboard-rs
 - writeable 0.6.4: Unicode-3.0
   upstream: https://github.com/unicode-org/icu4x
+- wry 0.58.2: Apache-2.0 OR MIT
+  upstream: https://github.com/tauri-apps/wry
+- wyz 0.5.1: MIT
+  upstream: https://github.com/myrrlyn/wyz
 - x11 2.21.0: MIT
   upstream: https://github.com/AltF02/x11-rs.git
 - x11-dl 2.21.0: MIT
@@ -1752,6 +1898,8 @@ audited license aggregation tool) and distribute its generated license texts.
   upstream: https://github.com/unicode-org/icu4x
 - zerovec-derive 0.11.7: Unicode-3.0
   upstream: https://github.com/unicode-org/icu4x
+- zip 4.6.1: MIT
+  upstream: https://github.com/zip-rs/zip2.git
 - zlib-rs 0.6.9: Zlib
   upstream: https://github.com/trifectatechfoundation/zlib-rs
 - zmij 1.0.23: MIT

@@ -924,7 +924,7 @@ fn main() {
         .on_focus(aw_app::window_focus_changed)
         .on_visibility(aw_app::window_visibility_changed)
         .settle_ready(std::time::Duration::from_secs(5), |s| {
-            !aw_app::async_work_pending(s)
+            !aw_app::async_work_busy(s)
         });
     if !headless {
         let datastore = embedded_server

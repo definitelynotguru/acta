@@ -1108,7 +1108,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(options);
     }
 
-    if state.loader.is_pending() {
+    if state.loader.is_busy() {
         root = root.child(
             row()
                 .center_y()

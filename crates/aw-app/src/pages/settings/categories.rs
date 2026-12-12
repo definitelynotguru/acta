@@ -840,7 +840,7 @@ pub fn save_classes(s: &mut AppState) {
             .category_builder
             .editor
             .classes_write_loader
-            .is_pending()
+            .is_busy()
     {
         return;
     }

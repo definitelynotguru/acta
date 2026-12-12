@@ -276,9 +276,9 @@ pub(crate) fn apply_views_reload_answer(
 /// `saving` flag already inertly guards every conflicting control, matching
 /// how upstream's awaited save/discard blocks further editing.
 fn busy_text(state: &super::State, locale: &str, t: AwTheme) -> El {
-    let label = if state.views_save_loader.is_pending() {
+    let label = if state.views_save_loader.is_busy() {
         crate::i18n::tr(locale, "activityView.saving")
-    } else if state.views_reload_loader.is_pending() {
+    } else if state.views_reload_loader.is_busy() {
         crate::i18n::tr(locale, "activityView.reloading")
     } else {
         ""
@@ -2513,14 +2513,19 @@ fn bucket_data_body(
     ))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_x11_child_supported(raw: &rune::raw_window_handle::RawWindowHandle) -> bool {
+    matches!(raw, rune::raw_window_handle::RawWindowHandle::Xlib(_))
+}
+
 pub(crate) struct CustomVisSurface {
     native_view: NativeView,
     loaded_url: String,
     #[cfg(target_os = "macos")]
     webview: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     webview: Option<wry::WebView>,
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     webview_failed: bool,
 }
 
@@ -2531,9 +2536,9 @@ impl CustomVisSurface {
             loaded_url: String::new(),
             #[cfg(target_os = "macos")]
             webview: None,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             webview: None,
-            #[cfg(target_os = "windows")]
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             webview_failed: false,
         }
     }
@@ -2547,12 +2552,12 @@ impl CustomVisSurface {
         self.webview.is_some()
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     fn has_webview(&self) -> bool {
         self.webview.is_some()
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn has_webview(&self) -> bool {
         false
     }
@@ -2658,8 +2663,83 @@ impl CustomVisSurface {
         }
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    fn sync_webview(&mut self, url: &str) {
+        use rune::raw_window_handle::HasWindowHandle;
+
+        if self.webview.is_none() {
+            if self.webview_failed || !self.native_view.is_backed() {
+                return;
+            }
+            let Ok(handle) = self.native_view.window_handle() else {
+                return;
+            };
+            if !linux_x11_child_supported(&handle.as_raw()) {
+                // Rune's Wayland native views intentionally cannot host GTK surfaces in
+                // upstream v1 because GTK owns a separate wl_display connection.
+                self.webview_failed = true;
+                return;
+            }
+            if !gtk::is_initialized() && gtk::init().is_err() {
+                self.webview_failed = true;
+                return;
+            }
+            let bounds = wry::Rect {
+                position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+                size: wry::dpi::LogicalSize::new(300.0, 150.0).into(),
+            };
+            match wry::WebViewBuilder::new()
+                .with_url(url)
+                .with_bounds(bounds)
+                .build_as_child(&self.native_view)
+            {
+                Ok(webview) => {
+                    self.webview = Some(webview);
+                    self.loaded_url = url.to_string();
+                }
+                Err(_) => {
+                    self.webview_failed = true;
+                    return;
+                }
+            }
+        }
+        if self.loaded_url == url {
+            return;
+        }
+        let Some(webview) = &self.webview else {
+            return;
+        };
+        if webview.load_url(url).is_ok() {
+            self.loaded_url = url.to_string();
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     fn sync_webview(&mut self, _url: &str) {}
+}
+
+/// Advance WebKitGTK's main-context work after Acta creates an X11 child
+/// webview. GTK does not own Rune's event loop, so the app pumps it in short
+/// nonblocking slices while a custom visualization is mounted.
+#[cfg(target_os = "linux")]
+pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
+    let active = s
+        .pages
+        .activity
+        .custom_vis_surfaces
+        .borrow()
+        .values()
+        .any(|surface| surface.webview.is_some());
+    if active {
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..16 {
+            if !context.pending() {
+                break;
+            }
+            context.iteration(false);
+        }
+    }
+    active
 }
 
 fn server_base_without_query(server_url: &str) -> String {
@@ -4064,6 +4144,19 @@ mod tests {
             timeline_event_color("currentwindow", &unmatched, &classes, &settings),
             rgb(204, 204, 204)
         );
+    }
+
+    #[test]
+    fn linux_custom_visualization_only_embeds_x11_hosts() {
+        use rune::raw_window_handle::{RawWindowHandle, XlibWindowHandle};
+        use std::num::NonZeroU32;
+
+        assert!(linux_x11_child_supported(&RawWindowHandle::Xlib(
+            XlibWindowHandle::new(42)
+        )));
+        assert!(!linux_x11_child_supported(&RawWindowHandle::Xcb(
+            rune::raw_window_handle::XcbWindowHandle::new(NonZeroU32::new(42).unwrap())
+        )));
     }
 
     #[test]

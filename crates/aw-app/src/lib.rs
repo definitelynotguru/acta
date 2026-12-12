@@ -194,7 +194,7 @@ impl AppState {
     }
 
     pub fn begin_refresh(&mut self, now: f64) {
-        if self.core_loader.is_pending() && !self.force_refresh {
+        if self.core_loader.is_busy() && !self.force_refresh {
             return;
         }
         let force = self.force_earliest_refresh;
@@ -328,7 +328,7 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
         .and_then(|offer| offer.pub_date.as_deref())
         .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
         .map(|time| time.with_timezone(&chrono::Utc));
-    let updater_settled = !s.updater.check_loader.is_pending()
+    let updater_settled = !s.updater.check_loader.is_busy()
         && s.updater.phase != crate::updater_ui::UpdaterPhase::Checking;
     let plan = crate::pages::notifications::startup_write_plan(
         &settings,
@@ -349,6 +349,10 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
 }
 
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::pages::activity::pump_custom_visualization_events(s) {
+        tx.wake_after(std::time::Duration::from_millis(16));
+    }
     if matches!(s.route, Route::Home) {
         crate::pages::home::flush_engagement(&mut s.pages.home);
         if s.pages.home.engagement_active_since.is_some() {
@@ -381,7 +385,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if s.updater.install_loader.is_pending() {
+    if s.updater.install_loader.is_busy() {
         if crate::updater_ui::observe_progress(s) {
             tx.instant();
             changed = true;
@@ -765,7 +769,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if matches!(s.route, Route::Timespiral)
         && s.core_ready().is_some()
-        && !s.pages.timespiral.loader.is_pending()
+        && !s.pages.timespiral.loader.is_busy()
         && !crate::pages::timespiral::data_ready(s)
     {
         crate::pages::timespiral::refresh_timespiral(s);
@@ -781,70 +785,71 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if changed {
         tx.wake_after(std::time::Duration::from_secs_f64(REFRESH_SECONDS));
     }
-    // Rune's Latest currently reports "not pending" as soon as an answer
-    // lands, even before poll takes it (upstream issue #6477). While any app
-    // request is active, keep a short timer chain alive as a backstop to the
-    // worker waker so interactive startup cannot strand a landed answer.
-    if async_work_pending(s) {
+    // Keep a short timer chain alive while any app request is active as a
+    // backstop to the worker waker; `Latest::is_busy` also keeps landed but
+    // untaken answers visible after upstream issue #6477.
+    if async_work_busy(s) {
         tx.wake_after(std::time::Duration::from_millis(50));
     }
     changed
 }
 
 /// Whether app-managed background loads/mutations still need a headless
-/// `--settle` capture to wait. Keep this in sync with every `Latest` wired in
+/// `--settle` capture to wait. `Latest::is_busy` includes both in-flight
+/// requests and landed-but-untaken answers, as upstream recommends for
+/// settle predicates. Keep this in sync with every `Latest` wired in
 /// `AppSpec::setup`; workers themselves never block the interactive UI.
-pub fn async_work_pending(s: &AppState) -> bool {
+pub fn async_work_busy(s: &AppState) -> bool {
     matches!(s.core, Load::Loading)
-        || s.core_loader.is_pending()
-        || s.updater.check_loader.is_pending()
-        || s.updater.install_loader.is_pending()
-        || s.pages.timeline.category_loader.is_pending()
-        || s.pages.timeline.afk_loader.is_pending()
-        || s.pages.timeline.range_events_loader.is_pending()
-        || s.pages.timeline.edit_load_loader.is_pending()
-        || s.pages.timeline.edit_mutation_loader.is_pending()
-        || s.pages.trends.loader.is_pending()
-        || s.pages.graph.loader.is_pending()
-        || s.pages.query.query_loader.is_pending()
-        || s.pages.search.search_loader.is_pending()
-        || s.pages.timespiral.loader.is_pending()
-        || s.pages.bucket_detail.detail_loader.is_pending()
-        || s.pages.bucket_detail.range_loader.is_pending()
-        || s.pages.bucket_detail.edit_load_loader.is_pending()
-        || s.pages.bucket_detail.edit_mutation_loader.is_pending()
-        || s.pages.ai_summary.loader.is_pending()
-        || s.pages.activity.views_save_loader.is_pending()
-        || s.pages.activity.views_reload_loader.is_pending()
-        || s.pages.alerts.check_loader.is_pending()
-        || s.pages.alerts.save_loader.is_pending()
-        || s.pages.report.loader.is_pending()
-        || s.pages.work_report.loader.is_pending()
-        || s.pages.billing.loader.is_pending()
-        || s.pages.buckets.export_loader.is_pending()
-        || s.pages.buckets.export_write_loader.is_pending()
-        || s.pages.buckets.import_loader.is_pending()
-        || s.pages.buckets.delete_loader.is_pending()
-        || s.pages.buckets.validate_events_loader.is_pending()
-        || s.pages.buckets.merge_from_events_loader.is_pending()
-        || s.pages.buckets.merge_to_events_loader.is_pending()
-        || s.pages.buckets.merge_insert_loader.is_pending()
-        || s.pages.query.saved_query_mutation_loader.is_pending()
-        || s.pages.category_builder.words_loader.is_pending()
+        || s.core_loader.is_busy()
+        || s.updater.check_loader.is_busy()
+        || s.updater.install_loader.is_busy()
+        || s.pages.timeline.category_loader.is_busy()
+        || s.pages.timeline.afk_loader.is_busy()
+        || s.pages.timeline.range_events_loader.is_busy()
+        || s.pages.timeline.edit_load_loader.is_busy()
+        || s.pages.timeline.edit_mutation_loader.is_busy()
+        || s.pages.trends.loader.is_busy()
+        || s.pages.graph.loader.is_busy()
+        || s.pages.query.query_loader.is_busy()
+        || s.pages.search.search_loader.is_busy()
+        || s.pages.timespiral.loader.is_busy()
+        || s.pages.bucket_detail.detail_loader.is_busy()
+        || s.pages.bucket_detail.range_loader.is_busy()
+        || s.pages.bucket_detail.edit_load_loader.is_busy()
+        || s.pages.bucket_detail.edit_mutation_loader.is_busy()
+        || s.pages.ai_summary.loader.is_busy()
+        || s.pages.activity.views_save_loader.is_busy()
+        || s.pages.activity.views_reload_loader.is_busy()
+        || s.pages.alerts.check_loader.is_busy()
+        || s.pages.alerts.save_loader.is_busy()
+        || s.pages.report.loader.is_busy()
+        || s.pages.work_report.loader.is_busy()
+        || s.pages.billing.loader.is_busy()
+        || s.pages.buckets.export_loader.is_busy()
+        || s.pages.buckets.export_write_loader.is_busy()
+        || s.pages.buckets.import_loader.is_busy()
+        || s.pages.buckets.delete_loader.is_busy()
+        || s.pages.buckets.validate_events_loader.is_busy()
+        || s.pages.buckets.merge_from_events_loader.is_busy()
+        || s.pages.buckets.merge_to_events_loader.is_busy()
+        || s.pages.buckets.merge_insert_loader.is_busy()
+        || s.pages.query.saved_query_mutation_loader.is_busy()
+        || s.pages.category_builder.words_loader.is_busy()
         || s.pages.category_builder.requested_key != s.pages.category_builder.words_key
-        || s.pages.notifications.startup_write_loader.is_pending()
+        || s.pages.notifications.startup_write_loader.is_busy()
         || s.pages
             .category_builder
             .editor
             .settings_write_loader
-            .is_pending()
+            .is_busy()
         || s.pages
             .category_builder
             .editor
             .classes_write_loader
-            .is_pending()
-        || s.pages.category_builder.editor.import_loader.is_pending()
-        || s.pages.category_builder.editor.export_loader.is_pending()
+            .is_busy()
+        || s.pages.category_builder.editor.import_loader.is_busy()
+        || s.pages.category_builder.editor.export_loader.is_busy()
         || !crate::pages::timespiral::data_ready(s)
 }
 
@@ -1315,8 +1320,8 @@ mod tests {
         state.set_route(Route::Bucket {
             id: "aw-watcher-window_host".into(),
         });
-        assert!(state.pages.bucket_detail.detail_loader.is_pending());
-        assert!(state.pages.bucket_detail.range_loader.is_pending());
+        assert!(state.pages.bucket_detail.detail_loader.is_busy());
+        assert!(state.pages.bucket_detail.range_loader.is_busy());
         assert_eq!(
             state.pages.bucket_detail.loaded_for.as_deref(),
             Some("aw-watcher-window_host")

@@ -38,7 +38,8 @@ On Debian/Ubuntu Linux, install the native build dependencies first:
 ```sh
 sudo apt-get install pkg-config libfontconfig-dev libwayland-dev \
   libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libdbus-1-dev libssl-dev
+  libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libdbus-1-dev libssl-dev \
+  libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
 ```sh
@@ -46,7 +47,7 @@ cargo check --workspace
 cargo test --workspace --lib --bins
 ```
 
-Rune is pinned to AnomalyCo's `dev` revision `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, including the crate patches required by Rune's README.
+Rune is pinned to AnomalyCo's `dev` revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`, including the crate patches required by Rune's README.
 
 ## Run
 
