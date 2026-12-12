@@ -1089,7 +1089,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .font(type_::BODY)
                 .color(t.text)
                 .w_full()
-                .wrap(),
+                .wrap()
+                .mt(-2.0)
+                .mb(6.0),
         )
         .child(
             row()
@@ -1098,15 +1100,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(
                     col()
                         .grow(1.0)
-                        .gap(1.0)
+                        .gap(0.0)
                         .child(
                             text(tr("search.options"))
-                                .font(rune::tok::TextStyle::new(12.8, 700.0))
+                                .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
                                 .color(t.text),
                         )
                         .child(
                             text(format!("{}: {hostname}", tr("ui.search.hostname")))
-                                .font(type_::SMALL)
+                                .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
                                 .color(t.text),
                         )
                         .child(
@@ -1116,7 +1118,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 start_label,
                                 stop_label
                             ))
-                            .font(type_::SMALL)
+                            .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
                             .color(t.text),
                         ),
                 )
@@ -1313,16 +1315,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     page = page
-        .child(crate::shell::divider(t).mt(2.0))
+        .child(crate::shell::divider(t).mt(6.0))
         .child(
             text(crate::i18n::interpolate(
                 tr("ui.categoryBuilder.commonWords"),
                 &[("category", "Uncategorized")],
             ))
             .font(type_::H5)
-            .color(t.text),
+            .color(t.text)
+            .mt(6.0),
         )
-        .child(words_body);
+        .child(words_body.mt(-2.0));
 
     // Upstream nests ignored-word controls inside the successful words branch:
     // they disappear while loading, after a load error, when no hostname is
