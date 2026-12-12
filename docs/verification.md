@@ -21,7 +21,7 @@ Latest central results on this VM:
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
 - `cargo test --workspace`: **1385 passed, 0 failed, 16 ignored** across 40 test suites.
-- `cargo test -p aw-app --lib`: **535 passed, 0 failed**.
+- `cargo test -p aw-app --lib`: **541 passed, 0 failed**.
 - `cargo test -p aw-app --test embedded_server`: **19 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
 - `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
@@ -71,32 +71,32 @@ The oracle fixture seeds the same event set on 2026-12-10 and the current local 
 
 The comparison normalizes exact 2x retina Rune screenshots before pixel diffing. Pixel metrics are regression signals only; they do not prove content, interaction, accessibility, or state parity.
 
-Latest comparison after the final depth-parity wave for Activity D3 visualizations, shared event-editor datetime behavior, report timelines, category runtime identity, and Home notifications:
+Latest scale-2 oracle comparison after the Bootstrap geometry passes for raw-data pages, Trends, Report, Timeline, and Category Builder:
 
 | Scene | Changed pixels | Mean channel error |
 |---|---:|---:|
-| activity | 13.89% | 10.94 |
-| ai-summary | 11.75% | 8.77 |
-| alerts | 8.63% | 5.98 |
-| billing | 5.37% | 4.47 |
-| bucket-detail | 20.77% | 13.31 |
-| buckets | 16.27% | 7.88 |
-| category-builder | 8.25% | 8.31 |
-| dev | 2.42% | 1.69 |
-| graph | 4.25% | 2.46 |
-| home | 11.60% | 10.46 |
-| not-found | 2.57% | 1.79 |
-| query | 7.54% | 5.83 |
-| report | 6.79% | 4.33 |
-| search | 2.72% | 1.60 |
-| settings | 9.45% | 8.14 |
-| stopwatch | 4.16% | 3.50 |
-| timeline | 11.38% | 6.59 |
-| timespiral | 5.78% | 3.83 |
-| trends | 9.61% | 7.12 |
-| work-report | 6.35% | 5.45 |
+| activity | 6.54% | 5.45 |
+| ai-summary | 5.18% | 3.97 |
+| alerts | 3.70% | 2.15 |
+| billing | 4.43% | 4.26 |
+| bucket-detail | 9.46% | 7.33 |
+| buckets | 5.33% | 3.83 |
+| category-builder | 3.59% | 3.31 |
+| dev | 1.54% | 1.21 |
+| graph | 2.93% | 2.21 |
+| home | 5.39% | 4.05 |
+| not-found | 1.95% | 1.64 |
+| query | 6.11% | 5.52 |
+| report | 2.87% | 1.87 |
+| search | 1.92% | 1.53 |
+| settings | 6.66% | 6.65 |
+| stopwatch | 3.45% | 3.38 |
+| timeline | 3.89% | 3.50 |
+| timespiral | 4.44% | 3.53 |
+| trends | 6.62% | 5.28 |
+| work-report | 5.23% | 5.26 |
 
-Average changed pixels: **8.48%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/activity/home/timeline, mostly intentional Acta branding, table density, exact icon geometry, wrapping, and browser-native rendering details. Category Builder settles to real uncategorized-word results instead of a transient loading state.
+Average changed pixels: **4.56%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, settings, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
 
 After upgrading the pinned Rune revision to `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, a four-scene spot comparison (`home`, `activity`, `settings`, `timeline`) produced materially unchanged diffs: 11.60%, 13.89%, 9.45%, and 13.14% changed pixels respectively.
 
