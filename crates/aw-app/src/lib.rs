@@ -545,22 +545,28 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some((bucket_id, start_ms, end_ms, result)) = s.pages.bucket_detail.range_loader.take() {
+    if let Some((bucket_id, start_ms, end_ms, request_serial, preserve_rows, result)) =
+        s.pages.bucket_detail.range_loader.take()
+    {
         let state = &mut s.pages.bucket_detail;
-        match result {
-            Ok(events) => {
-                state.range_events = events;
-                state.range_events_failed = false;
+        if request_serial == state.events_request_serial.get() {
+            match result {
+                Ok(events) => {
+                    state.range_events = events;
+                    state.range_events_failed = false;
+                }
+                Err(err) => {
+                    log::warn!("bucket range events for {bucket_id}: {err}");
+                    if !preserve_rows {
+                        state.range_events.clear();
+                        state.range_events_failed = true;
+                    }
+                }
             }
-            Err(err) => {
-                log::warn!("bucket range events for {bucket_id}: {err}");
-                state.range_events.clear();
-                state.range_events_failed = true;
-            }
+            state.range_events_key = Some((bucket_id, start_ms, end_ms));
+            tx.instant();
+            changed = true;
         }
-        state.range_events_key = Some((bucket_id, start_ms, end_ms));
-        tx.instant();
-        changed = true;
     }
     if let Some((event_id, result)) = s.pages.bucket_detail.edit_load_loader.take() {
         let state = &mut s.pages.bucket_detail;
@@ -582,15 +588,19 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some((bucket_id, is_save, result)) = s.pages.bucket_detail.edit_mutation_loader.take() {
-        let mut refresh = false;
+        let mut refresh_after_delete = false;
         {
             let state = &mut s.pages.bucket_detail;
             state.edit_busy = false;
             match result {
-                Ok(()) => {
+                Ok(success) => {
                     state.edit = None;
                     state.edit_busy_backup = None;
-                    refresh = true;
+                    refresh_after_delete = matches!(
+                        success,
+                        crate::pages::bucket_detail::BucketMutationSuccess::Delete(_)
+                    );
+                    crate::pages::bucket_detail::apply_mutation_success(state, success);
                 }
                 Err(error) => {
                     let mut draft = state.edit_busy_backup.take().unwrap_or_default();
@@ -600,9 +610,8 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 }
             }
         }
-        if refresh {
-            s.force_refresh = true;
-            crate::pages::bucket_detail::prefetch(s, &bucket_id);
+        if refresh_after_delete {
+            crate::pages::bucket_detail::refresh_after_delete(s, &bucket_id);
         }
         tx.instant();
         changed = true;

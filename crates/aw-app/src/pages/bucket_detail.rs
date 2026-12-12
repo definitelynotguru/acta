@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
@@ -93,6 +95,12 @@ impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
     }
 }
 
+#[derive(Clone)]
+pub(crate) enum BucketMutationSuccess {
+    Save(Event),
+    Delete(i64),
+}
+
 pub struct State {
     pub expanded: bool,
     pub limit: usize,
@@ -108,10 +116,11 @@ pub struct State {
     pub range_events: Vec<Event>,
     pub range_events_key: Option<(String, i64, i64)>,
     pub range_events_failed: bool,
+    pub events_request_serial: Cell<u64>,
     pub detail_loader: Latest<(String, Option<i64>, Vec<Event>)>,
-    pub range_loader: Latest<(String, i64, i64, Result<Vec<Event>, String>)>,
+    pub range_loader: Latest<(String, i64, i64, u64, bool, Result<Vec<Event>, String>)>,
     pub edit_load_loader: Latest<(i64, Result<Option<Event>, String>)>,
-    pub edit_mutation_loader: Latest<(String, bool, Result<(), String>)>,
+    pub edit_mutation_loader: Latest<(String, bool, Result<BucketMutationSuccess, String>)>,
     pub edit_loading: bool,
     pub edit_busy: bool,
     pub edit_busy_backup: Option<EditDraft>,
@@ -148,6 +157,7 @@ impl Default for State {
             range_events: Vec::new(),
             range_events_key: None,
             range_events_failed: false,
+            events_request_serial: Cell::new(0),
             detail_loader: Latest::default(),
             range_loader: Latest::default(),
             edit_load_loader: Latest::default(),
@@ -232,11 +242,18 @@ fn begin_range_request(state: &mut State) {
     state.range_events_failed = false;
 }
 
-fn load_range_events(s: &mut AppState, bucket_id: &str) {
-    begin_range_request(&mut s.pages.bucket_detail);
-    let selection = current_selection(&s.pages.bucket_detail);
+fn request_range_events(s: &mut AppState, bucket_id: &str, preserve_rows: bool) {
+    if !preserve_rows {
+        begin_range_request(&mut s.pages.bucket_detail);
+    }
+    let state = &mut s.pages.bucket_detail;
+    state
+        .events_request_serial
+        .set(state.events_request_serial.get() + 1);
+    let request_serial = state.events_request_serial.get();
+    let selection = current_selection(state);
     let key = range_key(bucket_id, selection);
-    s.pages.bucket_detail.range_loader.request(
+    state.range_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), selection),
         move |(server_url, bucket_id, selection)| {
             let result = util::events_in_range(&server_url, &bucket_id, selection.0, selection.1)
@@ -244,25 +261,52 @@ fn load_range_events(s: &mut AppState, bucket_id: &str) {
                     events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
                     events
                 });
-            (key.0.clone(), key.1, key.2, result)
+            (
+                key.0.clone(),
+                key.1,
+                key.2,
+                request_serial,
+                preserve_rows,
+                result,
+            )
         },
     );
 }
 
-/// Triggered from the buckets page when navigating into a bucket, from this
-/// page's mount/mutation handlers, and after event edits.
-pub fn prefetch(s: &mut AppState, bucket_id: &str) {
+fn load_range_events(s: &mut AppState, bucket_id: &str) {
+    request_range_events(s, bucket_id, false);
+}
+
+fn refresh_range_events_preserving_rows(s: &mut AppState, bucket_id: &str) {
+    request_range_events(s, bucket_id, true);
+}
+
+fn request_detail_snapshot(s: &mut AppState, bucket_id: &str) {
     let server_url = s.server_url.clone();
-    s.pages.bucket_detail.load_for(&server_url, bucket_id);
     s.pages.bucket_detail.detail_loader.request(
-        (server_url.clone(), bucket_id.to_string()),
+        (server_url, bucket_id.to_string()),
         |(server_url, bucket_id)| {
             let count = util::count_events(&server_url, &bucket_id).ok();
             let recent = util::recent_events(&server_url, &bucket_id).unwrap_or_default();
             (bucket_id, count, recent)
         },
     );
+}
+
+/// Triggered from the buckets page when navigating into a bucket and from this
+/// page's mount handler.
+pub fn prefetch(s: &mut AppState, bucket_id: &str) {
+    let server_url = s.server_url.clone();
+    s.pages.bucket_detail.load_for(&server_url, bucket_id);
+    request_detail_snapshot(s, bucket_id);
     load_range_events(s, bucket_id);
+}
+
+/// Bucket.vue refreshes count and range rows after a confirmed deletion while
+/// retaining the locally removed rows if either refresh fails.
+pub(crate) fn refresh_after_delete(s: &mut AppState, bucket_id: &str) {
+    request_detail_snapshot(s, bucket_id);
+    refresh_range_events_preserving_rows(s, bucket_id);
 }
 
 fn field_chip(glyph: &'static Icon, label: String, t: AwTheme) -> El {
@@ -842,14 +886,43 @@ fn start_edit_mutation(
         ),
         |(server_url, bucket_id, mutation, is_save)| {
             let result = match mutation {
-                EditMutation::Save(event) => util::save_event(&server_url, &bucket_id, &event),
+                EditMutation::Save(event) => util::save_event(&server_url, &bucket_id, &event)
+                    .map(|_| BucketMutationSuccess::Save(event)),
                 EditMutation::Delete(event_id) => {
                     util::delete_event(&server_url, &bucket_id, event_id)
+                        .map(|_| BucketMutationSuccess::Delete(event_id))
                 }
             };
             (bucket_id, is_save, result)
         },
     );
+}
+
+/// Apply the parent Bucket.vue mutation handlers synchronously: saves patch
+/// the visible row and invalidate older event responses; deletes remove the
+/// row and mark the count unknown before the follow-up refresh.
+pub(crate) fn apply_mutation_success(state: &mut State, success: BucketMutationSuccess) {
+    match success {
+        BucketMutationSuccess::Save(event) => {
+            state
+                .events_request_serial
+                .set(state.events_request_serial.get() + 1);
+            for events in [&mut state.range_events, &mut state.recent_events] {
+                if let Some(existing) = events.iter_mut().find(|existing| existing.id == event.id) {
+                    *existing = event.clone();
+                }
+            }
+        }
+        BucketMutationSuccess::Delete(event_id) => {
+            state
+                .range_events
+                .retain(|event| event.id != Some(event_id));
+            state
+                .recent_events
+                .retain(|event| event.id != Some(event_id));
+            state.eventcount = None;
+        }
+    }
 }
 
 pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
@@ -2411,6 +2484,36 @@ mod tests {
     }
 
     #[test]
+    fn mutation_success_patches_rows_and_invalidates_event_responses() {
+        let mut state = State::default();
+        let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        event.id = Some(9);
+        state.range_events.push(event.clone());
+        state.recent_events.push(event.clone());
+        state.eventcount = Some(12);
+        let serial = state.events_request_serial.get();
+
+        let mut saved = event.clone();
+        saved.data.insert("app".into(), serde_json::json!("edited"));
+        apply_mutation_success(&mut state, BucketMutationSuccess::Save(saved));
+        assert!(state.events_request_serial.get() > serial);
+        assert_eq!(
+            state.range_events[0].data.get("app"),
+            Some(&serde_json::json!("edited"))
+        );
+        assert_eq!(
+            state.recent_events[0].data.get("app"),
+            Some(&serde_json::json!("edited"))
+        );
+        assert_eq!(state.eventcount, Some(12));
+
+        apply_mutation_success(&mut state, BucketMutationSuccess::Delete(9));
+        assert!(state.range_events.is_empty());
+        assert!(state.recent_events.is_empty());
+        assert_eq!(state.eventcount, None);
+    }
+
+    #[test]
     fn range_request_state_resets_stale_rows_and_pagination() {
         let mut state = State::default();
         state.limit = 300;
@@ -2420,6 +2523,24 @@ mod tests {
         assert_eq!(state.limit, PAGE_SIZE);
         assert_eq!(state.range_events_key, None);
         assert!(!state.range_events_failed);
+    }
+
+    #[test]
+    fn deletion_range_refresh_retains_rows_and_pagination_while_pending() {
+        let mut app = AppState::new("http://server".into());
+        let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        event.id = Some(3);
+        app.pages.bucket_detail.range_events.push(event);
+        app.pages.bucket_detail.range_events_key = Some(("bucket".into(), 1, 2));
+        app.pages.bucket_detail.limit = 300;
+        let serial = app.pages.bucket_detail.events_request_serial.get();
+
+        refresh_range_events_preserving_rows(&mut app, "bucket");
+
+        assert_eq!(app.pages.bucket_detail.range_events.len(), 1);
+        assert_eq!(app.pages.bucket_detail.limit, 300);
+        assert!(app.pages.bucket_detail.events_request_serial.get() > serial);
+        assert!(app.pages.bucket_detail.range_loader.is_busy());
     }
 
     #[test]
