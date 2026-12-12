@@ -280,10 +280,12 @@ fn merge_similar(events: Vec<RowEvent>) -> Vec<RowEvent> {
     let mut merged: Vec<RowEvent> = Vec::new();
     for row in sorted {
         if let Some(last) = merged.last_mut() {
+            let last_app = crate::model::data_string(&last.event, "app");
+            let row_app = crate::model::data_string(&row.event, "app");
             let same_app = last.bucket_type == "currentwindow"
                 && row.bucket_type == "currentwindow"
-                && crate::model::data_string(&last.event, "app")
-                    == crate::model::data_string(&row.event, "app");
+                && last_app.is_some_and(|app| !app.is_empty())
+                && last_app == row_app;
             let gap = row.event.timestamp - event_end(&last.event);
             if same_app && gap < Duration::seconds(30) {
                 let end = event_end(&last.event).max(event_end(&row.event));
@@ -2565,6 +2567,7 @@ fn filter_panel(
         |s, picked, _tx| {
             if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
                 s.pages.timeline.duration_index = index;
+                load_timeline_server_queries(s);
             }
         },
     ));
@@ -2585,6 +2588,7 @@ fn filter_panel(
         t,
         |s, _| {
             s.pages.timeline.merge_similar = !s.pages.timeline.merge_similar;
+            load_timeline_server_queries(s);
         },
     ));
     let category_select_value = if state.filter_categories.is_empty() {
@@ -3472,6 +3476,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 move |s, _| {
                     s.pages.timeline.swimlane = lane;
                     s.pages.timeline.swimlane_menu_open = false;
+                    load_timeline_server_queries(s);
                 },
             ));
         }
@@ -3881,6 +3886,37 @@ mod tests {
             };
             let event = build_edit_event(&draft, "invalid", "invalid").expect("event");
             assert_eq!(event.duration, Duration::seconds(expected));
+        }
+    }
+
+    #[test]
+    fn merge_similar_requires_a_nonempty_app_like_upstream() {
+        let row = |offset: i64, app: Option<&str>| RowEvent {
+            bucket_id: "window".into(),
+            bucket_type: "currentwindow".into(),
+            hostname: "host".into(),
+            event: Event {
+                id: None,
+                timestamp: seconds_ts(offset),
+                duration: Duration::seconds(10),
+                data: app
+                    .map(|app| serde_json::json!({"app": app}).as_object().unwrap().clone())
+                    .unwrap_or_default(),
+            },
+            category: vec!["Uncategorized".into()],
+            color: Color::WHITE,
+            title: String::new(),
+            group_id: None,
+            group_members: Vec::new(),
+        };
+
+        let merged = merge_similar(vec![row(0, Some("Code")), row(15, Some("Code"))]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].event.duration, Duration::seconds(25));
+
+        for missing in [None, Some("")] {
+            let merged = merge_similar(vec![row(0, missing), row(15, missing)]);
+            assert_eq!(merged.len(), 2, "missing/empty app values must not merge");
         }
     }
 
