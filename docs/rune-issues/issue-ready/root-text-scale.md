@@ -33,8 +33,8 @@ The only close public API is page zoom. It scales the whole UI and changes the e
 
 ## Impact in ActivityWatch-Rune
 
-Upstream ActivityWatch's `textSize` setting accepts whole percentages 80–150 and applies them as the root HTML font size. Acta currently applies the setting through `Cx::zoom` as the closest available approximation (`crates/aw-app/src/lib.rs`). This makes the setting useful and scales most of the rem-derived density correctly, but it intentionally remains approximate: fixed-pixel upstream dimensions and container breakpoints scale or shift as page zoom rather than staying fixed.
+Upstream ActivityWatch's `textSize` setting accepts whole percentages 80–150 and applies them as the root HTML font size. Acta currently applies the setting through its Bootstrap-derived type ramp (`crates/aw-app/src/lib.rs` and `crates/aw-app/src/theme.rs`). This correctly scales text metrics without the viewport/border/fixed-layout side effects of `Cx::zoom`, but it intentionally remains approximate because rem-derived spacing and control dimensions do not scale.
 
 ## Workaround used
 
-Use `Cx::zoom(textSize / 100)` because Acta translated most Bootstrap rem density into reference-point values. Document the divergence rather than claiming exact upstream behavior.
+Scale Acta's centralized text styles by `textSize / 100`; do not use `Cx::zoom`, which is browser-like page zoom and scales fixed reference-pixel layout. Document the remaining spacing divergence rather than claiming exact upstream behavior.
