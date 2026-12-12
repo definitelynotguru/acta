@@ -3362,7 +3362,6 @@ fn visualization_card(
     element: &ViewElement,
     view_id: &str,
     index: usize,
-    element_count: usize,
     editing: bool,
     data: &ActivityData<'_>,
     state: &super::State,
@@ -3381,8 +3380,6 @@ fn visualization_card(
     ));
     title_row = title_row.child(spacer());
     if editing {
-        let view_prev = view_id.to_string();
-        let view_next = view_id.to_string();
         let view_remove = view_id.to_string();
         title_row = title_row.child(type_select(
             element,
@@ -3393,26 +3390,6 @@ fn visualization_card(
             state.saving,
             kit,
             overlays,
-        ));
-        title_row = title_row.child(mini_button(
-            format!("vis-move-left-{view_id}-{index}"),
-            "←",
-            index > 0 && !state.saving,
-            t,
-            move |s: &mut AppState, _tx: &mut Tx| {
-                mark_views_dirty(s);
-                views::move_visualization(&mut s.pages.activity.views, &view_prev, index, -1);
-            },
-        ));
-        title_row = title_row.child(mini_button(
-            format!("vis-move-right-{view_id}-{index}"),
-            "→",
-            index + 1 < element_count && !state.saving,
-            t,
-            move |s: &mut AppState, _tx: &mut Tx| {
-                mark_views_dirty(s);
-                views::move_visualization(&mut s.pages.activity.views, &view_next, index, 1);
-            },
         ));
         title_row = title_row.child(mini_button(
             format!("vis-remove-{view_id}-{index}"),
@@ -3531,16 +3508,7 @@ pub fn render_activity_view(
             row_count += 1;
         }
         let card = visualization_card(
-            element,
-            &view.id,
-            index,
-            view.elements.len(),
-            editing,
-            data,
-            state,
-            t,
-            kit,
-            overlays,
+            element, &view.id, index, editing, data, state, t, kit, overlays,
         );
         if large {
             out = out.child(current_row);

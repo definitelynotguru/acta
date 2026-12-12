@@ -408,15 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn ordering_controls_move_within_bounds_only() {
-        let mut views = default_views();
-        assert!(move_visualization(&mut views, "summary", 0, 1));
-        assert_eq!(views[0].elements[1].kind, "top_apps");
-        assert!(!move_visualization(&mut views, "summary", 0, -1));
-        assert!(!move_visualization(&mut views, "summary", 99, 1));
-    }
-
-    #[test]
     fn move_visualization_to_inserts_at_arbitrary_draft_position() {
         let mut views = vec![View {
             id: "summary".into(),
