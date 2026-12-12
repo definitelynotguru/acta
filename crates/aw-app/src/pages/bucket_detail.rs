@@ -2690,4 +2690,39 @@ mod tests {
             "No bucket named \"aw-watcher-window_host\" was found."
         );
     }
+    #[test]
+    fn editor_outside_click_cancels_like_upstream() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Bucket {
+            id: "aw-watcher-window_host".into(),
+        };
+        app.pages.bucket_detail.edit = Some(EditDraft {
+            event_id: 12,
+            start: TextEdit::new("2024-06-15 13:45"),
+            end: TextEdit::new("2024-06-15 14:45"),
+            data_fields: Vec::new(),
+            error: None,
+            ready: true,
+        });
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("editor-dialog").is_some());
+        assert!(rt.find("event-edit-datetime-popup").is_none());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("editor-dialog").is_none());
+        assert!(rt.state.pages.bucket_detail.edit.is_none());
+    }
 }

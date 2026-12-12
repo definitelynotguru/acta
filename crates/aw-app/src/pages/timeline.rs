@@ -3622,4 +3622,37 @@ mod tests {
         sorted.sort();
         assert_eq!(labels, sorted);
     }
+    #[test]
+    fn editor_outside_click_cancels_like_upstream() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Timeline;
+        app.pages.timeline.edit = Some(EditDraft {
+            bucket_id: "aw-watcher-window_host".into(),
+            event_id: 12,
+            start: TextEdit::new("2024-06-15 13:45"),
+            end: TextEdit::new("2024-06-15 14:45"),
+            data_fields: Vec::new(),
+            error: None,
+        });
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("timeline-editor-dialog").is_some());
+        assert!(rt.find("timeline-edit-datetime-popup").is_none());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("timeline-editor-dialog").is_none());
+        assert!(rt.state.pages.timeline.edit.is_none());
+    }
 }
