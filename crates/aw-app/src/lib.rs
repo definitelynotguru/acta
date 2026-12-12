@@ -358,9 +358,18 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
 }
 
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
     #[cfg(target_os = "linux")]
-    if crate::pages::activity::pump_custom_visualization_events(s) {
-        tx.wake_after(std::time::Duration::from_millis(16));
+    {
+        let (custom_vis_awake, custom_vis_changed) =
+            crate::pages::activity::pump_custom_visualization_events(s);
+        if custom_vis_changed {
+            tx.instant();
+            changed = true;
+        }
+        if custom_vis_awake {
+            tx.wake_after(std::time::Duration::from_millis(16));
+        }
     }
     if matches!(s.route, Route::Home) {
         crate::pages::home::flush_engagement(&mut s.pages.home);
@@ -370,7 +379,6 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::from_secs(5));
         }
     }
-    let mut changed = false;
     if s.force_refresh {
         s.next_refresh = 0.0;
         changed = true;

@@ -2521,6 +2521,7 @@ fn linux_x11_child_supported(raw: &rune::raw_window_handle::RawWindowHandle) -> 
 pub(crate) struct CustomVisSurface {
     native_view: NativeView,
     loaded_url: String,
+    desired_url: String,
     #[cfg(target_os = "macos")]
     webview: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>>,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -2547,6 +2548,7 @@ impl CustomVisSurface {
         Self {
             native_view: NativeView::new(),
             loaded_url: String::new(),
+            desired_url: String::new(),
             #[cfg(target_os = "macos")]
             webview: None,
             #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -2798,8 +2800,35 @@ pub(crate) fn refresh_webviews_after_visibility_restore(s: &crate::AppState) -> 
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
-    let pumped = pump_gtk_events_now();
+pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> (bool, bool) {
+    let mut pumped = pump_gtk_events_now();
+    let mut changed = false;
+    let mut pending_backing = false;
+
+    // NativeView backing appears after the element's first frame, outside Acta's
+    // state graph. Poll that transition explicitly; waiting for the periodic
+    // Activity refresh made first embedding take about ten seconds and could
+    // leave a rare startup stalled indefinitely.
+    {
+        let mut surfaces = s.pages.activity.custom_vis_surfaces.borrow_mut();
+        for surface in surfaces.values_mut() {
+            if surface.webview.is_none() && !surface.webview_failed {
+                if surface.native_view.is_backed() && !surface.desired_url.is_empty() {
+                    let url = surface.desired_url.clone();
+                    surface.sync_webview(&url);
+                    if surface.webview.is_some() || surface.webview_failed {
+                        changed = true;
+                    }
+                }
+                if surface.webview.is_none() && !surface.webview_failed {
+                    pending_backing = true;
+                }
+            }
+        }
+    }
+    if changed {
+        pumped |= pump_gtk_events_now();
+    }
 
     // Keep retired hosts alive for a few frames after their webviews have been
     // dropped. Rune owns the remaining X11 containers, so their later teardown
@@ -2828,7 +2857,12 @@ pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
         .borrow()
         .values()
         .any(|surface| surface.webview.is_some());
-    active || pumped || dropped_expired || !s.pages.activity.custom_vis_retired.borrow().is_empty()
+    let awake = active
+        || pending_backing
+        || pumped
+        || dropped_expired
+        || !s.pages.activity.custom_vis_retired.borrow().is_empty();
+    (awake, changed)
 }
 
 fn server_base_without_query(server_url: &str) -> String {
@@ -2866,6 +2900,7 @@ fn custom_vis_body(
     let embedded = {
         let mut surfaces = state.custom_vis_surfaces.borrow_mut();
         let surface = surfaces.entry(key).or_insert_with(CustomVisSurface::new);
+        surface.desired_url = link.clone();
         surface.sync_webview(&link);
         surface.mountable_native_view()
     };
