@@ -288,7 +288,7 @@ def deb_control(version: str, arch: str, entries: list[PackageEntry], edition: s
     text = f"""Package: {package}
 Architecture: {deb_arch(arch)}
 Maintainer: Erik Bjäreholt <erik@bjareho.lt>
-Depends: libc6, libgcc-s1, libglib2.0-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxtst6, libxcb1, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libwebkit2gtk-4.1-0, libgtk-3-0, libsoup-3.0-0, libjavascriptcoregtk-4.1-0
+Depends: libc6 (>= 2.35), libgcc-s1, libglib2.0-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libxtst6, libxcb1, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libwebkit2gtk-4.1-0, libgtk-3-0, libsoup-3.0-0, libjavascriptcoregtk-4.1-0
 Priority: optional
 Version: {version}
 Installed-Size: {installed_size}
@@ -448,7 +448,9 @@ def rpm_library_requires(arch: str) -> list[str]:
     # binaries instead. These names match the NEEDED entries of the CI-built
     # x86_64 artifacts; rpm resolves them against the unversioned soname
     # capabilities provided by glibc, libgcc, libX11, libXtst and libxcb.
-    suffix = "()(64bit)" if rpm_arch(arch) in {"x86_64", "aarch64", "riscv64"} else ""
+    is_64_bit = rpm_arch(arch) in {"x86_64", "aarch64", "riscv64"}
+    suffix = "()(64bit)" if is_64_bit else ""
+    bit_suffix = "(64bit)" if is_64_bit else ""
     return [
         f"libX11.so.6{suffix}",
         f"libXtst.so.6{suffix}",
@@ -471,6 +473,10 @@ def rpm_library_requires(arch: str) -> list[str]:
         f"libgobject-2.0.so.0{suffix}",
         f"libglib-2.0.so.0{suffix}",
         f"libc.so.6{suffix}",
+        # Release Linux binaries are built on Ubuntu 22.04/glibc 2.35. The
+        # unversioned soname alone would let older distros install a package
+        # whose dynamic symbol references cannot resolve.
+        f"libc.so.6(GLIBC_2.35){bit_suffix}",
         f"libm.so.6{suffix}",
         f"libgcc_s.so.1{suffix}",
     ]

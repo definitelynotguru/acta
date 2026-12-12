@@ -181,8 +181,8 @@ control = control_tar.extractfile("./control").read().decode("utf-8")
 assert "Package: activitywatch\n" in control
 assert "Architecture: amd64\n" in control
 assert "Version: 9.9.9-test\n" in control
+assert "libc6 (>= 2.35)" in control
 for dependency in (
-    "libc6",
     "libgcc-s1",
     "libx11-6",
     "libxtst6",
@@ -286,6 +286,7 @@ for dependency in (
     "libgobject-2.0.so.0()(64bit)",
     "libglib-2.0.so.0()(64bit)",
     "libc.so.6()(64bit)",
+    "libc.so.6(GLIBC_2.35)(64bit)",
     "libm.so.6()(64bit)",
     "libgcc_s.so.1()(64bit)",
 ):
