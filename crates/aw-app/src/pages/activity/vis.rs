@@ -336,9 +336,9 @@ fn warning(message: impl Into<String>, t: AwTheme) -> El {
         )
 }
 
-/// Centered Bootstrap-like modal layer used by the New view and custom
-/// visualization dialogs. The pinned scrim keeps the rest of the dashboard
-/// visible but visually inactive, as upstream's modal does.
+/// BootstrapVue's default non-centered modal layer used by the New view and
+/// custom visualization dialogs. Its dialog sits 1.75rem below the viewport
+/// top; the pinned scrim keeps the rest of the dashboard visually inactive.
 pub fn modal_overlay(key: &'static str, content: El) -> El {
     el().key(key)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -348,8 +348,15 @@ pub fn modal_overlay(key: &'static str, content: El) -> El {
             b: 0.0,
             a: 0.45,
         })
-        .center()
-        .child(content)
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .px(8.0)
+                .justify_center()
+                .pt(28.0)
+                .child(content),
+        )
 }
 
 fn action_button(

@@ -3644,4 +3644,29 @@ mod tests {
             Some("server says no")
         );
     }
+    #[test]
+    fn delete_modal_outside_click_cancels_like_upstream() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Buckets;
+        app.pages.buckets.confirm_delete_bucket = Some("aw-watcher-window_host".into());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("modal-dialog").is_some());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("modal-dialog").is_none());
+        assert!(rt.state.pages.buckets.confirm_delete_bucket.is_none());
+    }
 }

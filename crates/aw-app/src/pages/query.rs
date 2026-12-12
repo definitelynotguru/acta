@@ -3279,4 +3279,39 @@ mod tests {
 
         assert!(s.pages.query.saved_query_pending);
     }
+    #[test]
+    fn delete_query_modal_outside_click_cancels_like_upstream() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Query { query: None };
+        app.pages.query.confirm_delete = true;
+        app.pages.query.delete_query_target = Some(SavedQuery {
+            id: "query-id".into(),
+            name: "Saved".into(),
+            query_code: "RETURN = [];".into(),
+            start_day_offset: None,
+            end_day_offset: None,
+            start_offset: None,
+            end_offset: None,
+            event_type: None,
+        });
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("Delete Query-dialog").is_some());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("Delete Query-dialog").is_none());
+        assert!(!rt.state.pages.query.confirm_delete);
+    }
 }

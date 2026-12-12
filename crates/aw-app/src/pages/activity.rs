@@ -3665,4 +3665,30 @@ mod tests {
         assert!(!invalid_period_date("2026-02-10..2026-02-12", "range"));
         assert!(!invalid_period_date("not-a-date", "day"));
     }
+    #[test]
+    fn new_view_modal_uses_upstream_top_margin() {
+        let mut app = AppState::new("http://server".into());
+        app.route = Route::Activity {
+            host: "host".into(),
+            period_length: None,
+            date: None,
+            view_id: None,
+        };
+        app.pages.activity.new_view_open = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        let modal = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("new-view-panel"))
+            .expect("new view modal");
+        assert_eq!(modal.rect[1], 28.0);
+    }
 }
