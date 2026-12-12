@@ -18,9 +18,9 @@ use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
 use viz::{
     FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, all_category_options, button,
-    button_light, categorize_event, checkbox_row, event_end, filter_period_intersect, format_clock,
-    format_datetime, friendly_duration, icon_button_dark, select_menu, short_bucket_label,
-    small_chip, title_for_event, warning_alert,
+    button_dark_enabled, button_light, categorize_event, checkbox_row, event_end,
+    filter_period_intersect, format_clock, format_datetime, friendly_duration, icon_button_dark,
+    select_menu, short_bucket_label, small_chip, title_for_event, warning_alert,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -149,7 +149,6 @@ pub struct State {
     /// control-selected range; wheel/keyboard navigation only moves this viewport.
     pub view_range_start: Option<DateTime<Utc>>,
     pub view_range_end: Option<DateTime<Utc>>,
-    pub range_invalid: bool,
     /// Laid-out width of the visualization frame, used to size the vector chart
     /// to the same fluid width vis-timeline occupies upstream.
     pub visual_width: f32,
@@ -210,7 +209,6 @@ impl Default for State {
             range_events_loader: Latest::default(),
             view_range_start: None,
             view_range_end: None,
-            range_invalid: false,
             visual_width: 0.0,
             calendar: calendar::CalendarState::default(),
         }
@@ -1736,27 +1734,80 @@ fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Ut
     )
 }
 
-fn parse_timeline_range(state: &State) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let start_date =
-        NaiveDate::parse_from_str(state.range_start_date.text.trim(), "%Y-%m-%d").ok()?;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimelineRangeStatus {
+    Empty,
+    Invalid,
+    TooLong,
+    Unresolvable,
+    Valid,
+}
+
+/// Analyze the editable interval with InputTimeInterval's separate validation
+/// states. Malformed text is invalid, an exact local wall time with no unique
+/// instant is unresolvable, and maxDuration compares elapsed seconds rather
+/// than calendar-day count.
+fn analyze_timeline_range(
+    state: &State,
+) -> (TimelineRangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
+    let start_text = state.range_start_date.text.trim();
+    if start_text.is_empty() {
+        return (TimelineRangeStatus::Empty, None);
+    }
+    let Ok(start_date) = NaiveDate::parse_from_str(start_text, "%Y-%m-%d") else {
+        return (TimelineRangeStatus::Invalid, None);
+    };
     let start_time = if state.range_start_time.text.trim().is_empty() {
         None
     } else {
-        Some(NaiveTime::parse_from_str(state.range_start_time.text.trim(), "%H:%M").ok()?)
+        match NaiveTime::parse_from_str(state.range_start_time.text.trim(), "%H:%M") {
+            Ok(time) => Some(time),
+            Err(_) => return (TimelineRangeStatus::Invalid, None),
+        }
     };
     let end_date = if state.range_end_date.text.trim().is_empty() {
         start_date
     } else {
-        NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d").ok()?
+        match NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d") {
+            Ok(date) => date,
+            Err(_) => return (TimelineRangeStatus::Invalid, None),
+        }
     };
-    let start = wall_datetime(start_date, start_time)?;
-    let end = if state.range_end_time.text.trim().is_empty() {
-        wall_datetime(end_date + Duration::days(1), None)?
+    let end_time = if state.range_end_time.text.trim().is_empty() {
+        None
     } else {
-        let end_time = NaiveTime::parse_from_str(state.range_end_time.text.trim(), "%H:%M").ok()?;
-        wall_datetime(end_date, Some(end_time))?
+        match NaiveTime::parse_from_str(state.range_end_time.text.trim(), "%H:%M") {
+            Ok(time) => Some(time),
+            Err(_) => return (TimelineRangeStatus::Invalid, None),
+        }
     };
-    (end > start && (end - start) <= Duration::days(31)).then_some((start, end))
+
+    let has_time = start_time.is_some() || end_time.is_some();
+    if !has_time && end_date < start_date {
+        return (TimelineRangeStatus::Invalid, None);
+    }
+    let Some(start) = wall_datetime(start_date, start_time) else {
+        return (TimelineRangeStatus::Unresolvable, None);
+    };
+    let end = if end_time.is_none() {
+        wall_datetime(end_date + Duration::days(1), None)
+    } else {
+        wall_datetime(end_date, end_time)
+    };
+    let Some(end) = end else {
+        return (TimelineRangeStatus::Unresolvable, None);
+    };
+    if end <= start {
+        return (TimelineRangeStatus::Invalid, None);
+    }
+    if end - start > Duration::days(31) {
+        return (TimelineRangeStatus::TooLong, None);
+    }
+    (TimelineRangeStatus::Valid, Some((start, end)))
+}
+
+fn parse_timeline_range(state: &State) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    analyze_timeline_range(state).1
 }
 
 /// Apply the edited range inputs only when they form a valid exact interval.
@@ -1770,11 +1821,9 @@ fn apply_timeline_range_inputs(state: &mut State) -> Option<(DateTime<Utc>, Date
         state.range_end = Some(end);
         state.view_range_start = None;
         state.view_range_end = None;
-        state.range_invalid = false;
         state.pan_offset_seconds = 0.0;
         state.interval_last_update = Some(Utc::now());
     } else {
-        state.range_invalid = true;
     }
     range
 }
@@ -2992,6 +3041,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         filter_bits.join(", ")
     };
+    let (range_status, _) = analyze_timeline_range(state);
 
     let mut root = page_card("page-timeline", t).gap(0.0);
     root = root.child(page_title(crate::i18n::tr(locale, "timeline.title"), t));
@@ -3156,10 +3206,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
             ))
             .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
-            .child(button(
+            .child(button_dark_enabled(
                 "timeline-apply-range",
                 crate::i18n::tr(locale, "ui.timeInterval.apply"),
-                false,
+                range_status == TimelineRangeStatus::Valid,
                 t,
                 |s, _| {
                     if let Some((start, end)) = apply_timeline_range_inputs(&mut s.pages.timeline) {
@@ -3200,6 +3250,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }));
         interval_rows = interval_rows.child(shifts);
     }
+    if !state.last_duration_mode {
+        let warning = match range_status {
+            TimelineRangeStatus::Invalid => {
+                Some(crate::i18n::tr(locale, "ui.timeInterval.invalidRange").to_string())
+            }
+            TimelineRangeStatus::Unresolvable => {
+                Some(crate::i18n::tr(locale, "ui.timeInterval.unresolvableTime").to_string())
+            }
+            TimelineRangeStatus::TooLong => Some(crate::i18n::interpolate(
+                crate::i18n::tr(locale, "ui.timeInterval.tooLong"),
+                &[("days", "31")],
+            )),
+            TimelineRangeStatus::Empty | TimelineRangeStatus::Valid => None,
+        };
+        if let Some(warning) = warning {
+            root = root.child(warning_alert(warning, t).mt(8.0));
+        }
+    }
     root = root.child(
         row()
             .w_full()
@@ -3209,11 +3277,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(spacer())
             .child(refresh_column),
     );
-    if state.range_invalid {
-        root = root.child(
-            warning_alert(crate::i18n::tr(locale, "ui.timeInterval.invalidRange"), t).mt(8.0),
-        );
-    }
     if let Some(error) = &state.range_events_error {
         root = root.child(
             warning_alert(
@@ -3480,6 +3543,38 @@ mod tests {
     }
 
     #[test]
+    fn range_input_status_distinguishes_empty_invalid_too_long_and_valid() {
+        let mut state = State::default();
+        assert_eq!(analyze_timeline_range(&state).0, TimelineRangeStatus::Empty);
+
+        state.range_start_date.replace_text("2026-10-17");
+        state.range_end_date.replace_text("2026-10-16");
+        assert_eq!(
+            analyze_timeline_range(&state).0,
+            TimelineRangeStatus::Invalid
+        );
+
+        state.range_end_date.replace_text("2026-11-18");
+        assert_eq!(
+            analyze_timeline_range(&state).0,
+            TimelineRangeStatus::TooLong
+        );
+
+        state.range_end_date.replace_text("2026-10-17");
+        state.range_start_time.replace_text("09:30");
+        state.range_end_time.replace_text("09:30");
+        assert_eq!(
+            analyze_timeline_range(&state).0,
+            TimelineRangeStatus::Invalid
+        );
+
+        state.range_end_time.replace_text("17:45");
+        let (status, range) = analyze_timeline_range(&state);
+        assert_eq!(status, TimelineRangeStatus::Valid);
+        assert!(range.is_some());
+    }
+
+    #[test]
     fn applying_range_inputs_updates_selection_and_invalid_input_is_rejected() {
         let mut state = State::default();
         state.range_start_date.replace_text("2026-10-17");
@@ -3490,7 +3585,7 @@ mod tests {
         let valid = apply_timeline_range_inputs(&mut state).expect("valid exact range");
         assert_eq!(state.range_start, Some(valid.0));
         assert_eq!(state.range_end, Some(valid.1));
-        assert!(!state.range_invalid);
+        assert_eq!(analyze_timeline_range(&state).0, TimelineRangeStatus::Valid);
         assert!(state.interval_last_update.is_some());
         assert_eq!(
             valid.1 - valid.0,
@@ -3562,6 +3657,43 @@ mod tests {
         assert!(shift_timeline_inputs(&mut state, 7).is_some());
         assert_eq!(state.range_start_date.text, "2026-10-17");
         assert_eq!(state.range_end_date.text, "2026-10-18");
+    }
+
+    #[test]
+    fn apply_button_is_disabled_until_range_inputs_are_valid() {
+        fn mount(valid: bool) -> rune::Runtime<AppState> {
+            let mut app = AppState::new("http://server".into());
+            app.route = crate::routes::Route::Timeline;
+            app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+            app.pages.timeline.last_duration_mode = false;
+            if valid {
+                app.pages
+                    .timeline
+                    .range_start_date
+                    .replace_text("2026-10-17");
+                app.pages.timeline.range_end_date.replace_text("2026-10-17");
+            }
+            let mut rt = rune::Runtime::new(
+                app,
+                |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+                (1100.0, 900.0),
+                rune::Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            rt.frame(0.016);
+            rt
+        }
+
+        fn apply_focusable(rt: &rune::Runtime<AppState>) -> bool {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("timeline-apply-range"))
+                .expect("apply button")
+                .focusable
+        }
+
+        assert!(!apply_focusable(&mount(false)));
+        assert!(apply_focusable(&mount(true)));
     }
 
     #[test]

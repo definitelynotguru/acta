@@ -544,6 +544,7 @@ fn button_styled(
     idle_border: Color,
     active_fill: Color,
     pad_x: f32,
+    enabled: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let key = key.into();
@@ -551,10 +552,14 @@ fn button_styled(
     el().key(key)
         .role("button")
         .label(label.clone())
-        .focusable(true)
+        .focusable(enabled)
         .focus_on_press()
         .press_on_return()
-        .cursor(Cursor::Pointer)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
         .h(31.0)
         .px(pad_x)
         .center()
@@ -562,12 +567,17 @@ fn button_styled(
         .fill(if selected { active_fill } else { idle_fill })
         .hover_fill(if selected { active_fill } else { idle_fill })
         .border(1.0, if selected { active_fill } else { idle_border })
+        .opacity(if enabled { 1.0 } else { 0.65 })
         .child(text(label).font(type_::label()).color(if selected {
             Color::WHITE
         } else {
             idle_text
         }))
-        .on_press(on_press)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            if enabled {
+                on_press(s, tx);
+            }
+        })
 }
 
 fn select_box(key: &'static str, value: String, width: f32, t: AwTheme) -> El {
@@ -659,6 +669,7 @@ pub fn button(
         rgb(108, 117, 125),
         rgb(108, 117, 125),
         8.0,
+        true,
         on_press,
     )
 }
@@ -680,6 +691,30 @@ pub fn button_dark(
         rgb(52, 58, 64),
         rgb(52, 58, 64),
         8.0,
+        true,
+        on_press,
+    )
+}
+
+/// Bootstrap's `btn-outline-dark btn-sm` with HTML-disabled button behavior
+/// when `enabled` is false: dimmed, unfocusable and non-interactive.
+pub fn button_dark_enabled(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    enabled: bool,
+    _t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    button_styled(
+        key,
+        label,
+        false,
+        rgb(52, 58, 64),
+        Color::WHITE,
+        rgb(52, 58, 64),
+        rgb(52, 58, 64),
+        8.0,
+        enabled,
         on_press,
     )
 }
@@ -702,6 +737,7 @@ pub fn button_dark_px3(
         rgb(52, 58, 64),
         rgb(52, 58, 64),
         12.0,
+        true,
         on_press,
     )
 }
@@ -724,6 +760,7 @@ pub fn button_light(
         rgb(248, 249, 250),
         rgb(73, 80, 87),
         8.0,
+        true,
         on_press,
     )
 }
