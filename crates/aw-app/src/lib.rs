@@ -619,6 +619,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         if let Some(events) = events {
             state.events = Some(events);
             state.event_list_limit = 100;
+            state.selectable_timeline = Default::default();
         }
         state.error = error;
         tx.instant();
@@ -631,6 +632,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         state.error = error;
         state.searching = false;
         state.event_list_limit = 100;
+        state.selectable_timeline = Default::default();
         tx.instant();
         changed = true;
     }

@@ -20,9 +20,10 @@ use crate::AppState;
 use crate::shell::{divider, page_card, page_title};
 use crate::theme::AwTheme;
 use controls::{
-    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, alert, button, editor_box, field_box,
-    field_box_fill, form_label, icon_button, icon_chip, localized_summary_chart,
-    localized_timeline_chart, rgb_custom, rule, small_button, small_secondary_button,
+    AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, SelectableTimelineTarget,
+    SelectableTimelineViewport, alert, button, editor_box, field_box, field_box_fill, form_label,
+    icon_button, icon_chip, interactive_selectable_timeline_chart, localized_summary_chart,
+    rgb_custom, rule, small_button, small_secondary_button,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
@@ -123,6 +124,7 @@ pub struct State {
     pub saved_select_state: SelectState,
     pub vis_method: String,
     pub vis_select_state: SelectState,
+    pub selectable_timeline: SelectableTimelineViewport,
     pub summary_key: TextEdit,
     pub event_list_expanded: bool,
     pub event_list_limit: usize,
@@ -160,6 +162,7 @@ impl Default for State {
             saved_select_state: SelectState::default(),
             vis_method: "eventlist".into(),
             vis_select_state: SelectState::default(),
+            selectable_timeline: SelectableTimelineViewport::default(),
             summary_key: TextEdit::new("title"),
             event_list_expanded: false,
             event_list_limit: 100,
@@ -197,6 +200,7 @@ pub(crate) fn apply_route_query(s: &mut AppState, query: Option<&str>) {
     state.saved_query_error.clear();
     state.selected_saved_query_id.clear();
     state.vis_method = fresh.vis_method;
+    state.selectable_timeline = fresh.selectable_timeline;
     state.event_list_expanded = fresh.event_list_expanded;
     state.event_list_limit = fresh.event_list_limit;
     state.show_save_panel = false;
@@ -1805,7 +1809,7 @@ fn summary_view(
         ))
 }
 
-fn timeline_view(events: &[Value], locale: &str, t: AwTheme) -> El {
+fn timeline_view(events: &[Value], state: &State, locale: &str, t: AwTheme) -> El {
     let mut parsed = selectable_timeline_events(events)
         .into_iter()
         .filter_map(|event| {
@@ -1829,37 +1833,45 @@ fn timeline_view(events: &[Value], locale: &str, t: AwTheme) -> El {
         .iter()
         .map(|event| event.1 + event.2)
         .fold(f64::NEG_INFINITY, f64::max);
-    let span = (max - min).max(1.0);
+    let (fit_start, fit_end) = if parsed.is_empty() {
+        (0.0, 1.0)
+    } else {
+        (min, max.max(min + 1.0))
+    };
     let entries = parsed
         .iter()
         .map(|(event, start, duration, title, color)| {
             (
                 title.clone(),
                 search_timeline_tooltip(event, locale),
-                ((start - min) / span) as f32,
-                (*duration / span) as f32,
+                *start,
+                *duration,
                 *color,
             )
         })
         .collect::<Vec<_>>();
-    let start_label = chrono::DateTime::<Utc>::from_timestamp(min as i64, 0)
+    let view_start = state.selectable_timeline.start.unwrap_or(fit_start);
+    let view_end = state.selectable_timeline.end.unwrap_or(fit_end);
+    let start_label = chrono::DateTime::<Utc>::from_timestamp(view_start as i64, 0)
         .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
         .unwrap_or_default();
-    let end_label = chrono::DateTime::<Utc>::from_timestamp(max as i64, 0)
+    let end_label = chrono::DateTime::<Utc>::from_timestamp(view_end as i64, 0)
         .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
         .unwrap_or_default();
-    col()
-        .w_full()
-        .h(300.0)
-        .scroll(ScrollSpec::default())
-        .child(localized_timeline_chart(
+    col().w_full().h(300.0).scroll(ScrollSpec::default()).child(
+        interactive_selectable_timeline_chart(
             "query-timeline-chart",
             start_label,
             end_label,
             entries,
+            fit_start,
+            fit_end,
+            state.selectable_timeline,
             crate::i18n::tr(locale, "visualizations.noData"),
+            SelectableTimelineTarget::Query,
             t,
-        ))
+        ),
+    )
 }
 
 fn result_view(
@@ -1898,7 +1910,7 @@ fn result_view(
     if let Some(value) = value {
         if let Some(events) = event_array(value) {
             out = out.child(match state.vis_method.as_str() {
-                "timeline" => timeline_view(events, locale, t),
+                "timeline" => timeline_view(events, state, locale, t),
                 "summary" => summary_view(events, state, settings, locale, t),
                 "raw" => raw_result(value, t),
                 _ => event_list(events, state, locale, viewport_width, t),
@@ -3322,6 +3334,44 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("query-expand-events"))
             .expect("expand button");
         assert_eq!(expand.fill, crate::theme::rgb(108, 117, 125));
+    }
+
+    #[test]
+    fn selectable_timeline_wheel_zooms_around_pointer() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Query { query: None };
+        app.pages.query.vis_method = "timeline".into();
+        app.pages.query.events = Some(json!([
+            {"timestamp":"2026-01-01T00:00:00Z","duration":3600.0,"data":{"title":"one"}},
+            {"timestamp":"2026-01-01T02:00:00Z","duration":3600.0,"data":{"title":"two"}}
+        ]));
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let chart = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("query-timeline-chart"))
+            .expect("timeline chart")
+            .rect;
+        let x = chart[0] + chart[2] / 2.0;
+        let y = chart[1] + 30.0;
+
+        rt.wheel_event(rune::WheelEvent::new(0.0, -40.0).at(x, y));
+        rt.frame(0.016);
+
+        let viewport = rt.state.pages.query.selectable_timeline;
+        let start = viewport.start.expect("zoom start");
+        let end = viewport.end.expect("zoom end");
+        assert!(end - start < 10800.0, "window={}", end - start);
+        assert!(start > 1767225600.0 - 1.0, "start={start}");
     }
 
     #[test]

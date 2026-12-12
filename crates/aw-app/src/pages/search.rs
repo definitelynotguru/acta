@@ -15,8 +15,9 @@ use crate::canonical_queries::{
 };
 use crate::pages::query::controls::{
     AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP, AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
-    ButtonKind, alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
-    localized_summary_chart, localized_timeline_chart, small_button, small_secondary_button,
+    ButtonKind, SelectableTimelineTarget, SelectableTimelineViewport, alert, checkbox,
+    field_box_fill, form_label, icon_chip, interactive_selectable_timeline_chart,
+    large_icon_button, localized_summary_chart, small_button, small_secondary_button,
 };
 use crate::pages::query::{
     date_value, event_friendly_duration, friendly_event_time, naive_date, parse_date_field,
@@ -41,6 +42,7 @@ pub struct State {
     pub filter_afk: bool,
     pub vis_method: String,
     pub vis_select_state: SelectState,
+    pub selectable_timeline: SelectableTimelineViewport,
     pub summary_key: TextEdit,
     pub event_list_expanded: bool,
     pub event_list_limit: usize,
@@ -64,6 +66,7 @@ impl Default for State {
             filter_afk: true,
             vis_method: "eventlist".into(),
             vis_select_state: SelectState::default(),
+            selectable_timeline: SelectableTimelineViewport::default(),
             summary_key: TextEdit::new("title"),
             event_list_expanded: false,
             event_list_limit: 100,
@@ -306,7 +309,7 @@ fn event_duration(value: &Value, locale: &str) -> String {
     )
 }
 
-fn timeline_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
+fn timeline_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme) -> El {
     let mut parsed = selectable_timeline_events(events)
         .into_iter()
         .filter_map(|event| {
@@ -330,37 +333,45 @@ fn timeline_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
         .iter()
         .map(|event| event.1 + event.2)
         .fold(f64::NEG_INFINITY, f64::max);
-    let span = (max - min).max(1.0);
+    let (fit_start, fit_end) = if parsed.is_empty() {
+        (0.0, 1.0)
+    } else {
+        (min, max.max(min + 1.0))
+    };
     let entries = parsed
         .iter()
         .map(|(event, start, duration, title, color)| {
             (
                 title.clone(),
                 search_timeline_tooltip(event, locale),
-                ((start - min) / span) as f32,
-                (*duration / span) as f32,
+                *start,
+                *duration,
                 *color,
             )
         })
         .collect::<Vec<_>>();
-    let start_label = chrono::DateTime::<chrono::Utc>::from_timestamp(min as i64, 0)
+    let view_start = state.selectable_timeline.start.unwrap_or(fit_start);
+    let view_end = state.selectable_timeline.end.unwrap_or(fit_end);
+    let start_label = chrono::DateTime::<chrono::Utc>::from_timestamp(view_start as i64, 0)
         .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
         .unwrap_or_default();
-    let end_label = chrono::DateTime::<chrono::Utc>::from_timestamp(max as i64, 0)
+    let end_label = chrono::DateTime::<chrono::Utc>::from_timestamp(view_end as i64, 0)
         .map(|dt| dt.with_timezone(&Local).format("%H:%M:%S").to_string())
         .unwrap_or_default();
-    col()
-        .w_full()
-        .h(300.0)
-        .scroll(ScrollSpec::default())
-        .child(localized_timeline_chart(
+    col().w_full().h(300.0).scroll(ScrollSpec::default()).child(
+        interactive_selectable_timeline_chart(
             "search-timeline-chart",
             start_label,
             end_label,
             entries,
+            fit_start,
+            fit_end,
+            state.selectable_timeline,
             crate::i18n::tr(locale, "visualizations.noData"),
+            SelectableTimelineTarget::Search,
             t,
-        ))
+        ),
+    )
 }
 
 fn summary_events_view(
@@ -455,7 +466,7 @@ fn selectable_window_events(
         .on_choose(|s: &mut AppState, id, _tx| s.pages.search.vis_method = id.to_string())
         .build(kit, overlays);
     let body = match state.vis_method.as_str() {
-        "timeline" => timeline_events_view(events, locale, t),
+        "timeline" => timeline_events_view(events, state, locale, t),
         "summary" => summary_events_view(events, state, settings, locale, t),
         "raw" => raw_events_view(events, t),
         _ => window_events_view(events, state, locale, t),

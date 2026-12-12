@@ -393,38 +393,82 @@ fn contrasting_ink(bar: Color, t: AwTheme) -> Color {
     }
 }
 
-/// Simple absolute-fraction timeline rows. Entries are
-/// `(label, tooltip, start_fraction, width_fraction, color)`.
-pub fn timeline_chart(
-    key: impl Into<String>,
-    start_label: String,
-    end_label: String,
-    entries: Vec<(String, String, f32, f32, Color)>,
-    t: AwTheme,
-) -> El {
-    timeline_chart_impl(key, start_label, end_label, entries, "No data", t)
+/// Viewport state shared by Query Explorer's and Search's selectable
+/// vis-timeline equivalents. Times are seconds since the Unix epoch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectableTimelineViewport {
+    pub start: Option<f64>,
+    pub end: Option<f64>,
+    pub drag_origin: Option<(f64, f64)>,
+    pub width: f32,
 }
 
-pub fn localized_timeline_chart(
-    key: impl Into<String>,
-    start_label: String,
-    end_label: String,
-    entries: Vec<(String, String, f32, f32, Color)>,
-    no_data_label: &'static str,
-    t: AwTheme,
-) -> El {
-    timeline_chart_impl(key, start_label, end_label, entries, no_data_label, t)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectableTimelineTarget {
+    Query,
+    Search,
 }
 
-fn timeline_chart_impl(
+fn selectable_viewport_mut(
+    s: &mut AppState,
+    target: SelectableTimelineTarget,
+) -> &mut SelectableTimelineViewport {
+    match target {
+        SelectableTimelineTarget::Query => &mut s.pages.query.selectable_timeline,
+        SelectableTimelineTarget::Search => &mut s.pages.search.selectable_timeline,
+    }
+}
+
+fn selectable_timeline_pan(start: f64, end: f64, seconds: f64) -> (f64, f64) {
+    (start + seconds, end + seconds)
+}
+
+fn selectable_timeline_zoom(start: f64, end: f64, factor: f64, fraction: f64) -> (f64, f64) {
+    let min_seconds = 60.0;
+    let max_seconds = 24.0 * 31.0 * 3.0 * 3600.0;
+    let old_seconds = (end - start).max(0.001);
+    let new_seconds = (old_seconds * factor).clamp(min_seconds, max_seconds);
+    let anchor = start + old_seconds * fraction;
+    let new_start = anchor - new_seconds * fraction;
+    (new_start, new_start + new_seconds)
+}
+
+fn clip_timeline_entry(
+    start: f64,
+    duration: f64,
+    view_start: f64,
+    view_end: f64,
+) -> Option<(f64, f64)> {
+    let end = start + duration;
+    if end < view_start || start > view_end || view_end <= view_start {
+        return None;
+    }
+    let span = view_end - view_start;
+    let clipped_start = start.max(view_start);
+    let clipped_end = end.min(view_end);
+    Some((
+        (clipped_start - view_start) / span,
+        ((clipped_end - clipped_start) / span).max(0.0),
+    ))
+}
+
+/// Interactive selectable-event timeline used by Query Explorer and Search.
+/// Entries are `(label, tooltip, absolute start seconds, duration seconds, color)`.
+pub fn interactive_selectable_timeline_chart(
     key: impl Into<String>,
     start_label: String,
     end_label: String,
-    entries: Vec<(String, String, f32, f32, Color)>,
+    entries: Vec<(String, String, f64, f64, Color)>,
+    fit_start: f64,
+    fit_end: f64,
+    viewport: SelectableTimelineViewport,
     no_data_label: &'static str,
+    target: SelectableTimelineTarget,
     t: AwTheme,
 ) -> El {
     let key = key.into();
+    let view_start = viewport.start.unwrap_or(fit_start);
+    let view_end = viewport.end.unwrap_or(fit_end.max(fit_start + 1.0));
     let mut out = rune::col().key(key).w_full().gap(4.0).child(
         row()
             .w_full()
@@ -432,23 +476,86 @@ fn timeline_chart_impl(
             .child(text(start_label).font(type_::label()).color(t.text_muted))
             .child(text(end_label).font(type_::label()).color(t.text_muted)),
     );
-    if entries.is_empty() {
+    out = out
+        .cursor(Cursor::Grab)
+        .on_layout(move |s: &mut AppState, [_x, _y, w, _h]| {
+            selectable_viewport_mut(s, target).width = w;
+        })
+        .on_wheel(move |s: &mut AppState, ev, _tx| {
+            let state = selectable_viewport_mut(s, target);
+            let current_start = state.start.unwrap_or(fit_start);
+            let current_end = state.end.unwrap_or(fit_end.max(fit_start + 1.0));
+            if ev.dx.abs() > ev.dy.abs() {
+                let window_seconds = (current_end - current_start).max(0.001);
+                let (start, end) = selectable_timeline_pan(
+                    current_start,
+                    current_end,
+                    ev.dx as f64 / 120.0 * window_seconds / 20.0,
+                );
+                state.start = Some(start);
+                state.end = Some(end);
+            } else {
+                let factor = if ev.dy < 0.0 { 5.0 / 6.0 } else { 1.2 };
+                let fraction = (ev.x / state.width.max(1.0)).clamp(0.0, 1.0) as f64;
+                let (start, end) =
+                    selectable_timeline_zoom(current_start, current_end, factor, fraction);
+                state.start = Some(start);
+                state.end = Some(end);
+            }
+            true
+        })
+        .on_drag(
+            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+                let state = selectable_viewport_mut(s, target);
+                match drag.phase {
+                    rune::Phase::Down => {
+                        let start = state.start.unwrap_or(fit_start);
+                        let end = state.end.unwrap_or(fit_end.max(fit_start + 1.0));
+                        state.drag_origin = Some((start, end));
+                    }
+                    rune::Phase::Move => {
+                        if let Some((origin_start, origin_end)) = state.drag_origin {
+                            let window_seconds = (origin_end - origin_start).max(0.001);
+                            let shift =
+                                -drag.dx as f64 / state.width.max(1.0) as f64 * window_seconds;
+                            let (start, end) =
+                                selectable_timeline_pan(origin_start, origin_end, shift);
+                            state.start = Some(start);
+                            state.end = Some(end);
+                            tx.instant();
+                        }
+                    }
+                    rune::Phase::Up => {
+                        state.drag_origin = None;
+                    }
+                }
+            },
+        );
+
+    let visible_entries = entries
+        .into_iter()
+        .filter_map(|(label, tooltip, start, duration, color)| {
+            clip_timeline_entry(start, duration, view_start, view_end)
+                .map(|(fraction, width)| (label, tooltip, fraction, width, color))
+        })
+        .collect::<Vec<_>>();
+    if visible_entries.is_empty() {
         return out.child(
             text(no_data_label)
                 .font(TextStyle::new(20.0, 400.0))
                 .color(t.text_muted),
         );
     }
-    for (index, (label, tooltip, start, width, color)) in entries.into_iter().enumerate() {
+    for (index, (label, tooltip, start, width, color)) in visible_entries.into_iter().enumerate() {
         let ink = contrasting_ink(color, t);
         out = out.child(
             row()
                 .key(format!("timeline-row-{index}"))
                 .w_full()
                 .h(24.0)
-                .child(el().w_frac(start.clamp(0.0, 1.0)))
+                .child(el().w_frac(start.clamp(0.0, 1.0) as f32))
                 .child(
-                    el().w_frac(width.clamp(0.001, 1.0))
+                    el().w_frac(width.clamp(0.001, 1.0) as f32)
                         .min_w(2.0)
                         .h(20.0)
                         .px(4.0)
@@ -581,6 +688,15 @@ mod tests {
         assert!((r - 229.5 / 255.0).abs() < 0.0001, "r={r}");
         assert!(g.abs() < 0.0001, "g={g}");
         assert!(b.abs() < 0.0001, "b={b}");
+    }
+
+    #[test]
+    fn selectable_timeline_entries_clip_to_the_visible_window() {
+        assert_eq!(clip_timeline_entry(0.0, 10.0, 5.0, 15.0), Some((0.0, 0.5)));
+        let (start, width) = clip_timeline_entry(12.0, 8.0, 5.0, 15.0).unwrap();
+        assert!((start - 0.7).abs() < 0.000001);
+        assert!((width - 0.3).abs() < 0.000001);
+        assert_eq!(clip_timeline_entry(20.0, 4.0, 5.0, 15.0), None);
     }
 
     #[test]
