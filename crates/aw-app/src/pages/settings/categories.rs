@@ -963,6 +963,7 @@ fn modal_input_group_text_field_inner(
     key: impl Into<String>,
     label: impl Into<String>,
     placeholder: Option<String>,
+    validation_state: Option<bool>,
     edit: &rune::TextEdit,
     access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
     on_enter: Option<fn(&mut AppState)>,
@@ -989,12 +990,19 @@ fn modal_input_group_text_field_inner(
             }
         });
     }
-    let border = if t.background.r < 0.05 {
-        t.border
-    } else {
-        rgb(206, 212, 218)
+    let border = match validation_state {
+        Some(true) => t.success,
+        Some(false) => t.danger,
+        None => {
+            if t.background.r < 0.05 {
+                t.border
+            } else {
+                rgb(206, 212, 218)
+            }
+        }
     };
     let control = el()
+        .key(format!("{key}-control-box"))
         .w_full()
         .h(38.0)
         .corners([0.0, 4.0, 4.0, 0.0])
@@ -1014,27 +1022,7 @@ fn modal_input_group_text_field(
     on_enter: Option<fn(&mut AppState)>,
     t: AwTheme,
 ) -> El {
-    modal_input_group_text_field_inner(key, label, None, edit, access, on_enter, t)
-}
-
-fn modal_input_group_text_field_with_placeholder(
-    key: impl Into<String>,
-    label: impl Into<String>,
-    placeholder: impl Into<String>,
-    edit: &rune::TextEdit,
-    access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
-    on_enter: Option<fn(&mut AppState)>,
-    t: AwTheme,
-) -> El {
-    modal_input_group_text_field_inner(
-        key,
-        label,
-        Some(placeholder.into()),
-        edit,
-        access,
-        on_enter,
-        t,
-    )
+    modal_input_group_text_field_inner(key, label, None, None, edit, access, on_enter, t)
 }
 
 /// Shared upstream `CategoryEditModal`. The editor state itself is already
@@ -1233,15 +1221,23 @@ pub(crate) fn category_edit_modal(
                     .w_full()
                     .wrap(),
             )
-            .child(modal_input_group_text_field_with_placeholder(
-                format!("{key_prefix}-priority"),
-                tr("settings.categorization.priority"),
-                tr("settings.categorization.priorityDefault"),
-                &editor.edit_priority,
-                |s: &mut AppState| &mut s.pages.category_builder.editor.edit_priority,
-                Some(submit),
-                t,
-            ));
+            .child({
+                let priority_state = if editor.edit_priority.text.trim().is_empty() {
+                    None
+                } else {
+                    Some(priority_from_input(&editor.edit_priority.text).is_some())
+                };
+                modal_input_group_text_field_inner(
+                    format!("{key_prefix}-priority"),
+                    tr("settings.categorization.priority"),
+                    Some(tr("settings.categorization.priorityDefault").into()),
+                    priority_state,
+                    &editor.edit_priority,
+                    |s: &mut AppState| &mut s.pages.category_builder.editor.edit_priority,
+                    Some(submit),
+                    t,
+                )
+            });
         if priority_from_input(&editor.edit_priority.text).is_none() {
             body = body.child(
                 text(tr("settings.categorization.priorityInteger"))
@@ -3847,6 +3843,10 @@ mod tests {
     }
 
     fn settings_modal_runtime() -> rune::Runtime<AppState> {
+        settings_modal_runtime_with_priority("")
+    }
+
+    fn settings_modal_runtime_with_priority(priority: &str) -> rune::Runtime<AppState> {
         let mut app = AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
             group: crate::routes::SettingsGroup::Categorization,
@@ -3863,6 +3863,7 @@ mod tests {
         let editor = &mut app.pages.category_builder.editor;
         editor.classes = Some(classes);
         editor.begin_edit(id, &child);
+        editor.edit_priority = rune::TextEdit::new(priority);
         rune::Runtime::new(
             app,
             |s: &AppState, cx: &mut Cx<AppState>| {
@@ -4138,6 +4139,37 @@ mod tests {
             rt.frame(0.016);
         }
         assert!(rt.find("settings-category-modal").is_none());
+    }
+
+    #[test]
+    fn settings_category_priority_input_uses_bootstrap_validation_border() {
+        let mut invalid = settings_modal_runtime_with_priority("-1");
+        invalid.frame(0.0);
+        let control = invalid
+            .elements()
+            .into_iter()
+            .find(|element| {
+                element.key.as_deref() == Some("settings-category-priority-control-box")
+            })
+            .expect("priority control box");
+        assert_eq!(
+            control.border_color,
+            Some(crate::theme::theme(false).danger)
+        );
+
+        let mut valid = settings_modal_runtime_with_priority("2");
+        valid.frame(0.0);
+        let control = valid
+            .elements()
+            .into_iter()
+            .find(|element| {
+                element.key.as_deref() == Some("settings-category-priority-control-box")
+            })
+            .expect("priority control box");
+        assert_eq!(
+            control.border_color,
+            Some(crate::theme::theme(false).success)
+        );
     }
 
     #[test]
