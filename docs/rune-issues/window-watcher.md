@@ -11,7 +11,7 @@ limitation was encountered or worked around.
 
 ## Notes (not Rune issues)
 
-The remaining platform/backend differences are implementation or dependency
-constraints in the Rust port (not Rune): `active-win-pos-rs` exposes only a
-narrow cross-platform active-window API and collapses backend errors to `()`,
-and the crate manifest could not be extended under the fan-out ownership rules.
+No dependency-level active-window limitation remains in the current port: the
+watcher uses platform-native macOS, Windows, and Linux X11 backends. Wayland
+window coverage is intentionally delegated to vendored upstream `awatcher`;
+that is an application/platform support boundary, not a Rune framework issue.

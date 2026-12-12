@@ -240,7 +240,7 @@ The systemd units are optional user-service templates for standalone deployment.
 ### Linux display-server notes
 
 - X11 requires the usual `DISPLAY` and X authority environment. No special package permission bit or setuid helper is required.
-- The Rust window watcher uses `active-win-pos-rs` 0.11. Inspection of that dependency shows that when `WAYLAND_DISPLAY` exists it tries KDE/KWin through `kdotool` and Hyprland through `hyprland-rs`, then falls back to X11/XCB. It does not provide the broad compositor coverage of upstream `awatcher`; GNOME/Sway support must not be claimed from this dependency alone. This is still a deliberate dependency-level difference from legacy upstream `aw-watcher-window`, which was X11-only.
+- The Rust window watcher uses platform-native backends: macOS JXA/AppleScript/Swift, Windows Win32 foreground-window probing with an executable-name fallback and UWP child-window resolution, and direct XCB on Linux X11. It does not provide the broad Wayland compositor coverage of upstream `awatcher`; GNOME/Sway support must not be claimed from it. This is a deliberate dependency-level difference from the modern upstream watcher packaging path even though it preserves legacy upstream `aw-watcher-window` behavior.
 - Upstream `awatcher` is vendored and staged as `aw-awatcher`. It documents broader Wayland coverage through compositor-specific protocols: X11 is fully covered, Sway/Hyprland/COSMIC have native protocol paths, KDE is partial/script-based, and GNOME needs the Focused Window D-Bus extension. The Linux-first default module selection intentionally prefers `aw-awatcher` when installed or on Wayland. The support matrix still needs runtime validation on real compositors; do not treat protocol presence in source as proof of compositor behavior.
 - Upstream also warns that neither Flatpak nor AppImage supports querying Wayland activity in the `awatcher` packaging context. This scaffold's tarball is the safer local artifact; the optional AppImage has not been runtime-validated on Wayland.
 - Wayland idle/window/input support is compositor- and dependency-backend-dependent. No packaging step can grant a compositor protocol that the compositor does not expose.
@@ -271,6 +271,8 @@ dist/windows/activitywatch-setup.iss
 
 `activitywatch-setup.iss` is adapted from upstream's Inno Setup script. It intentionally uses the upstream legacy AppId so this replacement upgrades an existing ActivityWatch installation instead of installing as a side-by-side product. The installer is optional and unsigned; `AW_BUILD_INSTALLER=1` invokes local Inno Setup only.
 
+When the installer is built, `package-windows.sh` downloads Microsoft's evergreen WebView2 bootstrapper from the official `https://go.microsoft.com/fwlink/p/?LinkId=2124703` link into `dist/windows/MicrosoftEdgeWebview2Setup.exe`, outside the portable `activitywatch/` directory. The installer extracts it to `{tmp}`, checks the documented WebView2 `pv` registry keys, and runs it as `/silent /install` only when the runtime is absent. Microsoft documents both packaging the bootstrapper and per-user installation from an unelevated process. The portable zip therefore stays free of installer-only content, but online installer builds need network access to fetch the current bootstrapper; `AW_WEBVIEW2_BOOTSTRAPPER_URL` can override the source in controlled environments. If runtime installation fails (for example because the install machine is offline), Acta's external-browser custom-visualization fallback remains available.
+
 The `.ico` is generated locally as a PNG-in-ICO container from the exact vendored PNG, avoiding an ImageMagick/Pillow dependency.
 
 ### Windows console hiding
@@ -280,15 +282,14 @@ Upstream uses two mechanisms:
 - legacy `aw.spec` builds `aw-qt` with `console=False` on Windows;
 - `aw-tauri` uses `CREATE_NO_WINDOW` when spawning managed modules.
 
-The current Rune application ownership files do not yet contain either `#![windows_subsystem = "windows"]` or `CREATE_NO_WINDOW` process flags. Since those files are outside this packaging ownership scope, the packaging script uses `packaging/scripts/pe_subsystem.py`, a strict PE32/PE32+ two-byte subsystem patcher, as a local packaging-level mitigation. By default it marks `aw-app.exe` and managed watcher/sync/notification helpers as `WINDOWS_GUI`; `aw-server.exe` remains a console executable for CLI use.
+`aw-app` now sets `#![windows_subsystem = "windows"]` at compile time, and the application uses `CREATE_NO_WINDOW` when spawning managed modules, `aw-sync`, registry probes, and `taskkill`. The packaging script still uses `packaging/scripts/pe_subsystem.py`, a strict PE32/PE32+ two-byte subsystem patcher, as a packaging-level mitigation for managed watcher/sync/notification helpers because cargo does not encode upstream's console-free helper semantics in those binaries. By default it marks `aw-app.exe` (redundantly) and those helpers as `WINDOWS_GUI`; `aw-server.exe` remains a console executable for CLI use.
 
-This mitigation is transparent but not the ideal final integration:
+This mitigation is transparent but not ideal:
 
 - it happens after linking, so any future Authenticode signature must be applied afterward;
-- it makes helper consoles harder to use for manual debugging;
-- it does not replace correct `CREATE_NO_WINDOW` process creation in the module manager.
+- it makes helper consoles harder to use for manual debugging.
 
-Central integration should eventually add compile-time Windows GUI subsystem configuration for `aw-app` and `CREATE_NO_WINDOW` in the process manager, then disable the packaging helper patch.
+Central integration now owns the important runtime behavior (`aw-app` is linked as a GUI executable and child process creation uses `CREATE_NO_WINDOW`). The helper patch can be retired if the watcher crates gain compile-time Windows GUI configuration without losing CLI diagnostics.
 
 ### Windows watcher permission notes
 
@@ -327,12 +328,10 @@ The fixture tests verify the executable locations, discovery-compatible module l
 
 These are packaging observations, not packaging fixes:
 
-1. `crates/aw-app/src/main.rs` does not currently set a Windows GUI subsystem at compile time.
-2. `crates/aw-app/src/lifecycle.rs` does not currently use Windows `CREATE_NO_WINDOW` when spawning modules.
-3. The tray/module manager discovers modules but this checkout does not appear to implement upstream's full autostart module policy; packaging only places modules where discovery can find them.
-4. `aw-watcher-input` has real platform backends in this checkout, but its Windows hook coverage, Linux X11-only limitation, and macOS TCC approval flow have not been runtime-validated by packaging fixture tests.
-5. The macOS window/input watchers currently lack upstream's user-facing missing-permission prompt implementation; packaging documents the permissions but cannot grant them.
-6. `crates/aw-app/src/updater_ui.rs` uses `CARGO_PKG_VERSION` as the current updater version. Release automation cannot inject the tag version without a central version integration seam.
-7. The current Inno Setup installer does not implement the Tauri NSIS `/P /UPDATE /R /ARGS` updater contract. Publishing it as a Windows updater artifact would be incorrect; central installer/runtime integration must provide and validate a compatible NSIS/MSI path before Windows entries appear in `latest.json`.
-8. Research updater artifacts can be signed and partitioned, but the upstream-style `research-updates` branch feed publisher and monotonic feed-update gate are not implemented in this checkout.
-9. Linux deb/rpm updater bundles are supported by the packaging collector and client model. `packaging/scripts/build_linux_packages.py` can build unsigned legacy-compatible deb/rpm layouts when explicitly enabled, but real Linux installation, dependency metadata review, and updater runtime handoff still require Linux validation.
+1. The tray/module manager discovers modules but this checkout does not appear to implement upstream's full autostart module policy; packaging only places modules where discovery can find them.
+2. `aw-watcher-input` has real platform backends in this checkout, but its Windows hook coverage, Linux X11-only limitation, and macOS TCC approval flow have not been runtime-validated by packaging fixture tests.
+3. The macOS window/input watchers currently lack upstream's user-facing missing-permission prompt implementation; packaging documents the permissions but cannot grant them.
+4. `crates/aw-app/src/updater_ui.rs` uses `CARGO_PKG_VERSION` as the current updater version. Release automation cannot inject the tag version without a central version integration seam.
+5. The current Inno Setup installer does not implement the Tauri NSIS `/P /UPDATE /R /ARGS` updater contract. Publishing it as a Windows updater artifact would be incorrect; central installer/runtime integration must provide and validate a compatible NSIS/MSI path before Windows entries appear in `latest.json`.
+6. Research updater artifacts can be signed and partitioned, but the upstream-style `research-updates` branch feed publisher and monotonic feed-update gate are not implemented in this checkout.
+7. Linux deb/rpm updater bundles are supported by the packaging collector and client model. `packaging/scripts/build_linux_packages.py` can build unsigned legacy-compatible deb/rpm layouts when explicitly enabled, but real Linux installation, dependency metadata review, and updater runtime handoff still require Linux validation.
