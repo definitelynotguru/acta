@@ -777,6 +777,7 @@ fn shift_date_with_week_start(
     period: &str,
     forward: bool,
     start_of_week: &str,
+    start_of_day: &str,
 ) -> String {
     let direction = if forward { 1 } else { -1 };
     // Custom ranges move by their own inclusive length. When moving forward
@@ -787,7 +788,7 @@ fn shift_date_with_week_start(
             let days = (end - start).num_days() + 1;
             let shifted_start = start + Duration::days(days * direction as i64);
             let mut shifted_end = end + Duration::days(days * direction as i64);
-            let today = Local::now().date_naive();
+            let today = crate::model::today_with_offset(start_of_day);
             if forward && shifted_start <= today && shifted_end > today {
                 shifted_end = today;
             }
@@ -834,24 +835,29 @@ fn shift_date_with_week_start(
     shifted.format("%Y-%m-%d").to_string()
 }
 
-fn next_navigation_is_future(date: &str, period: &str, start_of_week: &str) -> bool {
-    let next = shift_date_with_week_start(date, period, true, start_of_week);
+fn next_navigation_is_future(
+    date: &str,
+    period: &str,
+    start_of_week: &str,
+    start_of_day: &str,
+) -> bool {
+    let next = shift_date_with_week_start(date, period, true, start_of_week, start_of_day);
     if period == "interval" {
         return parse_exact_interval(&next)
             .is_some_and(|(start, _)| start.with_timezone(&Utc) >= Utc::now());
     }
     if period == "range" {
         return parse_range_dates(&next)
-            .is_some_and(|(start, _)| start > Local::now().date_naive());
+            .is_some_and(|(start, _)| start > crate::model::today_with_offset(start_of_day));
     }
-    parse_date(&next).is_some_and(|next| next > Local::now().date_naive())
+    parse_date(&next).is_some_and(|next| next > crate::model::today_with_offset(start_of_day))
 }
 
 fn shows_period_navigation(period: &str) -> bool {
     period != "all"
 }
 
-fn apply_period_to_route(route: &mut Route, period: &str, start_of_week: &str) {
+fn apply_period_to_route(route: &mut Route, period: &str, start_of_week: &str, start_of_day: &str) {
     let Route::Activity {
         period_length,
         date,
@@ -866,7 +872,7 @@ fn apply_period_to_route(route: &mut Route, period: &str, start_of_week: &str) {
         return;
     }
     let current_period = period_length.clone().unwrap_or_else(|| "day".into());
-    let today = Local::now().date_naive();
+    let today = crate::model::today_with_offset(start_of_day);
     let mut anchor = date.as_deref().and_then(parse_date).unwrap_or(today);
     // Upstream keeps the user's position when changing period scale,
     // except that it anchors to today when today is inside the fixed
@@ -899,7 +905,13 @@ fn set_period(period: &'static str) -> impl Fn(&mut AppState, &mut Tx) {
             .and_then(|value| value.as_str())
             .unwrap_or("Monday")
             .to_string();
-        apply_period_to_route(&mut s.route, period, &start_of_week);
+        let start_of_day = s
+            .core_ready()
+            .and_then(|core| core.settings.get("startOfDay"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("04:00")
+            .to_string();
+        apply_period_to_route(&mut s.route, period, &start_of_week, &start_of_day);
         s.pages.activity.period_menu_open = false;
         s.force_refresh = true;
     }
@@ -923,7 +935,7 @@ fn select_extended_period(period: &'static str) -> impl Fn(&mut AppState, &mut T
             .unwrap_or("04:00")
             .to_string();
         if matches!(period, "all" | "week" | "month" | "year") {
-            apply_period_to_route(&mut s.route, period, &start_of_week);
+            apply_period_to_route(&mut s.route, period, &start_of_week, &start_of_day);
         } else if let Route::Activity {
             period_length,
             date,
@@ -931,7 +943,7 @@ fn select_extended_period(period: &'static str) -> impl Fn(&mut AppState, &mut T
         } = &mut s.route
         {
             let current_period = period_length.clone().unwrap_or_else(|| "day".into());
-            let today = Local::now().date_naive();
+            let today = crate::model::today_with_offset(&start_of_day);
             let anchor = date.as_deref().and_then(parse_date).unwrap_or(today);
             let browseable = matches!(current_period.as_str(), "day" | "week" | "month" | "year");
             let start = if browseable {
@@ -990,7 +1002,15 @@ fn select_extended_period(period: &'static str) -> impl Fn(&mut AppState, &mut T
 
 fn navigate_date(forward: bool) -> impl Fn(&mut AppState, &mut Tx) {
     move |s: &mut AppState, _tx: &mut Tx| {
-        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let start_of_day = s
+            .core_ready()
+            .and_then(|core| core.settings.get("startOfDay"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("04:00")
+            .to_string();
+        let today = crate::model::today_with_offset(&start_of_day)
+            .format("%Y-%m-%d")
+            .to_string();
         let start_of_week = s
             .core_ready()
             .and_then(|core| core.settings.get("startOfWeek"))
@@ -1010,6 +1030,7 @@ fn navigate_date(forward: bool) -> impl Fn(&mut AppState, &mut Tx) {
                 &period,
                 forward,
                 &start_of_week,
+                &start_of_day,
             ));
         }
         s.force_refresh = true;
@@ -1728,7 +1749,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ),
         _ => ("unknown".into(), None, "day".into(), None),
     };
-    let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let start_of_day = core_or_empty(s)
+        .and_then(|core| core.settings.get("startOfDay"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("04:00");
+    let today = crate::model::today_with_offset(start_of_day)
+        .format("%Y-%m-%d")
+        .to_string();
     let date = date.unwrap_or_else(|| today.clone());
     let Some(core) = core_or_empty(s) else {
         let page = page_card("page-activity", t).child(activity_heading(&locale, date.clone(), t));
@@ -1953,7 +1980,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // AFK filtering off counts as another. AFK exclusion is on by default.
     let filters_set = usize::from(state.filter_category.is_some()) + usize::from(!state.filter_afk);
 
-    let next_disabled = next_navigation_is_future(&date, &period, start_of_week);
+    let next_disabled = next_navigation_is_future(&date, &period, start_of_week, start_of_day);
     let invalid_range = invalid_period_date(&date, &period);
     let query_range = readable_period_range(core, &date, &period);
 
@@ -3526,7 +3553,7 @@ mod tests {
             date: Some("2026-02-18".into()),
             view_id: None,
         };
-        apply_period_to_route(&mut route, "all", "Monday");
+        apply_period_to_route(&mut route, "all", "Monday", "04:00");
         assert_eq!(
             route,
             Route::Activity {
@@ -3543,19 +3570,19 @@ mod tests {
     #[test]
     fn period_navigation_uses_calendar_period_starts() {
         assert_eq!(
-            shift_date_with_week_start("2026-02-18", "week", false, "Monday"),
+            shift_date_with_week_start("2026-02-18", "week", false, "Monday", "04:00"),
             "2026-02-09"
         );
         assert_eq!(
-            shift_date_with_week_start("2026-01-31", "month", true, "Monday"),
+            shift_date_with_week_start("2026-01-31", "month", true, "Monday", "04:00"),
             "2026-02-01"
         );
         assert_eq!(
-            shift_date_with_week_start("2026-02-18", "last7d", true, "Monday"),
+            shift_date_with_week_start("2026-02-18", "last7d", true, "Monday", "04:00"),
             "2026-02-25"
         );
         assert_eq!(
-            shift_date_with_week_start("2026-02-18", "last30d", false, "Monday"),
+            shift_date_with_week_start("2026-02-18", "last30d", false, "Monday", "04:00"),
             "2026-01-19"
         );
     }
@@ -3571,11 +3598,11 @@ mod tests {
     #[test]
     fn custom_range_navigation_shifts_the_whole_inclusive_range() {
         assert_eq!(
-            shift_date_with_week_start("2026-02-10..2026-02-12", "range", false, "Monday"),
+            shift_date_with_week_start("2026-02-10..2026-02-12", "range", false, "Monday", "04:00"),
             "2026-02-07..2026-02-09"
         );
         assert_eq!(
-            shift_date_with_week_start("2026-02-10..2026-02-12", "range", true, "Monday"),
+            shift_date_with_week_start("2026-02-10..2026-02-12", "range", true, "Monday", "04:00"),
             "2026-02-13..2026-02-15"
         );
     }
@@ -3587,7 +3614,8 @@ mod tests {
                 "2026-10-20T13:00:00+02:00..2026-10-20T14:30:00+02:00",
                 "interval",
                 true,
-                "Monday"
+                "Monday",
+                "04:00"
             ),
             "2026-10-20T14:30:00+02:00..2026-10-20T16:00:00+02:00"
         );
@@ -3596,7 +3624,8 @@ mod tests {
                 "2026-10-20T13:00:00+02:00..2026-10-20T14:30:00+02:00",
                 "interval",
                 false,
-                "Monday"
+                "Monday",
+                "04:00"
             ),
             "2026-10-20T11:30:00+02:00..2026-10-20T13:00:00+02:00"
         );

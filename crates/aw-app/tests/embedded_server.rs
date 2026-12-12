@@ -643,7 +643,10 @@ fn embedded_multidevice_union_uses_ordered_hosts_without_double_counting_overlap
 fn embedded_active_history_covers_31_periods_around_selected_day() {
     let (_tempdir, base_url) = spawn_test_server("active-history");
     let client = client_for(&base_url).expect("client");
-    let (day_start, day_end) = aw_app::model::local_period_range(None, "day");
+    let logical_today = aw_app::model::today_with_offset("04:00")
+        .format("%Y-%m-%d")
+        .to_string();
+    let (day_start, day_end) = aw_app::model::local_period_range(Some(&logical_today), "day");
     create_bucket_for_host(&client, "aw-watcher-window_lap", "currentwindow", "lap");
     create_bucket_for_host(&client, "aw-watcher-afk_lap", "afkstatus", "lap");
     client
@@ -669,7 +672,7 @@ fn embedded_active_history_covers_31_periods_around_selected_day() {
 
     let mut request = core_request(Some("lap".into()), day_start, day_end);
     request.period_length = Some("day".into());
-    request.period_date = Some(chrono::Local::now().format("%Y-%m-%d").to_string());
+    request.period_date = Some(logical_today);
     let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch core");
     assert_eq!(core.active_history.len(), 31);
     let selected = &core.active_history[15];
@@ -901,7 +904,7 @@ fn embedded_category_timeline_query_gives_earlier_sources_overlap_priority() {
 fn embedded_category_by_period_queries_hourly_canonical_categories() {
     let (_tempdir, base_url) = spawn_test_server("category-history");
     let client = client_for(&base_url).expect("client");
-    let yesterday = (chrono::Local::now().date_naive() - Duration::days(1))
+    let yesterday = (aw_app::model::today_with_offset("04:00") - Duration::days(1))
         .format("%Y-%m-%d")
         .to_string();
     let (day_start, day_end) = aw_app::model::local_period_range(Some(&yesterday), "day");
