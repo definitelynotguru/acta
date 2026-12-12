@@ -1102,7 +1102,7 @@ pub(crate) fn category_edit_modal(
         .w_full()
         .gap(10.0)
         .px(16.0)
-        .py(14.0)
+        .py(16.0)
         .child(modal_input_group_text_field(
             format!("{key_prefix}-name"),
             tr("ui.categoryEditor.name"),
@@ -1187,7 +1187,7 @@ pub(crate) fn category_edit_modal(
                 field_options.push(key.clone());
             }
         }
-        let mut fields = row().w_full().center_y().gap(12.0);
+        let mut fields = row().w_full().center_y().flex_wrap().gap(16.0);
         for field in field_options {
             let selected = editor.edit_match_fields.iter().any(|key| key == &field);
             fields = fields.child(
@@ -4170,6 +4170,19 @@ mod tests {
             control.border_color,
             Some(crate::theme::theme(false).success)
         );
+    }
+
+    #[test]
+    fn settings_category_modal_enter_on_select_does_not_submit() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        rt.click("settings-category-create-parent-trigger");
+        rt.frame(0.016);
+        rt.key(modal_key_event(rune::Key::Enter));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("settings-category-modal").is_some());
     }
 
     #[test]
