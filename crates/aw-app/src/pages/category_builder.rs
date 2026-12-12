@@ -794,6 +794,161 @@ fn close_append_modal(s: &mut AppState) {
     s.pages.category_builder.append_open = None;
 }
 
+/// Window-level Category Builder modals. Keeping these out of the page's
+/// in-flow layout lets their fixed scrim cover the whole window like
+/// Bootstrap's viewport-fixed modal instead of only the settings card.
+pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let locale = locale.as_str();
+    let tr = |key: &'static str| crate::i18n::tr(locale, key);
+    let st = &s.pages.category_builder;
+    if st.creating_word.is_none() && st.append_open.is_none() {
+        return None;
+    }
+    let kit = Kit::neutral(false);
+    let mut overlays = Vec::new();
+    let mut any = false;
+    let mut root =
+        col()
+            .key("category-builder-modal-root")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+
+    if st.creating_word.is_some() {
+        any = true;
+        root = root.child(category_edit_modal(
+            s,
+            t,
+            &kit,
+            &mut overlays,
+            "category-builder",
+            submit_create_rule,
+            cancel_create_rule,
+            cancel_create_rule,
+            create_rule_can_submit(st),
+        ));
+    }
+
+    if st.append_open.is_some() {
+        any = true;
+        let draft = st.append_draft.text.clone();
+        let draft_valid = valid_nonempty_rule_regex(&draft);
+        let mut options = col().w_full().gap(2.0);
+        for cat in sorted_category_select_entries(effective_classes(s)) {
+            let cat_label = cat.name.join(" > ");
+            let cat_key = category_path_key(&cat.name);
+            let selected = st.append_category.as_deref() == Some(cat_key.as_str());
+            options = options.child(
+                el().key(format!("append-modal-{cat_key}"))
+                    .role("button")
+                    .label(cat_label.clone())
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .w_full()
+                    .px(8.0)
+                    .py(5.0)
+                    .radius(3.0)
+                    .cursor(Cursor::Pointer)
+                    .fill(if selected { t.surface_muted } else { t.surface })
+                    .hover_fill(t.surface_muted)
+                    .child(text(cat_label).font(type_::body()).color(t.text))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.pages.category_builder.append_category = Some(cat_key.clone());
+                    }),
+            );
+        }
+        let mut body = col()
+            .w_full()
+            .gap(8.0)
+            .px(16.0)
+            .py(14.0)
+            .child(
+                text(tr("ui.categoryBuilder.rule"))
+                    .font(type_::label())
+                    .color(t.text_muted),
+            )
+            .child(options);
+        // Bootstrap renders the select's invalid feedback inside its form
+        // group, before the following word input and its pattern feedback.
+        if st.append_category.is_none() {
+            body = body.child(
+                text(tr("ui.categoryBuilder.categoryRequired"))
+                    .font(type_::small())
+                    .color(t.danger),
+            );
+        }
+        body = body.child(modal_text_field(
+            "category-builder-append-word",
+            tr("ui.categoryBuilder.word"),
+            &st.append_draft,
+            |s: &mut AppState| &mut s.pages.category_builder.append_draft,
+            Some(submit_append_rule),
+            t,
+        ));
+        if draft_valid {
+            body = body.child(
+                text(tr("ui.categoryBuilder.valid"))
+                    .font(type_::small())
+                    .color(t.success),
+            );
+            if regex_is_broad(&draft) {
+                body = body.child(
+                    text(tr("extraViews.categoryBuilder.tooBroad"))
+                        .font(type_::small())
+                        .color(t.warning),
+                );
+            }
+        } else {
+            body = body.child(
+                text(tr("extraViews.categoryBuilder.invalid"))
+                    .font(type_::small())
+                    .color(t.danger),
+            );
+        }
+        if !st.editor.status.is_empty() {
+            body = body.child(
+                text(st.editor.status.clone())
+                    .font(type_::small())
+                    .color(t.danger),
+            );
+        }
+        let buttons = row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .px(16.0)
+            .py(12.0)
+            .child(outline_button(
+                "append-modal-cancel".into(),
+                "Cancel",
+                t,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.category_builder.append_open = None;
+                },
+            ))
+            .child(primary_modal_button(
+                "append-modal-save".into(),
+                "OK",
+                t,
+                draft_valid && st.append_category.is_some(),
+                |s: &mut AppState, _tx: &mut Tx| submit_append_rule(s),
+            ));
+        root = root.child(modal_frame(
+            "category-builder",
+            tr("ui.categoryBuilder.appendRule"),
+            t,
+            body,
+            buttons,
+            close_append_modal,
+        ));
+    }
+
+    for overlay in overlays {
+        root = root.child(overlay);
+    }
+    any.then_some(root)
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let locale = locale.as_str();
@@ -1388,134 +1543,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             }
         }
         page = page.child(ignored_section);
-    }
-
-    if st.creating_word.is_some() {
-        page = page.child(category_edit_modal(
-            s,
-            t,
-            &kit,
-            &mut overlays,
-            "category-builder",
-            submit_create_rule,
-            cancel_create_rule,
-            cancel_create_rule,
-            create_rule_can_submit(st),
-        ));
-    }
-
-    if st.append_open.is_some() {
-        let draft = st.append_draft.text.clone();
-        let draft_valid = valid_nonempty_rule_regex(&draft);
-        let mut options = col().w_full().gap(2.0);
-        for cat in sorted_category_select_entries(effective_classes(s)) {
-            let cat_label = cat.name.join(" > ");
-            let cat_key = category_path_key(&cat.name);
-            let selected = st.append_category.as_deref() == Some(cat_key.as_str());
-            options = options.child(
-                el().key(format!("append-modal-{cat_key}"))
-                    .role("button")
-                    .label(cat_label.clone())
-                    .focusable(true)
-                    .focus_on_press()
-                    .press_on_return()
-                    .w_full()
-                    .px(8.0)
-                    .py(5.0)
-                    .radius(3.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(if selected { t.surface_muted } else { t.surface })
-                    .hover_fill(t.surface_muted)
-                    .child(text(cat_label).font(type_::body()).color(t.text))
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.category_builder.append_category = Some(cat_key.clone());
-                    }),
-            );
-        }
-        let mut body = col()
-            .w_full()
-            .gap(8.0)
-            .px(16.0)
-            .py(14.0)
-            .child(
-                text(tr("ui.categoryBuilder.rule"))
-                    .font(type_::label())
-                    .color(t.text_muted),
-            )
-            .child(options);
-        // Bootstrap renders the select's invalid feedback inside its form
-        // group, before the following word input and its pattern feedback.
-        if st.append_category.is_none() {
-            body = body.child(
-                text(tr("ui.categoryBuilder.categoryRequired"))
-                    .font(type_::small())
-                    .color(t.danger),
-            );
-        }
-        body = body.child(modal_text_field(
-            "category-builder-append-word",
-            tr("ui.categoryBuilder.word"),
-            &st.append_draft,
-            |s: &mut AppState| &mut s.pages.category_builder.append_draft,
-            Some(submit_append_rule),
-            t,
-        ));
-        if draft_valid {
-            body = body.child(
-                text(tr("ui.categoryBuilder.valid"))
-                    .font(type_::small())
-                    .color(t.success),
-            );
-            if regex_is_broad(&draft) {
-                body = body.child(
-                    text(tr("extraViews.categoryBuilder.tooBroad"))
-                        .font(type_::small())
-                        .color(t.warning),
-                );
-            }
-        } else {
-            body = body.child(
-                text(tr("extraViews.categoryBuilder.invalid"))
-                    .font(type_::small())
-                    .color(t.danger),
-            );
-        }
-        if !st.editor.status.is_empty() {
-            body = body.child(
-                text(st.editor.status.clone())
-                    .font(type_::small())
-                    .color(t.danger),
-            );
-        }
-        let buttons = row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .px(16.0)
-            .py(12.0)
-            .child(outline_button(
-                "append-modal-cancel".into(),
-                "Cancel",
-                t,
-                |s: &mut AppState, _tx: &mut Tx| {
-                    s.pages.category_builder.append_open = None;
-                },
-            ))
-            .child(primary_modal_button(
-                "append-modal-save".into(),
-                "OK",
-                t,
-                draft_valid && st.append_category.is_some(),
-                |s: &mut AppState, _tx: &mut Tx| submit_append_rule(s),
-            ));
-        page = page.child(modal_frame(
-            "category-builder",
-            tr("ui.categoryBuilder.appendRule"),
-            t,
-            body,
-            buttons,
-            close_append_modal,
-        ));
     }
 
     for overlay in overlays {
@@ -2117,6 +2144,7 @@ mod tests {
 
     fn create_modal_runtime() -> rune::Runtime<AppState> {
         let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::CategoryBuilder;
         app.pages
             .settings
             .overrides
@@ -2124,7 +2152,9 @@ mod tests {
         open_create_rule_modal(&mut app, "child");
         rune::Runtime::new(
             app,
-            |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
             (900.0, 700.0),
             rune::Env::new(true, 1.0),
         )
@@ -2135,6 +2165,19 @@ mod tests {
             key,
             mods: rune::Mods::default(),
         }
+    }
+
+    #[test]
+    fn category_builder_create_modal_uses_upstream_top_margin() {
+        let mut rt = create_modal_runtime();
+        rt.frame(0.0);
+        let modal = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("category-builder-modal"))
+            .expect("create rule modal");
+        assert_eq!(modal.rect[1], 28.0);
+        assert!(modal.rect[2] <= 500.0);
     }
 
     #[test]

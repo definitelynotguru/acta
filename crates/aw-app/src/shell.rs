@@ -813,6 +813,11 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             overlays.push(modal);
         }
     }
+    if matches!(s.route, Route::CategoryBuilder) {
+        if let Some(modal) = crate::pages::category_builder::modal_overlay(s, t) {
+            overlays.push(modal);
+        }
+    }
     let kit = nav_kit();
     let frame = col()
         .key("app-shell")
