@@ -39,6 +39,8 @@ pub struct State {
     /// distinguishes the initial select-all-supported default from a deliberate
     /// empty selection.
     pub selected_hosts: Vec<String>,
+    /// Last non-Shift multi-select click target, matching the browser's range anchor.
+    pub host_selection_anchor: Option<String>,
     pub hosts_initialized: bool,
     /// Selected category paths. Selecting a parent includes its descendants in
     /// the query, exactly like upstream.
@@ -62,6 +64,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             selected_hosts: Vec::new(),
+            host_selection_anchor: None,
             hosts_initialized: false,
             selected_categories: vec![vec!["Work".into()]],
             break_minutes: 5,
@@ -448,15 +451,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let host_options: Vec<&'static str> = hosts
-        .iter()
-        .map(|h| Box::leak(h.clone().into_boxed_str()) as &'static str)
-        .collect();
-    let host_options = if host_options.is_empty() {
-        vec!["unknown"]
-    } else {
-        host_options
-    };
+    let host_options: Vec<String> = hosts.clone();
     let mut categories: Vec<Vec<String>> = vec![
         vec!["Work".into()],
         vec!["Comms".into()],
@@ -555,7 +550,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child({
                             let mut list = col().w_full();
                             for (index, host) in host_options.iter().enumerate() {
-                                let host_name = (*host).to_string();
+                                let row_options = host_options.clone();
+                                let host_name = host.clone();
                                 let selected = state.selected_hosts.iter().any(|h| h == &host_name);
                                 list = list.child(
                                     el().key(format!("work-host-{index}"))
@@ -574,17 +570,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                             t.surface
                                         })
                                         .cursor(rune::Cursor::Pointer)
-                                        .child(text(*host).font(type_::body()).color(t.text))
-                                        .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                                            let selected_hosts =
-                                                &mut s.pages.work_report.selected_hosts;
-                                            if let Some(position) =
-                                                selected_hosts.iter().position(|h| h == &host_name)
-                                            {
-                                                selected_hosts.remove(position);
-                                            } else {
-                                                selected_hosts.push(host_name.clone());
-                                            }
+                                        .child(text(host).font(type_::body()).color(t.text))
+                                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                                            let state = &mut s.pages.work_report;
+                                            productivity_ui::multiselect_click(
+                                                &row_options,
+                                                &mut state.selected_hosts,
+                                                &mut state.host_selection_anchor,
+                                                &host_name,
+                                                tx.mods().cmd,
+                                                tx.mods().shift,
+                                            );
                                         }),
                                 );
                             }
@@ -1041,6 +1037,74 @@ mod tests {
         }
         apply_result(&mut app, key, Ok(output(Vec::new())));
         assert!(app.pages.work_report.rows.is_empty());
+    }
+
+    #[test]
+    fn host_multiselect_clicks_match_browser_modifier_semantics() {
+        let options = || {
+            ["a", "b", "c", "d", "e"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let click = |selected: &mut Vec<String>,
+                     anchor: &mut Option<String>,
+                     value: &str,
+                     additive: bool,
+                     range: bool| {
+            super::productivity_ui::multiselect_click(
+                &options(),
+                selected,
+                anchor,
+                value,
+                additive,
+                range,
+            );
+        };
+        fn names(selected: &[String]) -> Vec<&str> {
+            selected.iter().map(String::as_str).collect()
+        }
+
+        let mut selected = Vec::new();
+        let mut anchor = None;
+        click(&mut selected, &mut anchor, "b", false, false);
+        assert_eq!(names(&selected), ["b"]);
+        click(&mut selected, &mut anchor, "d", false, false);
+        assert_eq!(names(&selected), ["d"]);
+
+        let mut selected = Vec::new();
+        let mut anchor = None;
+        click(&mut selected, &mut anchor, "b", false, false);
+        click(&mut selected, &mut anchor, "d", true, false);
+        click(&mut selected, &mut anchor, "c", true, false);
+        assert_eq!(names(&selected), ["b", "d", "c"]);
+        click(&mut selected, &mut anchor, "c", true, false);
+        assert_eq!(names(&selected), ["b", "d"]);
+
+        let mut selected = Vec::new();
+        let mut anchor = None;
+        click(&mut selected, &mut anchor, "b", false, false);
+        click(&mut selected, &mut anchor, "e", false, true);
+        assert_eq!(names(&selected), ["b", "c", "d", "e"]);
+        click(&mut selected, &mut anchor, "a", false, true);
+        assert_eq!(names(&selected), ["a", "b"]);
+
+        // With programmatically preselected options, Shift uses the first
+        // selected option as the initial browser anchor.
+        let mut selected = options();
+        let mut anchor = None;
+        click(&mut selected, &mut anchor, "c", false, true);
+        assert_eq!(names(&selected), ["a", "b", "c"]);
+
+        // Additive deselection still moves the browser's range anchor.
+        let mut selected = Vec::new();
+        let mut anchor = None;
+        click(&mut selected, &mut anchor, "b", false, false);
+        click(&mut selected, &mut anchor, "d", true, false);
+        click(&mut selected, &mut anchor, "d", true, false);
+        assert_eq!(names(&selected), ["b"]);
+        click(&mut selected, &mut anchor, "a", false, true);
+        assert_eq!(names(&selected), ["a", "b", "c", "d"]);
     }
 
     #[test]

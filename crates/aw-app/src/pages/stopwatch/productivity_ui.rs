@@ -499,6 +499,55 @@ pub fn select_menu_fill_md(
     select_menu_fill_sized(key, value, 38.0, options, selected, t, on_pick)
 }
 
+/// Apply a browser-native `<select multiple>` click. `additive` is the
+/// platform primary modifier (Cmd on macOS, Ctrl elsewhere); `range` is Shift.
+/// The anchor follows plain and additive clicks, including additive deselection,
+/// but a range click with no explicit anchor starts at the first selected option when one exists.
+pub fn multiselect_click(
+    options: &[String],
+    selected: &mut Vec<String>,
+    anchor: &mut Option<String>,
+    value: &str,
+    additive: bool,
+    range: bool,
+) {
+    let Some(index) = options.iter().position(|option| option == value) else {
+        return;
+    };
+    if range {
+        if anchor.is_none() {
+            let initial_anchor = options
+                .iter()
+                .find(|option| selected.iter().any(|item| item == *option))
+                .map(String::as_str)
+                .unwrap_or(value);
+            *anchor = Some(initial_anchor.to_string());
+        }
+        let anchor_index = anchor
+            .as_ref()
+            .and_then(|anchor| options.iter().position(|option| option == anchor))
+            .unwrap_or(index);
+        let (start, end) = if anchor_index <= index {
+            (anchor_index, index)
+        } else {
+            (index, anchor_index)
+        };
+        selected.clear();
+        selected.extend(options[start..=end].iter().cloned());
+    } else if additive {
+        if let Some(position) = selected.iter().position(|item| item == value) {
+            selected.remove(position);
+        } else {
+            selected.push(value.to_string());
+        }
+        *anchor = Some(value.to_string());
+    } else {
+        selected.clear();
+        selected.push(value.to_string());
+        *anchor = Some(value.to_string());
+    }
+}
+
 pub fn small_heading(label: &'static str, t: AwTheme) -> El {
     let mut font = type_::body();
     font.weight = 700.0;

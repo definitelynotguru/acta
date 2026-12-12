@@ -44,6 +44,8 @@ struct BillingQueryInput {
 
 pub struct State {
     pub selected_hosts: Vec<String>,
+    /// Last non-Shift multi-select click target, matching the browser's range anchor.
+    pub host_selection_anchor: Option<String>,
     pub hosts_initialized: bool,
     pub date_range: usize,
     pub default_rate: TextEdit,
@@ -61,6 +63,7 @@ impl Default for State {
         let default_rate = TextEdit::new("0");
         Self {
             selected_hosts: Vec::new(),
+            host_selection_anchor: None,
             hosts_initialized: false,
             date_range: 0,
             default_rate,
@@ -392,15 +395,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let host_options: Vec<&'static str> = hosts
-        .iter()
-        .map(|h| Box::leak(h.clone().into_boxed_str()) as &'static str)
-        .collect();
-    let host_options = if host_options.is_empty() {
-        vec!["unknown"]
-    } else {
-        host_options
-    };
+    let host_options: Vec<String> = hosts.clone();
     let rows = state.rows.borrow().clone();
     let error = state.error.borrow().clone();
     let loading = *state.loading.borrow();
@@ -468,7 +463,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child({
                             let mut list = col().w_full();
                             for (index, host) in host_options.iter().enumerate() {
-                                let host_name = (*host).to_string();
+                                let row_options = host_options.clone();
+                                let host_name = host.clone();
                                 let selected = state.selected_hosts.iter().any(|h| h == &host_name);
                                 list = list.child(
                                     el().key(format!("billing-host-{index}"))
@@ -487,19 +483,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                             t.surface
                                         })
                                         .cursor(rune::Cursor::Pointer)
-                                        .child(text(*host).font(type_::body()).color(t.text))
-                                        .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                                        .child(text(host).font(type_::body()).color(t.text))
+                                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                                             {
-                                                let selected_hosts =
-                                                    &mut s.pages.billing.selected_hosts;
-                                                if let Some(position) = selected_hosts
-                                                    .iter()
-                                                    .position(|h| h == &host_name)
-                                                {
-                                                    selected_hosts.remove(position);
-                                                } else {
-                                                    selected_hosts.push(host_name.clone());
-                                                }
+                                                let state = &mut s.pages.billing;
+                                                productivity_ui::multiselect_click(
+                                                    &row_options,
+                                                    &mut state.selected_hosts,
+                                                    &mut state.host_selection_anchor,
+                                                    &host_name,
+                                                    tx.mods().cmd,
+                                                    tx.mods().shift,
+                                                );
                                             }
                                             cancel_pending_query(&mut s.pages.billing);
                                         }),
