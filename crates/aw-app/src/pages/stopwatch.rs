@@ -68,7 +68,7 @@ pub struct TickEntry {
 }
 
 pub(crate) type StopwatchEvents = (Vec<Event>, bool, bool);
-pub(crate) type StopwatchEventsAnswer = (usize, usize, Result<StopwatchEvents, String>);
+pub(crate) type StopwatchEventsAnswer = (usize, usize, bool, Result<StopwatchEvents, String>);
 type StopwatchMutationAnswer = (bool, Result<(), String>, Option<StopwatchEventsAnswer>);
 
 pub struct State {
@@ -83,6 +83,7 @@ pub struct State {
     pub requested_history_limit: Cell<usize>,
     pub refreshing: Cell<bool>,
     pub events_loader: Latest<StopwatchEventsAnswer>,
+    bucket_ready: Cell<bool>,
     pub has_more_running: Cell<bool>,
     pub has_more_history: Cell<bool>,
     pub edit: Option<StopwatchEdit>,
@@ -110,6 +111,7 @@ impl Default for State {
             requested_history_limit: Cell::new(100),
             refreshing: Cell::new(false),
             events_loader: Latest::default(),
+            bucket_ready: Cell::new(false),
             has_more_running: Cell::new(false),
             has_more_history: Cell::new(false),
             edit: None,
@@ -127,10 +129,13 @@ impl Default for State {
 
 fn ensure_bucket(server_url: &str) -> Result<(), String> {
     let client = client_for(server_url)?;
-    // The upstream uses ensureBucket: creation is idempotent from the UI's perspective,
-    // and an already-existing bucket is success rather than an error.
-    let _ = client.create_bucket_simple(BUCKET_ID, "general.stopwatch");
-    Ok(())
+    // aw-client-js ensureBucket treats only 304 Not Modified as success: the
+    // bucket already exists. Network and other server failures still reject.
+    match client.create_bucket_simple(BUCKET_ID, "general.stopwatch") {
+        Ok(()) => Ok(()),
+        Err(err) if err.status() == Some(reqwest::StatusCode::NOT_MODIFIED) => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 fn parse_event_list(value: serde_json::Value) -> Result<Vec<Event>, String> {
@@ -200,17 +205,30 @@ fn request_events(
     let state = &mut s.pages.stopwatch;
     state.refreshing.set(true);
     state.error.borrow_mut().clear();
+    let ensure_bucket_once = !state.bucket_ready.get();
     state.events_loader.request(
-        (s.server_url.clone(), action, running_limit, history_limit),
-        |(server_url, action, running_limit, history_limit)| {
-            let result = ensure_bucket(&server_url)
+        (
+            s.server_url.clone(),
+            action,
+            running_limit,
+            history_limit,
+            ensure_bucket_once,
+        ),
+        |(server_url, action, running_limit, history_limit, ensure_bucket_once)| {
+            let ensure_result = if ensure_bucket_once {
+                ensure_bucket(&server_url)
+            } else {
+                Ok(())
+            };
+            let bucket_ready = ensure_result.is_ok();
+            let result = ensure_result
                 .and_then(|_| match action {
                     StopwatchEventsAction::Refresh => Ok(()),
                     StopwatchEventsAction::Start(label) => start_timer(&server_url, label),
                     StopwatchEventsAction::Stop(event) => stop_timer(&server_url, &event),
                 })
                 .and_then(|_| query_events(&server_url, running_limit, history_limit));
-            (running_limit, history_limit, result)
+            (running_limit, history_limit, bucket_ready, result)
         },
     );
 }
@@ -232,7 +250,10 @@ pub(crate) fn ensure_events_loading(s: &mut AppState) {
 }
 
 pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) {
-    let (running_limit, history_limit, result) = answer;
+    let (running_limit, history_limit, bucket_ready, result) = answer;
+    if bucket_ready {
+        state.bucket_ready.set(true);
+    }
     match result {
         Ok((events, has_more_running, has_more_history)) => {
             *state.events.borrow_mut() = events;
@@ -259,7 +280,6 @@ fn start_from_input(s: &mut AppState) {
 }
 
 fn start_timer(server_url: &str, label: String) -> Result<(), String> {
-    ensure_bucket(server_url)?;
     let data = json!({ "running": true, "label": label })
         .as_object()
         .cloned()
@@ -534,6 +554,7 @@ fn start_edit_mutation(
                 (
                     running_limit,
                     history_limit,
+                    true,
                     query_events(&server_url, running_limit, history_limit),
                 )
             });
@@ -1627,12 +1648,13 @@ mod tests {
         let state = State::default();
         state.requested_running_limit.set(200);
         state.requested_history_limit.set(300);
-        apply_events_answer(&state, (200, 300, Ok((Vec::new(), true, false))));
+        apply_events_answer(&state, (200, 300, true, Ok((Vec::new(), true, false))));
         assert_eq!(state.running_limit.get(), 200);
         assert_eq!(state.history_limit.get(), 300);
         assert!(state.has_more_running.get());
         assert!(!state.has_more_history.get());
         assert!(!state.refreshing.get());
+        assert!(state.bucket_ready.get());
     }
 
     #[test]
