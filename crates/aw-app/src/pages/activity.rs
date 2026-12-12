@@ -1934,11 +1934,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let canonical_app_cat_events = query_events(core, "window", "app_cat_events");
     let canonical_title_events = query_events(core, "window", "title_events");
     let canonical_cat_events = query_events(core, "window", "cat_events");
-    let use_canonical = !canonical_cat_events.is_empty()
-        || !canonical_app_events.is_empty()
-        || !canonical_title_events.is_empty();
+    // A successful canonical query is authoritative even when every result
+    // array is empty (for example a category filter that matches nothing).
+    // Only a missing/failed window section uses the raw-event fallback.
+    let use_canonical = core.activity_query.get("window").is_some();
     let window_events = local_window_events;
-    let category_events = if use_canonical && !canonical_cat_events.is_empty() {
+    let category_events = if use_canonical {
         canonical_cat_events.clone()
     } else {
         window_events.clone()
@@ -1952,7 +1953,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(4);
     let categorized = categorize_events(&category_events, &classes);
-    let key_categorized = if use_canonical && !canonical_app_cat_events.is_empty() {
+    let key_categorized = if use_canonical {
         categorize_events(&canonical_app_cat_events, &classes)
     } else {
         categorize_events(&category_events, &classes)

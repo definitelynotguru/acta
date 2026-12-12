@@ -27,6 +27,188 @@ pub struct NotifyRow {
     pub positive: bool,
 }
 
+fn notify_row(label: &str, category: &str, thresholds: &str, positive: bool) -> NotifyRow {
+    NotifyRow {
+        label: TextEdit::new(label),
+        category: TextEdit::new(category),
+        thresholds: TextEdit::new(thresholds),
+        positive,
+    }
+}
+
+fn default_notify_rows() -> Vec<NotifyRow> {
+    vec![
+        notify_row("All", "All", "60, 240, 480", false),
+        notify_row("💼 Work", "Work", "60, 120, 240", true),
+    ]
+}
+
+fn parse_notify_thresholds(input: &str) -> Option<Vec<i64>> {
+    let mut values = Vec::new();
+    for part in input.split([',', '،']) {
+        let part = part.trim();
+        if part.is_empty() || !part.chars().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        let value = part.parse::<i64>().ok()?;
+        if value <= 0 {
+            return None;
+        }
+        values.push(value);
+    }
+    (!values.is_empty()).then_some(values)
+}
+
+fn valid_notify_alert(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let label_valid = object
+        .get("label")
+        .is_some_and(|label| label.is_string() || label.is_null());
+    let thresholds_valid = object
+        .get("thresholds_minutes")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .all(|minutes| minutes.as_i64().is_some_and(|minutes| minutes > 0))
+        });
+    object.get("category").is_some_and(Value::is_string)
+        && label_valid
+        && thresholds_valid
+        && object.get("positive").is_some_and(Value::is_boolean)
+}
+
+fn notify_row_from_dto(alert: &Value) -> NotifyRow {
+    notify_row(
+        alert.get("label").and_then(Value::as_str).unwrap_or(""),
+        alert.get("category").and_then(Value::as_str).unwrap_or(""),
+        &alert
+            .get("thresholds_minutes")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .map(|minutes| minutes.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default(),
+        alert
+            .get("positive")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    )
+}
+
+fn parse_notify_config(value: &Value) -> Option<(bool, Vec<NotifyRow>, Value)> {
+    if let Some(object) = value.as_object() {
+        let alerts = object.get("alerts")?.as_array()?;
+        if !alerts.iter().all(valid_notify_alert) {
+            return None;
+        }
+        for key in [
+            "hourly_checkins",
+            "new_day_greetings",
+            "server_monitoring",
+            "productivity_score",
+        ] {
+            if object.get(key).is_some_and(|value| !value.is_boolean()) {
+                return None;
+            }
+        }
+        if object.get("http_port").is_some_and(|value| {
+            value
+                .as_i64()
+                .is_none_or(|port| !(0..=65535).contains(&port))
+        }) {
+            return None;
+        }
+        let enabled = object
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return Some((
+            enabled,
+            alerts.iter().map(notify_row_from_dto).collect(),
+            value.clone(),
+        ));
+    }
+
+    // Android's brief legacy array schema is migrated to the canonical object
+    // shape exactly like upstream parseAwNotifyConfig.
+    let legacy = value.as_array()?;
+    let mut migrated = Vec::new();
+    for alert in legacy {
+        let category = alert.get("category");
+        let label = alert.get("label").and_then(Value::as_str);
+        let thresholds = alert.get("thresholdMinutes").and_then(Value::as_array);
+        let positive = alert.get("positive").and_then(Value::as_bool);
+        let (Some(label), Some(thresholds), Some(positive)) = (label, thresholds, positive) else {
+            return None;
+        };
+        if thresholds.is_empty()
+            || !thresholds
+                .iter()
+                .all(|minutes| minutes.as_i64().is_some_and(|minutes| minutes > 0))
+            || !(category.is_some_and(Value::is_string) || category.is_some_and(Value::is_null))
+        {
+            return None;
+        }
+        migrated.push(json!({
+            "category": category.and_then(Value::as_str).unwrap_or("All"),
+            "label": if label.is_empty() { Value::Null } else { json!(label) },
+            "thresholds_minutes": thresholds,
+            "positive": positive,
+        }));
+    }
+    let config = json!({ "alerts": migrated });
+    let rows = config
+        .get("alerts")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(notify_row_from_dto)
+        .collect();
+    Some((false, rows, config))
+}
+
+fn notify_payload(
+    config: Option<&Value>,
+    enabled: bool,
+    rows: &[NotifyRow],
+) -> Result<Value, &'static str> {
+    let mut payload = config
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let alerts = if enabled {
+        let mut alerts = Vec::new();
+        for row in rows {
+            let Some(thresholds) = parse_notify_thresholds(&row.thresholds.text) else {
+                return Err("Thresholds must be comma-separated positive whole minutes.");
+            };
+            alerts.push(json!({
+                "label": if row.label.text.trim().is_empty() { Value::Null } else { json!(row.label.text.trim()) },
+                "category": if row.category.text.trim().is_empty() { "All" } else { row.category.text.trim() },
+                "thresholds_minutes": thresholds,
+                "positive": row.positive,
+            }));
+        }
+        Value::Array(alerts)
+    } else {
+        config
+            .and_then(|config| config.get("alerts").cloned())
+            .unwrap_or_else(|| Value::Array(Vec::new()))
+    };
+    payload.insert("enabled".into(), json!(enabled));
+    payload.insert("alerts".into(), alerts);
+    Ok(Value::Object(payload))
+}
+
 pub struct State {
     /// Optimistic local copies of settings written this session; the server
     /// round-trip is async and the core reloads every ten seconds.
@@ -52,6 +234,10 @@ pub struct State {
     pub privacy_dirty: bool,
     pub privacy_status: String,
     pub notify_rows: Option<Vec<NotifyRow>>,
+    pub notify_enabled: bool,
+    /// Last parsed canonical config, including unknown aw-notify keys that
+    /// upstream preserves by spreading `config` into the save payload.
+    pub notify_config: Option<Value>,
     pub notify_status: String,
     pub supporter_status: String,
     /// Whether the inline Category Builder collapse is open, matching
@@ -91,6 +277,8 @@ impl Default for State {
             privacy_dirty: false,
             privacy_status: String::new(),
             notify_rows: None,
+            notify_enabled: false,
+            notify_config: None,
             notify_status: String::new(),
             supporter_status: String::new(),
             builder_open: false,
@@ -1829,44 +2017,121 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
     }
 
     let status = s.pages.settings.notify_status.clone();
-    let mut root = col().w_full().gap(10.0)
+    let enabled = s.pages.settings.notify_enabled;
+    let mut root = col()
+        .w_full()
+        .gap(10.0)
         .child(
-            text(crate::i18n::tr(&locale, "settings.notifications.alertsHelp"))
-                .font(type_::label())
-                .color(t.text_muted)
-                .w_full()
-                .wrap()
-                .on_mount(|s: &mut AppState, _tx: &mut Tx| {
-                    if s.pages.settings.notify_rows.is_some() {
-                        return;
-                    }
-                    let config = effective(s, "aw-notify");
-                    let mut rows = Vec::new();
-                    if let Some(alerts) = config.get("alerts").and_then(Value::as_array) {
-                        for alert in alerts {
-                            rows.push(NotifyRow {
-                                label: TextEdit::new(alert.get("label").and_then(Value::as_str).unwrap_or("")),
-                                category: TextEdit::new(alert.get("category").and_then(Value::as_str).unwrap_or("")),
-                                thresholds: TextEdit::new(
-                                    alert.get("thresholds_minutes")
-                                        .and_then(Value::as_array)
-                                        .map(|items| items.iter().filter_map(Value::as_i64).map(|n| n.to_string()).collect::<Vec<_>>().join(", "))
-                                        .unwrap_or_default(),
-                                ),
-                                positive: alert.get("positive").and_then(Value::as_bool).unwrap_or(false),
-                            });
-                        }
-                    }
-                    s.pages.settings.notify_rows = Some(rows);
-                }),
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(toggle_switch(
+                    "notify-enabled",
+                    enabled,
+                    t,
+                    |s: &mut AppState, _tx: &mut Tx| {
+                        s.pages.settings.notify_enabled = !s.pages.settings.notify_enabled;
+                    },
+                ))
+                .child(
+                    text(crate::i18n::tr(&locale, "extraViews.notifications.enabled"))
+                        .font(type_::body())
+                        .color(t.text),
+                )
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "extraViews.notifications.enabledHelp",
+                    ))
+                    .font(type_::label())
+                    .color(t.text_muted),
+                ),
         )
-        .child(list)
+        .on_mount(|s: &mut AppState, _tx: &mut Tx| {
+            if s.pages.settings.notify_rows.is_some() {
+                return;
+            }
+            let config = effective(s, "aw-notify");
+            if config.is_null() || config.as_str().is_some_and(str::is_empty) {
+                s.pages.settings.notify_rows = Some(default_notify_rows());
+                s.pages.settings.notify_enabled = false;
+                s.pages.settings.notify_config = Some(json!({}));
+                return;
+            }
+            if let Some((enabled, rows, config)) = parse_notify_config(&config) {
+                s.pages.settings.notify_rows = Some(rows);
+                s.pages.settings.notify_enabled = enabled;
+                s.pages.settings.notify_config = Some(config);
+            } else {
+                let locale = crate::effective_locale(s);
+                s.pages.settings.notify_rows = Some(Vec::new());
+                s.pages.settings.notify_enabled = false;
+                s.pages.settings.notify_config = None;
+                s.pages.settings.notify_status = crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "settings.notifications.loadFailed"),
+                    &[(
+                        "error",
+                        "The saved aw-notify setting has an unsupported format.",
+                    )],
+                )
+                .to_string();
+            }
+        });
+
+    let save_button = el()
+        .key("notify-save")
+        .cursor(Cursor::Pointer)
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(4.0)
+        .fill(t.primary)
         .child(
-            row().gap(8.0)
+            text(crate::i18n::tr(&locale, "common.save"))
+                .font(type_::label())
+                .color(Color::WHITE),
+        )
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            let Some(rows) = &s.pages.settings.notify_rows else {
+                return;
+            };
+            let enabled = s.pages.settings.notify_enabled;
+            match notify_payload(s.pages.settings.notify_config.as_ref(), enabled, rows) {
+                Ok(payload) => {
+                    s.pages.settings.notify_config = Some(payload.clone());
+                    write_setting(s, "aw-notify", payload);
+                    let locale = crate::effective_locale(s);
+                    s.pages.settings.notify_status =
+                        crate::i18n::tr(&locale, "settings.notifications.saved").into();
+                }
+                Err(error) => {
+                    s.pages.settings.notify_status = error.into();
+                }
+            }
+        });
+
+    if enabled {
+        root = root.child(
+            text(crate::i18n::tr(
+                &locale,
+                "settings.notifications.alertsHelp",
+            ))
+            .font(type_::label())
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
+        );
+        root = root.child(list);
+        root = root.child(
+            row()
+                .gap(8.0)
                 .child(
                     el().key("notify-add")
                         .cursor(Cursor::Pointer)
-                        .h(28.0).px(10.0).center().radius(4.0)
+                        .h(28.0)
+                        .px(10.0)
+                        .center()
+                        .radius(4.0)
                         .border(1.0, t.border)
                         .child(
                             text(format!(
@@ -1878,61 +2143,15 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         )
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             if let Some(rows) = &mut s.pages.settings.notify_rows {
-                                rows.push(NotifyRow {
-                                    label: TextEdit::new(""),
-                                    category: TextEdit::new(""),
-                                    thresholds: TextEdit::new(""),
-                                    positive: false,
-                                });
+                                rows.push(notify_row("", "All", "60, 120", false));
                             }
                         }),
                 )
-                .child(
-                    el().key("notify-save")
-                        .cursor(Cursor::Pointer)
-                        .h(28.0).px(10.0).center().radius(4.0)
-                        .fill(t.primary)
-                        .child(text(crate::i18n::tr(&locale, "common.save")).font(type_::label()).color(Color::WHITE))
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            let Some(rows) = &s.pages.settings.notify_rows else { return };
-                            let mut alerts = Vec::new();
-                            for row in rows {
-                                let mut thresholds = Vec::new();
-                                let mut valid = true;
-                                for part in row.thresholds.text.split(',') {
-                                    let part = part.trim();
-                                    if part.is_empty() { continue; }
-                                    match part.parse::<i64>() {
-                                        Ok(minutes) if minutes > 0 => thresholds.push(json!(minutes)),
-                                        _ => {
-                                            valid = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if !valid {
-                                    let locale = crate::effective_locale(s);
-                                    s.pages.settings.notify_status = crate::i18n::tr(
-                                        &locale,
-                                        "settings.notifications.thresholdsInvalid",
-                                    )
-                                    .into();
-                                    return;
-                                }
-                                alerts.push(json!({
-                                    "label": row.label.text,
-                                    "category": if row.category.text.trim().is_empty() { "All".into() } else { row.category.text.trim().to_string() },
-                                    "thresholds_minutes": thresholds,
-                                    "positive": row.positive,
-                                }));
-                            }
-                            write_setting(s, "aw-notify", json!({ "alerts": alerts }));
-                            let locale = crate::effective_locale(s);
-                            s.pages.settings.notify_status =
-                                crate::i18n::tr(&locale, "settings.notifications.saved").into();
-                        }),
-                ),
+                .child(save_button),
         );
+    } else {
+        root = root.child(row().child(save_button));
+    }
     if !status.is_empty() {
         root = root.child(text(status).font(type_::label()).color(t.text_muted));
     }
@@ -3206,6 +3425,97 @@ mod tests {
         assert!(
             settled_y < 200.0,
             "builder section stayed offscreen at {settled_y}"
+        );
+    }
+    #[test]
+    fn notifications_initialize_enabled_config_and_render_alert_rows() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Notifications,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings["aw-notify"] = json!({
+            "enabled": true,
+            "alerts": [{"label":"Work","category":"Work","thresholds_minutes":[60],"positive":true}]
+        });
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| crate::view(s, cx),
+            (1000.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.state.pages.settings.notify_enabled);
+        assert!(rt.find("notify-enabled").is_some());
+        assert!(rt.find("notify-label-field-0").is_some());
+        assert_eq!(
+            rt.state.pages.settings.notify_rows.as_ref().unwrap()[0]
+                .label
+                .text,
+            "Work"
+        );
+    }
+
+    #[test]
+    fn notify_payload_preserves_unknown_keys_and_enabled_state() {
+        let config = json!({
+            "enabled": true,
+            "http_port": 57191,
+            "future": {"nested": true},
+            "alerts": [{"label":"Old","category":"All","thresholds_minutes":[60],"positive":false}]
+        });
+        let rows = vec![notify_row("  ", " ", "60، 120", true)];
+        let payload = notify_payload(Some(&config), true, &rows).expect("payload");
+        assert_eq!(payload["enabled"], json!(true));
+        assert_eq!(payload["http_port"], json!(57191));
+        assert_eq!(payload["future"], json!({"nested": true}));
+        assert_eq!(
+            payload["alerts"],
+            json!([{"label":null,"category":"All","thresholds_minutes":[60,120],"positive":true}])
+        );
+    }
+
+    #[test]
+    fn disabled_notify_save_uses_saved_alerts_and_ignores_invalid_hidden_edits() {
+        let config = json!({
+            "enabled": true,
+            "alerts": [{"label":"Saved","category":"Work","thresholds_minutes":[30],"positive":true}]
+        });
+        let rows = vec![notify_row("broken", "", "", false)];
+        let payload = notify_payload(Some(&config), false, &rows).expect("disabled save");
+        assert_eq!(payload["enabled"], json!(false));
+        assert_eq!(payload["alerts"], config["alerts"]);
+    }
+
+    #[test]
+    fn notify_thresholds_match_upstream_validation() {
+        assert_eq!(
+            parse_notify_thresholds("60, 120،240"),
+            Some(vec![60, 120, 240])
+        );
+        assert_eq!(parse_notify_thresholds(""), None);
+        assert_eq!(parse_notify_thresholds("60,"), None);
+        assert_eq!(parse_notify_thresholds("0"), None);
+        assert_eq!(parse_notify_thresholds("1.5"), None);
+    }
+
+    #[test]
+    fn legacy_notify_array_migrates_to_canonical_rows_and_config() {
+        let legacy = json!([{
+            "label":"", "category":null, "thresholdMinutes":[60,120], "positive":false
+        }]);
+        let (enabled, rows, config) = parse_notify_config(&legacy).expect("legacy parses");
+        assert!(!enabled);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].category.text, "All");
+        assert_eq!(rows[0].label.text, "");
+        assert_eq!(rows[0].thresholds.text, "60, 120");
+        assert_eq!(
+            config["alerts"],
+            json!([{"label":null,"category":"All","thresholds_minutes":[60,120],"positive":false}])
         );
     }
 }

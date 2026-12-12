@@ -408,12 +408,14 @@ pub(crate) fn apply_saved_event_to_cache(state: &mut State, bucket_id: &str, sav
 }
 
 /// Re-fetch the data families VisTimeline/Timeline invalidate after a save.
-/// Custom ranges use Timeline's independent bucket query; duration mode uses
-/// the shared core cache. Canonical category/AFK rows are invalidated in both
-/// modes.
+/// Both range modes use Timeline's independent exact-interval bucket query.
+/// Canonical category/AFK rows are invalidated in both modes.
 pub(crate) fn refresh_after_save(s: &mut AppState) {
     if s.pages.timeline.last_duration_mode {
         s.force_refresh = true;
+        if let Some((start, end)) = current_timeline_query_range(s) {
+            load_range_events(s, start, end);
+        }
     } else if let Some((start, end)) = s.pages.timeline.range_start.zip(s.pages.timeline.range_end)
     {
         load_range_events(s, start, end);
@@ -919,7 +921,7 @@ fn timeline_editor_modal(
 }
 
 fn effective_event_map<'a>(
-    core: &'a CoreData,
+    _core: &'a CoreData,
     state: &'a State,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -927,7 +929,8 @@ fn effective_event_map<'a>(
     if state.range_events_start == Some(start) && state.range_events_end == Some(end) {
         &state.range_events_by_bucket
     } else {
-        &core.events_by_bucket
+        static EMPTY: std::sync::OnceLock<HashMap<String, Vec<Event>>> = std::sync::OnceLock::new();
+        EMPTY.get_or_init(HashMap::new)
     }
 }
 
@@ -1310,7 +1313,7 @@ fn collect_rows(
     let mut rows = Vec::new();
     let mut total_events = 0usize;
     let empty_range_events = HashMap::new();
-    let events_by_bucket = if !s.last_duration_mode && s.range_events_loader.is_busy() {
+    let events_by_bucket = if s.range_events_loader.is_busy() {
         &empty_range_events
     } else {
         effective_event_map(core, s, start, end)
@@ -3156,6 +3159,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 |s, _| {
                     s.pages.timeline.last_duration_mode = true;
                     refresh_last_duration_range(s);
+                    if let Some((start, end)) = current_timeline_query_range(s) {
+                        load_range_events(s, start, end);
+                    }
                     load_timeline_server_queries(s);
                 },
             )
@@ -3193,6 +3199,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             if s.pages.timeline.last_duration_mode {
                 s.force_refresh = true;
                 refresh_last_duration_range(s);
+                if let Some((start, end)) = current_timeline_query_range(s) {
+                    load_range_events(s, start, end);
+                }
                 load_timeline_server_queries(s);
             } else if let Some((start, end)) = apply_timeline_range_inputs(&mut s.pages.timeline) {
                 // InputTimeInterval.refresh re-emits the current edited
@@ -3250,6 +3259,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         s.pages.timeline.pan_offset_seconds = 0.0;
                         s.pages.timeline.last_duration_mode = true;
                         refresh_last_duration_range(s);
+                        if let Some((start, end)) = current_timeline_query_range(s) {
+                            load_range_events(s, start, end);
+                        }
                         load_timeline_server_queries(s);
                     },
                 )
@@ -3637,6 +3649,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
         if s.pages.timeline.last_duration_mode {
             refresh_last_duration_range(s);
+        }
+        if let Some((start, end)) = current_timeline_query_range(s) {
+            load_range_events(s, start, end);
         }
         load_timeline_server_queries(s);
     })
@@ -4029,7 +4044,7 @@ mod tests {
     }
 
     #[test]
-    fn applied_custom_range_events_replace_shared_activity_cache_only_for_exact_range() {
+    fn unmatched_ranges_do_not_fall_back_to_shared_activity_cache() {
         let mut core = crate::fixtures::core_fixture();
         let bucket_id = "aw-watcher-window_oracle-host";
         let core_event = Event::new(
@@ -4065,11 +4080,8 @@ mod tests {
             events_from_map(exact, bucket_id)[0].duration,
             Duration::seconds(120)
         );
-        let fallback = effective_event_map(&core, &state, start, end - Duration::seconds(1));
-        assert_eq!(
-            events_from_map(fallback, bucket_id)[0].duration,
-            Duration::seconds(60)
-        );
+        let unmatched = effective_event_map(&core, &state, start, end - Duration::seconds(1));
+        assert!(events_from_map(unmatched, bucket_id).is_empty());
     }
 
     #[test]

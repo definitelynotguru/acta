@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::theme::awtype as type_;
@@ -37,6 +39,9 @@ pub struct State {
     pub(crate) copied_at: Option<Instant>,
     pub loader: Latest<(u64, Result<(String, String), String>)>,
     invocation_version: u64,
+    /// Live cancellation token read by the worker after aggregation but before
+    /// any provider request, matching upstream's post-aggregation currency check.
+    invocation_token: Arc<AtomicU64>,
     invocation_fingerprint: Option<u64>,
 }
 
@@ -88,6 +93,7 @@ impl Default for State {
             copied_at: None,
             loader: Latest::default(),
             invocation_version: 0,
+            invocation_token: Arc::new(AtomicU64::new(0)),
             invocation_fingerprint: None,
         }
     }
@@ -177,7 +183,9 @@ fn browser_buckets(core: &crate::model::CoreData, host: &str) -> (Vec<String>, b
         }
     }
     let fallback = direct.is_empty() && !unknown.is_empty();
-    direct.extend(unknown);
+    if fallback {
+        direct.extend(unknown);
+    }
     (direct, fallback)
 }
 
@@ -895,8 +903,15 @@ pub(crate) fn apply_result(
     state.loading.replace(false);
 }
 
+fn invocation_is_current(token: &AtomicU64, version: u64) -> bool {
+    token.load(Ordering::SeqCst) == version
+}
+
 fn invalidate(state: &mut State) {
     state.invocation_version = state.invocation_version.wrapping_add(1);
+    state
+        .invocation_token
+        .store(state.invocation_version, Ordering::SeqCst);
     state.error.borrow_mut().clear();
     state.response.borrow_mut().clear();
     state.aggregated.borrow_mut().clear();
@@ -956,6 +971,7 @@ fn generate(s: &mut AppState) {
             state.api_key.text.trim().to_string(),
             state.model.text.clone(),
             state.prompt.text.clone(),
+            Arc::clone(&state.invocation_token),
         )
     };
     s.pages.ai_summary.loading.replace(true);
@@ -973,6 +989,7 @@ fn generate(s: &mut AppState) {
             api_key,
             model,
             prompt_text,
+            invocation_token,
         )| {
             let result = build_context(
                 &core,
@@ -983,6 +1000,13 @@ fn generate(s: &mut AppState) {
                 exclude_private,
             )
             .and_then(|context| {
+                // Latest cannot interrupt a worker already aggregating. Before
+                // the privacy-sensitive provider dispatch, re-read the live
+                // invocation token just as upstream compares the serialized
+                // invocation after `buildContextText` resolves.
+                if !invocation_is_current(&invocation_token, version) {
+                    return Err("cancelled".into());
+                }
                 let prompt = format!("{}\n\n{}", prompt_text, context);
                 let response = call_llm(provider, &api_key, &model, &prompt)?;
                 Ok((context, response))
@@ -1662,6 +1686,45 @@ mod tests {
         apply_result(&mut state, 2, Ok(("context".into(), "response".into())));
         assert_eq!(*state.aggregated.borrow(), "context");
         assert_eq!(*state.response.borrow(), "response");
+    }
+
+    #[test]
+    fn unknown_browser_buckets_are_only_a_fallback_for_the_selected_host() {
+        let mut core = crate::fixtures::core_fixture();
+        let template = core.buckets.values().next().expect("bucket").clone();
+        let mut direct = template.clone();
+        direct.id = "aw-watcher-web_oracle-host".into();
+        direct._type = "web.tab.current".into();
+        direct.hostname = "oracle-host".into();
+        let mut unknown = template;
+        unknown.id = "aw-watcher-web_unknown".into();
+        unknown._type = "web.tab.current".into();
+        unknown.hostname = "unknown".into();
+        core.buckets.insert(direct.id.clone(), direct);
+        core.buckets.insert(unknown.id.clone(), unknown);
+
+        let (buckets, fallback) = super::browser_buckets(&core, "oracle-host");
+        assert_eq!(buckets, vec!["aw-watcher-web_oracle-host"]);
+        assert!(!fallback);
+
+        let (buckets, fallback) = super::browser_buckets(&core, "other-host");
+        assert_eq!(buckets, vec!["aw-watcher-web_unknown"]);
+        assert!(fallback);
+    }
+
+    #[test]
+    fn privacy_invalidation_revokes_provider_dispatch_token() {
+        let mut state = State::default();
+        let version = state.invocation_version;
+        assert!(super::invocation_is_current(
+            &state.invocation_token,
+            version
+        ));
+        super::invalidate(&mut state);
+        assert!(!super::invocation_is_current(
+            &state.invocation_token,
+            version
+        ));
     }
 
     #[test]

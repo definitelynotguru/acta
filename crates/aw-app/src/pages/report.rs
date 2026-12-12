@@ -12,7 +12,7 @@ use rune_kit::Spinner;
 use serde_json::json;
 
 use crate::AppState;
-use crate::api::{client_for, local_day_range};
+use crate::api::client_for;
 use crate::model::{data_string, event_seconds};
 use crate::pages::query::controls::{
     AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, small_button, small_secondary_button,
@@ -82,11 +82,17 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let today = Local::now().date_naive();
+        let yesterday = (today - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let tomorrow = (today + chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
         Self {
             pattern: TextEdit::default(),
-            start: { TextEdit::new(today.clone()) },
-            end: { TextEdit::new(today) },
+            start: { TextEdit::new(yesterday) },
+            end: { TextEdit::new(tomorrow) },
             show_options: false,
             filter_afk: true,
             host_index: 0,
@@ -117,13 +123,11 @@ impl Default for State {
     }
 }
 
-fn parse_day(day: &str, end: bool) -> Option<chrono::DateTime<Utc>> {
+fn parse_day(day: &str, _end: bool) -> Option<chrono::DateTime<Utc>> {
     let date = NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d").ok()?;
-    let naive = if end {
-        date.and_hms_opt(23, 59, 59)?
-    } else {
-        date.and_hms_opt(0, 0, 0)?
-    };
+    // Browser date inputs hand moment() a plain `YYYY-MM-DD` string, which is
+    // local midnight for both endpoints. The stop date is therefore exclusive.
+    let naive = date.and_hms_opt(0, 0, 0)?;
     Some(
         Local
             .from_local_datetime(&naive)
@@ -226,11 +230,15 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
     let Some((window_bucket, afk_bucket)) = host_buckets(core, &host) else {
         return Err(crate::i18n::tr(&locale, "report.noWindowBucket").into());
     };
-    let (fallback_start, fallback_end) = local_day_range(Local::now());
-    let start = parse_day(&state.start.text, false).unwrap_or(fallback_start);
-    let end = parse_day(&state.end.text, true).unwrap_or(fallback_end);
+    let invalid_period = || "Report end must be after its start.".to_string();
+    let (Some(start), Some(end)) = (
+        parse_day(&state.start.text, false),
+        parse_day(&state.end.text, true),
+    ) else {
+        return Err(invalid_period());
+    };
     if end <= start {
-        return Err("Report end must be after its start.".into());
+        return Err(invalid_period());
     }
     // `SelectCategoriesOrPattern` either emits the custom regex as a synthetic
     // `searched` category, or emits every selected category plus descendants
@@ -2728,10 +2736,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 mod tests {
     use super::{
         apply_result, assign_visible_timeline_lanes, category_csv_value, csv_cell,
-        current_input_key, pan_window, prepare_report, report_chart_buckets, report_chart_datasets,
-        report_csv, report_event_color, report_events_json, report_friendly_event_time,
-        report_timeline_items, report_timeline_window_extent, report_title_attr, upstream_darken,
-        zoom_window,
+        current_input_key, pan_window, parse_day, prepare_report, report_chart_buckets,
+        report_chart_datasets, report_csv, report_event_color, report_events_json,
+        report_friendly_event_time, report_timeline_items, report_timeline_window_extent,
+        report_title_attr, upstream_darken, zoom_window,
     };
     use aw_models::Event;
     use serde_json::json;
@@ -2933,6 +2941,40 @@ mod tests {
             .collect();
         assert!(names.contains(&vec!["Deep".to_string()]));
         assert!(names.contains(&vec!["Deep".to_string(), "Work".to_string()]));
+    }
+
+    #[test]
+    fn report_defaults_and_date_validation_match_query_options() {
+        let mut app = fixture_app();
+        let today = chrono::Local::now().date_naive();
+        assert_eq!(
+            app.pages.report.start.text,
+            (today - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string()
+        );
+        assert_eq!(
+            app.pages.report.end.text,
+            (today + chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string()
+        );
+
+        app.pages.report.mode_index = 1;
+        app.pages.report.pattern.replace_text("x");
+        app.pages.report.start.replace_text("2000-01-02");
+        app.pages.report.end.replace_text("2000-01-04");
+        let prepared = prepare_report(&app).expect("valid report");
+        assert_eq!(prepared.start, parse_day("2000-01-02", false).unwrap());
+        // HTML date input values are moment() dates at local midnight; the
+        // stop date is exclusive rather than nearly all of that day.
+        assert_eq!(prepared.end, parse_day("2000-01-04", false).unwrap());
+
+        app.pages.report.start.replace_text("not-a-date");
+        assert_eq!(
+            prepare_report(&app).unwrap_err(),
+            "Report end must be after its start."
+        );
     }
 
     #[test]
