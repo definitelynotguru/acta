@@ -20,9 +20,9 @@ Latest central results on this VM:
 
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
-- `cargo test --workspace`: **1342 passed, 0 failed, 16 ignored** across 40 test suites.
-- `cargo test -p aw-app --lib`: **499 passed, 0 failed**.
-- `cargo test -p aw-app --test embedded_server`: **18 passed, 0 failed**.
+- `cargo test --workspace`: **1385 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test -p aw-app --lib`: **535 passed, 0 failed**.
+- `cargo test -p aw-app --test embedded_server`: **19 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
 - `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
 - `make -C packaging validate`: passed; ShellCheck was unavailable, so the validator used `bash -n` plus its structural/package-layout checks.
@@ -48,7 +48,7 @@ cargo test -p aw-app --test performance -- --ignored --nocapture
 Latest local measurement on this VM, using 1000 inserted window events and one long not-AFK interval:
 
 ```text
-startup_ms=46.8 insert_1000_ms=21.5 canonical_query_mean_ms=4.8 shutdown_ms=0.6
+startup_ms=45.7 insert_1000_ms=26.4 canonical_query_mean_ms=5.2 shutdown_ms=0.6
 ```
 
 These are smoke baselines, not benchmark conclusions. They measure a small deterministic fixture through loopback HTTP with debug builds. Shutdown still prints upstream datastore-worker `RecvError` noise after the successful graceful close.
@@ -71,7 +71,7 @@ The oracle fixture seeds the same event set on 2026-12-10 and the current local 
 
 The comparison normalizes exact 2x retina Rune screenshots before pixel diffing. Pixel metrics are regression signals only; they do not prove content, interaction, accessibility, or state parity.
 
-Latest comparison after residual localization/category/settings/packaging integration, complete All-time loading, asynchronous CategoryBuilder settling, and explicit light-theme seeding:
+Latest comparison after the final depth-parity wave for Activity D3 visualizations, shared event-editor datetime behavior, report timelines, category runtime identity, and Home notifications:
 
 | Scene | Changed pixels | Mean channel error |
 |---|---:|---:|
@@ -79,8 +79,8 @@ Latest comparison after residual localization/category/settings/packaging integr
 | ai-summary | 11.75% | 8.77 |
 | alerts | 8.63% | 5.98 |
 | billing | 5.37% | 4.47 |
-| bucket-detail | 20.76% | 13.30 |
-| buckets | 16.26% | 7.87 |
+| bucket-detail | 20.77% | 13.31 |
+| buckets | 16.27% | 7.88 |
 | category-builder | 8.25% | 8.31 |
 | dev | 2.42% | 1.69 |
 | graph | 4.25% | 2.46 |
@@ -91,12 +91,12 @@ Latest comparison after residual localization/category/settings/packaging integr
 | search | 2.72% | 1.60 |
 | settings | 9.45% | 8.14 |
 | stopwatch | 4.16% | 3.50 |
-| timeline | 13.28% | 8.30 |
+| timeline | 11.38% | 6.59 |
 | timespiral | 5.78% | 3.83 |
 | trends | 9.61% | 7.12 |
 | work-report | 6.35% | 5.45 |
 
-Average changed pixels: **8.57%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/timeline/activity, mostly table density, exact icon geometry, wrapping, timeline geometry, and visualization details. Category Builder now settles to real uncategorized-word results instead of a transient loading state.
+Average changed pixels: **8.48%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail/buckets/activity/home/timeline, mostly intentional Acta branding, table density, exact icon geometry, wrapping, and browser-native rendering details. Category Builder settles to real uncategorized-word results instead of a transient loading state.
 
 After upgrading the pinned Rune revision to `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, a four-scene spot comparison (`home`, `activity`, `settings`, `timeline`) produced materially unchanged diffs: 11.60%, 13.89%, 9.45%, and 13.14% changed pixels respectively.
 
@@ -119,7 +119,7 @@ cargo build -p aw-server -p aw-watcher-window -p aw-watcher-afk -p aw-watcher-in
 python3 tools/runtime-smoke.py --seconds 12
 ```
 
-The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest result on this VM: passed. The server became ready; all three watcher buckets were created; AFK delivered 2 events, input delivered 1 event, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "ActivityWatch"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown. This is a short real-runtime smoke, not a long-running soak test or a cross-platform matrix.
+The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest result on this VM after the final depth-parity wave: passed. The server became ready; all three watcher buckets were created; AFK delivered 3 events, input delivered 2 events, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "ActivityWatch"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown. This is a short real-runtime smoke, not a long-running soak test or a cross-platform matrix.
 
 ## Recent shell/server validation
 
