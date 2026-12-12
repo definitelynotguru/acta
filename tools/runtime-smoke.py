@@ -47,14 +47,21 @@ def exe(name):
 
 def spawn(command, log_path):
     log = open(log_path, "wb")
-    return subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT), log
+    kwargs = {}
+    if os.name == "nt":
+        # A targeted CTRL_BREAK event requires each child to lead its own
+        # console process group. CTRL_C cannot be targeted this way on Windows.
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    return subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, **kwargs), log
 
 
 def stop_process(process, sig=None, timeout=8):
     if process.poll() is not None:
         return process.returncode
     try:
-        if sig is not None and os.name != "nt":
+        if sig is not None and os.name == "nt":
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        elif sig is not None:
             process.send_signal(sig)
         else:
             process.terminate()
@@ -112,6 +119,7 @@ def main():
         "watchers": {},
         "buckets": {},
         "passed": False,
+        "shutdown_method": "ctrl-break" if os.name == "nt" else "posix-signal",
     }
     if not result["server_ready"]:
         result["error"] = "server did not become ready"
@@ -192,7 +200,7 @@ def main():
     for name, process in reversed(processes):
         if process.poll() is None:
             result.setdefault("stopped_at_end", []).append(name)
-            stop_process(process, signal.SIGTERM if os.name != "nt" else None, timeout=5)
+            stop_process(process, signal.SIGTERM, timeout=5)
     for handle in handles:
         handle.close()
 

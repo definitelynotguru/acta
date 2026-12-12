@@ -60,6 +60,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "blo
 name = "query_cache"
 harness = false
 
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "1", features = ["rt", "signal"] }
+
 [target.'cfg(target_os="linux")'.dependencies]
 sd-notify = "0.4.2"
 

@@ -626,6 +626,23 @@ async fn main() -> Result<(), rocket::Error> {
     let _rocket = endpoints::build_rocket(server_state, config)
         .ignite()
         .await?;
+    #[cfg(target_os = "windows")]
+    {
+        // Rocket's built-in ctrl-c listener does not include CTRL+BREAK.
+        // Accepting CTRL+BREAK as well gives process supervisors a targeted
+        // graceful-shutdown path on Windows: CTRL+C cannot be directed to one
+        // CREATE_NEW_PROCESS_GROUP child without signaling the supervisor too.
+        let shutdown = _rocket.shutdown();
+        tokio::spawn(async move {
+            match tokio::signal::windows::ctrl_break() {
+                Ok(mut ctrl_break) => {
+                    ctrl_break.recv().await;
+                    shutdown.notify();
+                }
+                Err(err) => warn!("Could not install CTRL+BREAK handler: {err}"),
+            }
+        });
+    }
     #[cfg(target_os = "linux")]
     let _ = sd_notify::notify(true, &[NotifyState::Ready]);
     let launched = _rocket.launch().await;
