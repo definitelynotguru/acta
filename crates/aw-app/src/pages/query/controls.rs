@@ -178,6 +178,28 @@ pub fn small_button(
     .px(8.0)
 }
 
+/// Small `b-button` without an explicit variant: Bootstrap's solid secondary
+/// button, unlike the outline-dark buttons used for list pagination.
+pub fn small_secondary_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    button_impl(
+        key.into(),
+        label.into(),
+        ButtonKind::Secondary,
+        false,
+        t,
+        None,
+        type_::label(),
+        on_press,
+    )
+    .h(31.0)
+    .px(8.0)
+}
+
 pub fn alert(message: impl Into<String>, t: AwTheme) -> El {
     let bg = Color {
         r: t.danger.r,

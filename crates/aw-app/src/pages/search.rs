@@ -16,7 +16,7 @@ use crate::canonical_queries::{
 use crate::pages::query::controls::{
     AW_ANGLE_DOUBLE_DOWN, AW_ANGLE_DOUBLE_UP, AW_CALENDAR, AW_CLOCK, AW_SEARCH, AW_TAGS,
     ButtonKind, alert, checkbox, field_box_fill, form_label, icon_chip, large_icon_button,
-    localized_summary_chart, localized_timeline_chart, small_button,
+    localized_summary_chart, localized_timeline_chart, small_button, small_secondary_button,
 };
 use crate::pages::query::{
     date_value, event_friendly_duration, friendly_event_time, naive_date, parse_date_field,
@@ -514,7 +514,7 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
                     .color(t.text_muted),
                 )
                 .child(rune::spacer())
-                .child(small_button(
+                .child(small_secondary_button(
                     "search-expand-events",
                     crate::i18n::tr(
                         locale,

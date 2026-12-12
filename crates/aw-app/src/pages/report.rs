@@ -14,7 +14,9 @@ use serde_json::json;
 use crate::AppState;
 use crate::api::{client_for, local_day_range};
 use crate::model::{data_string, event_seconds};
-use crate::pages::query::controls::{AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, small_button};
+use crate::pages::query::controls::{
+    AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, small_button, small_secondary_button,
+};
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
 
@@ -2106,7 +2108,7 @@ fn report_event_list(events: &[serde_json::Value], state: &State, locale: &str, 
                     .color(t.text_muted)
                 })
                 .child(spacer())
-                .child(small_button(
+                .child(small_secondary_button(
                     "report-expand-events",
                     if state.event_list_expanded {
                         crate::i18n::tr(locale, "ui.eventList.condense")

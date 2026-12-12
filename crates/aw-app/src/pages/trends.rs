@@ -34,15 +34,15 @@ pub enum TrendSortKey {
 
 static SORT_NONE: Icon = Icon::svg(
     "sort-none",
-    r#"<svg viewBox="0 0 101 101"><path fill="black" opacity=".3" d="M51 1l25 23 24 22H1l25-22zM51 101l25-23 24-22H1l25 22z"/></svg>"#,
+    r#"<svg viewBox="0 0 101 101"><path fill="currentColor" opacity=".3" d="M51 1l25 23 24 22H1l25-22zM51 101l25-23 24-22H1l25 22z"/></svg>"#,
 );
 static SORT_ASC: Icon = Icon::svg(
     "sort-asc",
-    r#"<svg viewBox="0 0 101 101"><path fill="black" d="M51 1l25 23 24 22H1l25-22z"/><path fill="black" opacity=".3" d="M51 101l25-23 24-22H1l25 22z"/></svg>"#,
+    r#"<svg viewBox="0 0 101 101"><path fill="currentColor" d="M51 1l25 23 24 22H1l25-22z"/><path fill="currentColor" opacity=".3" d="M51 101l25-23 24-22H1l25 22z"/></svg>"#,
 );
 static SORT_DESC: Icon = Icon::svg(
     "sort-desc",
-    r#"<svg viewBox="0 0 101 101"><path fill="black" opacity=".3" d="M51 1l25 23 24 22H1l25-22z"/><path fill="black" d="M51 101l25-23 24-22H1l25 22z"/></svg>"#,
+    r#"<svg viewBox="0 0 101 101"><path fill="currentColor" opacity=".3" d="M51 1l25 23 24 22H1l25-22z"/><path fill="currentColor" d="M51 101l25-23 24-22H1l25 22z"/></svg>"#,
 );
 
 #[derive(Clone)]
@@ -732,7 +732,7 @@ fn sort_header(
     if !align_end {
         content = content.child(spacer());
     }
-    content = content.child(icon(glyph, 10.4));
+    content = content.child(icon(glyph, 10.4).color(t.text));
 
     let mut cell = el()
         .key(format!("trends-sort-{key}"))

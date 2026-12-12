@@ -19,7 +19,7 @@ use crate::theme::AwTheme;
 use controls::{
     AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, alert, button, editor_box, field_box,
     field_box_fill, form_label, icon_button, icon_chip, localized_summary_chart,
-    localized_timeline_chart, rgb_custom, rule, small_button,
+    localized_timeline_chart, rgb_custom, rule, small_button, small_secondary_button,
 };
 
 pub const DEFAULT_QUERY: &str = r#"afk_events = query_bucket(find_bucket("aw-watcher-afk_"));
@@ -914,7 +914,7 @@ fn event_list(
                     .color(t.text_muted),
                 )
                 .child(rune::spacer())
-                .child(small_button(
+                .child(small_secondary_button(
                     "query-expand-events",
                     crate::i18n::tr(
                         locale,
@@ -3212,6 +3212,25 @@ mod tests {
 
         assert!(s.pages.query.saved_query_pending);
     }
+    #[test]
+    fn expand_event_list_button_uses_upstream_solid_secondary_style() {
+        let app = AppState::new("http://server".into());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+            (1100.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let expand = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("query-expand-events"))
+            .expect("expand button");
+        assert_eq!(expand.fill, crate::theme::rgb(108, 117, 125));
+    }
+
     #[test]
     fn query_date_fields_follow_system_browser_locale_order() {
         fn mount(language: &str) -> rune::Runtime<AppState> {
