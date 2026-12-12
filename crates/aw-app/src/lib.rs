@@ -903,15 +903,32 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some((request, result)) = s.pages.buckets.export_loader.take() {
-        crate::pages::buckets::apply_export_answer(s, request, result, tx);
-        tx.instant();
-        changed = true;
+    let mut export_index = 0;
+    while export_index < s.pages.buckets.export_loaders.len() {
+        if let Some((request, result)) = s.pages.buckets.export_loaders[export_index].take() {
+            s.pages.buckets.export_loaders.remove(export_index);
+            crate::pages::buckets::apply_export_answer(s, request, result, tx);
+            tx.instant();
+            changed = true;
+        } else {
+            export_index += 1;
+        }
     }
-    if let Some((request, result)) = s.pages.buckets.export_write_loader.take() {
-        crate::pages::buckets::apply_export_write_answer(s, request, result);
-        tx.instant();
-        changed = true;
+    let mut export_write_index = 0;
+    while export_write_index < s.pages.buckets.export_write_loaders.len() {
+        if let Some((request, result)) =
+            s.pages.buckets.export_write_loaders[export_write_index].take()
+        {
+            s.pages
+                .buckets
+                .export_write_loaders
+                .remove(export_write_index);
+            crate::pages::buckets::apply_export_write_answer(s, request, result);
+            tx.instant();
+            changed = true;
+        } else {
+            export_write_index += 1;
+        }
     }
     if let Some((request, result)) = s.pages.buckets.import_loader.take() {
         crate::pages::buckets::apply_import_answer(s, request, result);
@@ -1065,8 +1082,16 @@ pub fn async_work_busy(s: &AppState) -> bool {
         || s.pages.report.loader.is_busy()
         || s.pages.work_report.loader.is_busy()
         || s.pages.billing.loader.is_busy()
-        || s.pages.buckets.export_loader.is_busy()
-        || s.pages.buckets.export_write_loader.is_busy()
+        || s.pages
+            .buckets
+            .export_loaders
+            .iter()
+            .any(rune::Latest::is_busy)
+        || s.pages
+            .buckets
+            .export_write_loaders
+            .iter()
+            .any(rune::Latest::is_busy)
         || s.pages.buckets.import_loader.is_busy()
         || s.pages.buckets.delete_loader.is_busy()
         || s.pages.buckets.validate_events_loader.is_busy()
@@ -1361,8 +1386,7 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages.report.loader.set_waker(waker.clone());
             s.pages.work_report.loader.set_waker(waker.clone());
             s.pages.billing.loader.set_waker(waker.clone());
-            s.pages.buckets.export_loader.set_waker(waker.clone());
-            s.pages.buckets.export_write_loader.set_waker(waker.clone());
+            s.pages.buckets.export_waker = Some(waker.clone());
             s.pages.buckets.import_loader.set_waker(waker.clone());
             s.pages.buckets.delete_loader.set_waker(waker.clone());
             s.pages

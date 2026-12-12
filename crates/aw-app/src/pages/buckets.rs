@@ -66,7 +66,6 @@ pub enum ExportKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportRequest {
-    pub generation: u64,
     pub server_url: String,
     pub kind: ExportKind,
     pub filename: String,
@@ -74,7 +73,6 @@ pub struct ExportRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportWriteRequest {
-    pub generation: u64,
     pub filename: String,
     pub path: PathBuf,
     pub contents: String,
@@ -172,21 +170,24 @@ pub struct State {
     pub import_waiting_refresh: Option<u64>,
     pub export_error: Option<String>,
     pub exporting: bool,
+    /// Count of independent export operations upstream tracks as
+    /// `export_inflight`; the card stays busy until every overlapping one ends.
+    pub export_inflight: usize,
     /// Transient notice after a file was written, e.g. `Exported aw-buckets-export.json`.
     pub notice: Option<String>,
     /// Background file read + server import. The answer carries the complete
     /// request so central polling can discard answers for superseded picks.
     pub import_loader: Latest<(ImportRequest, Result<(), String>)>,
-    /// Background server fetch of the raw export body. Those bytes are handed
-    /// to the save dialog only after this loader answers.
-    pub export_loader: Latest<(ExportRequest, Result<String, String>)>,
-    /// Background write of the generated export to the path chosen in the
-    /// save dialog.
-    pub export_write_loader: Latest<(ExportWriteRequest, Result<(), String>)>,
+    /// Independent background server fetches of raw export bodies. Unlike a
+    /// single `Latest`, every slot preserves an overlapping operation's answer.
+    pub export_loaders: Vec<Latest<(ExportRequest, Result<String, String>)>>,
+    /// Independent background writes started after each save dialog answer.
+    pub export_write_loaders: Vec<Latest<(ExportWriteRequest, Result<(), String>)>>,
+    /// App-loop waker copied onto dynamically created export slots.
+    pub export_waker: Option<rune::Waker>,
     /// Background single-bucket or host-wide delete.
     pub delete_loader: Latest<(DeleteRequest, DeleteAnswer)>,
     pub import_generation: u64,
-    pub export_generation: u64,
     pub delete_generation: u64,
     /// Identity of the modal selection. A deletion can outlive dismissal, so
     /// its late answer must not close or rewrite a freshly reopened selection.
@@ -1357,6 +1358,16 @@ fn bucket_row(s: &AppState, bucket: &Bucket, compact: bool, t: AwTheme) -> El {
         )))
 }
 
+fn begin_export_inflight(state: &mut State) {
+    state.export_inflight = state.export_inflight.saturating_add(1);
+    state.exporting = true;
+}
+
+fn finish_export_inflight(state: &mut State) {
+    state.export_inflight = state.export_inflight.saturating_sub(1);
+    state.exporting = state.export_inflight > 0;
+}
+
 fn next_generation(value: &mut u64) -> u64 {
     *value = value.wrapping_add(1);
     if *value == 0 {
@@ -1367,19 +1378,18 @@ fn next_generation(value: &mut u64) -> u64 {
 
 fn start_export(s: &mut AppState, filename: String, kind: ExportKind) {
     let state = &mut s.pages.buckets;
-    // Upstream counts overlapping exports rather than disabling per-bucket
-    // menu actions. `Latest` still makes the newest UI flow authoritative;
-    // true parallel response tracking is a central scheduler seam.
-    let generation = next_generation(&mut state.export_generation);
-    state.exporting = true;
+    begin_export_inflight(state);
     state.export_error = None;
     let request = ExportRequest {
-        generation,
         server_url: s.server_url.clone(),
         kind,
         filename,
     };
-    state.export_loader.request(request, |request| {
+    let loader = Latest::default();
+    if let Some(waker) = state.export_waker.clone() {
+        loader.set_waker(waker);
+    }
+    loader.request(request, |request| {
         let result = match &request.kind {
             ExportKind::AllJson => util::export_all_json(&request.server_url),
             ExportKind::BucketJson(bucket_id) => {
@@ -1391,19 +1401,23 @@ fn start_export(s: &mut AppState, filename: String, kind: ExportKind) {
         };
         (request, result)
     });
+    state.export_loaders.push(loader);
 }
 
 fn start_export_write(s: &mut AppState, request: ExportWriteRequest) {
-    s.pages
-        .buckets
-        .export_write_loader
-        .request(request, |request| {
-            let result = util::write_file(&request.path, &request.contents);
-            (request, result)
-        });
+    let state = &mut s.pages.buckets;
+    let loader = Latest::default();
+    if let Some(waker) = state.export_waker.clone() {
+        loader.set_waker(waker);
+    }
+    loader.request(request, |request| {
+        let result = util::write_file(&request.path, &request.contents);
+        (request, result)
+    });
+    state.export_write_loaders.push(loader);
 }
 
-/// Applies the export-generation answer on the UI thread. A successful answer
+/// Applies one export-fetch answer on the UI thread. A successful answer
 /// only opens the save dialog; the potentially large write itself is another
 /// `Latest` request started after the user picks a destination.
 pub(crate) fn apply_export_answer(
@@ -1412,49 +1426,39 @@ pub(crate) fn apply_export_answer(
     result: Result<String, String>,
     tx: &mut Tx,
 ) {
-    if request.generation != s.pages.buckets.export_generation {
-        return;
-    }
     let locale = crate::effective_locale(s);
     match result {
         Ok(contents) => {
             let filename = request.filename.clone();
-            let generation = request.generation;
             let options = rune::FileDialogOptions {
                 title: crate::i18n::tr(&locale, "common.export").into(),
                 file_name: Some(filename.clone()),
                 ..Default::default()
             };
-            tx.save_file(options, move |s: &mut AppState, answer, _tx| {
-                if s.pages.buckets.export_generation != generation {
-                    return;
+            tx.save_file(options, move |s: &mut AppState, answer, _tx| match answer {
+                Ok(Some(path)) => start_export_write(
+                    s,
+                    ExportWriteRequest {
+                        filename,
+                        path,
+                        contents,
+                    },
+                ),
+                Ok(None) => {
+                    finish_export_inflight(&mut s.pages.buckets);
                 }
-                match answer {
-                    Ok(Some(path)) => start_export_write(
-                        s,
-                        ExportWriteRequest {
-                            generation,
-                            filename,
-                            path,
-                            contents,
-                        },
-                    ),
-                    Ok(None) => {
-                        s.pages.buckets.exporting = false;
-                    }
-                    Err(err) => {
-                        let locale = crate::effective_locale(s);
-                        s.pages.buckets.exporting = false;
-                        s.pages.buckets.export_error = Some(crate::i18n::interpolate(
-                            crate::i18n::tr(&locale, "buckets.exportFailed"),
-                            &[("error", err.to_string().as_str())],
-                        ));
-                    }
+                Err(err) => {
+                    let locale = crate::effective_locale(s);
+                    finish_export_inflight(&mut s.pages.buckets);
+                    s.pages.buckets.export_error = Some(crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "buckets.exportFailed"),
+                        &[("error", err.to_string().as_str())],
+                    ));
                 }
             });
         }
         Err(err) => {
-            s.pages.buckets.exporting = false;
+            finish_export_inflight(&mut s.pages.buckets);
             s.pages.buckets.export_error = Some(crate::i18n::interpolate(
                 crate::i18n::tr(&locale, "buckets.exportFailed"),
                 &[("error", err.as_str())],
@@ -1468,10 +1472,7 @@ pub(crate) fn apply_export_write_answer(
     request: ExportWriteRequest,
     result: Result<(), String>,
 ) {
-    if request.generation != s.pages.buckets.export_generation {
-        return;
-    }
-    s.pages.buckets.exporting = false;
+    finish_export_inflight(&mut s.pages.buckets);
     match result {
         Ok(()) => {
             let locale = crate::effective_locale(s);
@@ -3651,30 +3652,44 @@ mod tests {
     }
 
     #[test]
-    fn stale_export_write_answer_is_discarded() {
+    fn export_inflight_tracks_overlapping_operations_independently() {
+        let mut state = State::default();
+        begin_export_inflight(&mut state);
+        begin_export_inflight(&mut state);
+
+        finish_export_inflight(&mut state);
+        assert!(state.exporting);
+        finish_export_inflight(&mut state);
+        assert!(!state.exporting);
+    }
+
+    #[test]
+    fn overlapping_export_write_answers_finish_independent_operations() {
         let mut s = AppState::default();
-        s.pages.buckets.export_generation = 2;
-        s.pages.buckets.exporting = true;
-        let request = ExportWriteRequest {
-            generation: 1,
-            filename: "old.json".into(),
-            path: PathBuf::from("old.json"),
+        begin_export_inflight(&mut s.pages.buckets);
+        begin_export_inflight(&mut s.pages.buckets);
+        let first = ExportWriteRequest {
+            filename: "first.json".into(),
+            path: PathBuf::from("first.json"),
+            contents: "{}".into(),
+        };
+        let second = ExportWriteRequest {
+            filename: "second.json".into(),
+            path: PathBuf::from("second.json"),
             contents: "{}".into(),
         };
 
-        apply_export_write_answer(&mut s, request, Ok(()));
-
+        apply_export_write_answer(&mut s, first, Ok(()));
         assert!(s.pages.buckets.exporting);
-        assert!(s.pages.buckets.notice.is_none());
+        apply_export_write_answer(&mut s, second, Ok(()));
+        assert!(!s.pages.buckets.exporting);
     }
 
     #[test]
     fn current_export_write_answer_preserves_notice_text() {
         let mut s = AppState::default();
-        s.pages.buckets.export_generation = 2;
-        s.pages.buckets.exporting = true;
+        begin_export_inflight(&mut s.pages.buckets);
         let request = ExportWriteRequest {
-            generation: 2,
             filename: "aw-buckets-export.json".into(),
             path: PathBuf::from("aw-buckets-export.json"),
             contents: "{}".into(),
