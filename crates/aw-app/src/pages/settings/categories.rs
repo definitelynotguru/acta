@@ -1472,10 +1472,9 @@ pub(crate) fn category_edit_modal(
         .gap(8.0)
         .px(16.0)
         .py(12.0)
-        .child(outline_button(
+        .child(secondary_modal_button(
             format!("{key_prefix}-cancel"),
             "Cancel",
-            t,
             move |s: &mut AppState, _tx: &mut Tx| cancel(s),
         ))
         .child(primary_modal_button(
@@ -2399,6 +2398,31 @@ pub(crate) fn outline_button(
     )
 }
 
+fn secondary_modal_button(
+    key: String,
+    label: impl Into<String>,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let fill = rgb(108, 117, 125);
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(38.0)
+        .px(12.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, fill)
+        .fill(fill)
+        .hover_fill(rgb(90, 98, 104))
+        .child(text(label).font(type_::body()).color(rgb(255, 255, 255)))
+        .on_press(on_press)
+}
+
 pub(crate) fn primary_modal_button(
     key: String,
     label: impl Into<String>,
@@ -2411,13 +2435,13 @@ pub(crate) fn primary_modal_button(
         .key(key)
         .role("button")
         .label(label.clone())
-        .h(31.0)
-        .px(8.0)
+        .h(38.0)
+        .px(12.0)
         .center()
         .radius(4.0)
         .border(1.0, t.primary)
         .fill(t.primary)
-        .child(text(label).font(type_::label()).color(rgb(255, 255, 255)));
+        .child(text(label).font(type_::body()).color(rgb(255, 255, 255)));
     if enabled {
         button
             .focusable(true)
@@ -2427,7 +2451,7 @@ pub(crate) fn primary_modal_button(
             .hover_fill(t.primary)
             .on_press(on_press)
     } else {
-        button.disabled(true)
+        button.opacity(0.65).disabled(true)
     }
 }
 
@@ -4081,6 +4105,32 @@ mod tests {
         assert!(color.starts_with('#'));
         assert_eq!(color.len(), 7);
         assert!(color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn settings_category_modal_footer_uses_bootstrap_default_buttons() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        for key in ["settings-category-cancel", "settings-category-save"] {
+            let button = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(button.rect[3], 38.0, "{key}");
+        }
+        let cancel = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-category-cancel"))
+            .expect("cancel button");
+        let save = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-category-save"))
+            .expect("save button");
+        assert_eq!(cancel.fill, crate::theme::rgb(108, 117, 125));
+        assert_eq!(save.fill, crate::theme::theme(false).primary);
     }
 
     #[test]
