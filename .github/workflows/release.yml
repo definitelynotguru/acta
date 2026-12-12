@@ -210,7 +210,9 @@ jobs:
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
-            libxkbcommon-dev
+            libxkbcommon-dev \
+            libfontconfig-dev \
+            libwayland-dev
 
       - name: Install Linux AppImage tooling
         if: runner.os == 'Linux'
