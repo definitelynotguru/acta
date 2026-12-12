@@ -1,4 +1,10 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use icu_calendar::{Date as IcuDate, Gregorian};
+use icu_datetime::{FixedCalendarDateTimeFormatter, fieldsets};
+use icu_locale::{Locale, locale};
 use rune::{Color, Cursor, El, Icon, TextEdit, Tx, col, el, icon, row, spacer, text, text_input};
 
 use crate::AppState;
@@ -12,6 +18,86 @@ pub(crate) static CLOCK: Icon = Icon::svg(
     "clock",
     r#"<svg viewBox="0 0 512 512"><path d="M256 8c137 0 248 111 248 248s-111 248-248 248-248-111-248-248 111-248 248-248zM313.1 358.1c5.4 3.9 12.9 2.7 16.8-2.6l28.2-38.8c3.9-5.4 2.8-12.9-2.6-16.8l-63.5-46.2v-137.7c0-6.6-5.4-12-12-12h-48c-6.6 0-12 5.4-12 12v168.3c0 3.8 1.8 7.4 4.9 9.7z" fill="currentColor"/></svg>"#,
 );
+
+type MonthFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::M>;
+type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::E>;
+
+thread_local! {
+    static MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> = RefCell::new(HashMap::new());
+    static WEEKDAY_FORMATTERS: RefCell<HashMap<String, WeekdayFormatter>> = RefCell::new(HashMap::new());
+}
+
+fn picker_locale(locale_tag: &str) -> Locale {
+    locale_tag.parse().unwrap_or_else(|_| locale!("en"))
+}
+
+fn capitalize_first(value: &str) -> String {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    first.to_uppercase().chain(chars).collect()
+}
+
+pub(crate) fn localized_month_name(month: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    MONTH_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) = MonthFormatter::try_new(locale.into(), fieldsets::M::long())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(month.year(), month.month() as u8, 1)
+                    .ok()
+                    .map(|date| capitalize_first(&formatter.format(&date).to_string()))
+            })
+            .unwrap_or_else(|| month.format("%B").to_string())
+    })
+}
+
+pub(crate) fn localized_weekday_names(locale_tag: &str) -> Vec<String> {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    WEEKDAY_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) = WeekdayFormatter::try_new(locale.into(), fieldsets::E::short())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        if let Some(formatter) = cache.get(&key) {
+            [
+                icu_calendar::types::Weekday::Monday,
+                icu_calendar::types::Weekday::Tuesday,
+                icu_calendar::types::Weekday::Wednesday,
+                icu_calendar::types::Weekday::Thursday,
+                icu_calendar::types::Weekday::Friday,
+                icu_calendar::types::Weekday::Saturday,
+                icu_calendar::types::Weekday::Sunday,
+            ]
+            .into_iter()
+            .map(|weekday| capitalize_first(&formatter.format(&weekday).to_string()))
+            .collect()
+        } else {
+            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        }
+    })
+}
+
+fn system_picker_locale() -> String {
+    rune::system_languages()
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "en".to_string())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorDateTimeField {
@@ -394,9 +480,13 @@ pub(crate) fn datetime_picker(
             ))
             .child(spacer())
             .child(
-                text(month.format("%B %Y").to_string())
-                    .font(rune::tok::TextStyle::new(14.0, 700.0))
-                    .color(t.text),
+                text(format!(
+                    "{} {}",
+                    localized_month_name(month, &system_picker_locale()),
+                    month.year()
+                ))
+                .font(rune::tok::TextStyle::new(14.0, 700.0))
+                .color(t.text),
             )
             .child(spacer())
             .child(picker_button(
@@ -410,11 +500,11 @@ pub(crate) fn datetime_picker(
     );
 
     // Luxon's weekdays are Monday-first, and the unset default locale makes
-    // upstream's weekstart fallback Monday-first too. Upstream localizes these
-    // names through the browser; the Rune approximation keeps English names.
-    const WEEKDAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    // upstream's weekstart fallback Monday-first too. The browser Intl data is
+    // matched here with ICU4X's standalone weekday names.
+    let weekday_names = localized_weekday_names(&system_picker_locale());
     let mut weekdays = row().w_full().px(6.0).pt(4.0);
-    for weekday in WEEKDAY_NAMES {
+    for weekday in weekday_names {
         weekdays = weekdays.child(
             el().w(45.0)
                 .center()
@@ -508,6 +598,25 @@ pub(crate) fn datetime_picker(
     }
     panel = panel.child(time_row);
     panel
+}
+
+#[cfg(test)]
+mod localization_tests {
+    use super::*;
+
+    #[test]
+    fn picker_names_follow_browser_intl_and_vue_datetime_capitalization() {
+        assert_eq!(
+            localized_month_name(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), "fr"),
+            "Janvier"
+        );
+        assert_eq!(
+            localized_month_name(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), "de-DE"),
+            "Januar"
+        );
+        assert_eq!(localized_weekday_names("fr")[0], "Lun.");
+        assert_eq!(localized_weekday_names("en-US")[0], "Mon");
+    }
 }
 
 #[cfg(test)]

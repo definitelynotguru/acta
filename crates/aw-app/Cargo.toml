@@ -24,6 +24,9 @@ serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
 iana-time-zone = "0.1"
+icu_calendar = "=2.4.0"
+icu_datetime = "=2.4.0"
+icu_locale = "=2.4.0"
 regex.workspace = true
 toml = "0.8"
 toml_edit = "0.22"
