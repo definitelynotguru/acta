@@ -70,6 +70,10 @@ pub struct State {
     pub poll_startup_evaluated: bool,
     pub startup_write_queue: Vec<StartupWriteInput>,
     pub startup_write_loader: Latest<StartupWriteAnswer>,
+    /// Component-local `isSaving` guards. Upstream ignores clicks while any
+    /// save for that notification component is still in flight.
+    pub release_saving: bool,
+    pub poll_saving: bool,
     /// Component-local upstream `isVisible` state. Mount-time writes latch
     /// these only after their POST succeeds; merely recomputing the stored
     /// deadline would hide the banner because the backoff has already advanced.
@@ -101,6 +105,8 @@ impl Default for State {
             poll_startup_evaluated: false,
             startup_write_queue: Vec::new(),
             startup_write_loader: Latest::default(),
+            release_saving: false,
+            poll_saving: false,
             release_visible: false,
             poll_visible: false,
             release_dismissed_session: false,
@@ -266,6 +272,22 @@ fn startup_write_effect(s: &AppState, key: &str, value: &Value) -> StartupWriteE
     }
 }
 
+fn set_component_saving(state: &mut State, key: &str, saving: bool) {
+    match key {
+        "newReleaseCheckData" => state.release_saving = saving,
+        "userSatisfactionPollData" => state.poll_saving = saving,
+        _ => {}
+    }
+}
+
+fn component_save_in_flight(state: &State, key: &str) -> bool {
+    match key {
+        "newReleaseCheckData" => state.release_saving,
+        "userSatisfactionPollData" => state.poll_saving,
+        _ => false,
+    }
+}
+
 fn enqueue_write(s: &mut AppState, key: &str, value: Value, effect: StartupWriteEffect) {
     let previous = s
         .core_ready()
@@ -273,6 +295,7 @@ fn enqueue_write(s: &mut AppState, key: &str, value: Value, effect: StartupWrite
     if let Load::Ready(core) = &mut s.core {
         upsert_settings_value(&mut core.settings, key, value.clone());
     }
+    set_component_saving(&mut s.pages.notifications, key, true);
     s.pages
         .notifications
         .startup_write_queue
@@ -351,6 +374,16 @@ fn apply_startup_write_effect(state: &mut State, effect: StartupWriteEffect) {
 /// the POST fails; only a successful POST may perform the component's visible
 /// transition (`isVisible = true`, follow-up alerts, and their equivalents).
 pub fn apply_startup_write_answer(s: &mut AppState, answer: StartupWriteAnswer) {
+    let key = answer.input.key.clone();
+    let more_for_key = s
+        .pages
+        .notifications
+        .startup_write_queue
+        .iter()
+        .any(|input| input.key == key);
+    if !more_for_key {
+        set_component_saving(&mut s.pages.notifications, &key, false);
+    }
     if answer.result.is_ok() {
         apply_startup_write_effect(&mut s.pages.notifications, answer.input.effect);
     } else if let Load::Ready(core) = &mut s.core {
@@ -898,7 +931,7 @@ fn persist_setting(
     value: Value,
     effect: StartupWriteEffect,
 ) -> bool {
-    if s.core_ready().is_none() {
+    if s.core_ready().is_none() || component_save_in_flight(&s.pages.notifications, key) {
         return false;
     }
     // Upstream awaits the POST before changing follow-up visibility, while the
@@ -1767,6 +1800,8 @@ mod tests {
             poll_startup_evaluated: false,
             startup_write_queue: Vec::new(),
             startup_write_loader: Latest::default(),
+            release_saving: false,
+            poll_saving: false,
             release_visible: false,
             poll_visible: false,
             release_dismissed_session: false,
@@ -1788,6 +1823,20 @@ mod tests {
         apply_startup_write_effect(&mut state, StartupWriteEffect::PollSubmittedPositive);
         assert!(!state.poll_visible);
         assert_eq!(state.poll_follow_up, PollFollowUp::Positive);
+    }
+
+    #[test]
+    fn poll_submit_is_ignored_while_its_settings_save_is_in_flight() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = Load::Ready(crate::fixtures::core_fixture());
+        app.pages.notifications.poll_rating = Some(8);
+
+        submit_poll(&mut app);
+        assert!(app.pages.notifications.startup_write_loader.is_busy());
+        submit_poll(&mut app);
+
+        assert!(app.pages.notifications.startup_write_queue.is_empty());
+        app.pages.notifications.startup_write_loader.cancel();
     }
 
     #[test]

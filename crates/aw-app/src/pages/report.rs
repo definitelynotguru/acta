@@ -153,7 +153,13 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
             afk = Some(bucket.id.clone());
         }
     }
-    Some((window?, afk.unwrap_or_default()))
+    // Upstream desktopBucketIds falls back to the conventional watcher id
+    // when no AFK bucket is loaded. The server then reports the missing bucket
+    // instead of AFK filtering being silently skipped.
+    Some((
+        window?,
+        afk.unwrap_or_else(|| format!("aw-watcher-afk_{host}")),
+    ))
 }
 
 fn input_key_with_core(s: &AppState, core: &crate::model::CoreData) -> Option<String> {
@@ -2975,6 +2981,21 @@ mod tests {
             prepare_report(&app).unwrap_err(),
             "Report end must be after its start."
         );
+    }
+
+    #[test]
+    fn missing_afk_bucket_uses_upstream_conventional_fallback_in_query() {
+        let mut app = fixture_app();
+        if let crate::model::Load::Ready(core) = &mut app.core {
+            core.buckets.retain(|_, bucket| bucket._type != "afkstatus");
+        }
+        app.pages.report.mode_index = 1;
+        app.pages.report.pattern.replace_text("x".to_string());
+
+        let prepared = prepare_report(&app).unwrap();
+
+        assert!(prepared.query.contains("aw-watcher-afk_oracle-host"));
+        assert!(prepared.query.contains("filter_period_intersect"));
     }
 
     #[test]

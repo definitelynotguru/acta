@@ -483,7 +483,7 @@ pub(crate) fn percent_decode(input: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
-fn encode_uri_component(input: &str) -> String {
+pub(crate) fn encode_uri_component(input: &str) -> String {
     let mut out = String::new();
     for byte in input.bytes() {
         let unreserved = byte.is_ascii_alphanumeric()

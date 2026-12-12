@@ -21,6 +21,12 @@ use productivity_ui::{alert, button, input, outline_button, select_menu};
 
 const DEFAULT_PROMPT: &str = "Based on the following activity data, provide a concise summary of how I spent my time. Highlight the main activities, identify focus areas, and suggest any observations about productivity patterns.";
 
+pub(crate) enum SummaryGeneration {
+    Success { context: String, response: String },
+    ProviderError { context: String, error: String },
+    Error(String),
+}
+
 pub struct State {
     pub host_index: usize,
     pub date_range: usize,
@@ -37,7 +43,7 @@ pub struct State {
     pub data_visible: bool,
     pub copied: bool,
     pub(crate) copied_at: Option<Instant>,
-    pub loader: Latest<(u64, Result<(String, String), String>)>,
+    pub loader: Latest<(u64, SummaryGeneration)>,
     invocation_version: u64,
     /// Live cancellation token read by the worker after aggregation but before
     /// any provider request, matching upstream's post-aggregation currency check.
@@ -144,6 +150,20 @@ fn checkbox_line(
             text("").font(rune::tok::TextStyle::new(10.0, 700.0))
         })
         .on_press(on_press)
+}
+
+fn desktop_hostnames(core: &crate::model::CoreData) -> Vec<String> {
+    let mut hosts = core
+        .buckets
+        .values()
+        .filter(|bucket| {
+            bucket._type == "currentwindow" && !bucket.id.starts_with("aw-watcher-android")
+        })
+        .map(|bucket| bucket.hostname.clone())
+        .collect::<Vec<_>>();
+    hosts.sort();
+    hosts.dedup();
+    hosts
 }
 
 fn window_bucket(core: &crate::model::CoreData, host: &str) -> Option<String> {
@@ -886,18 +906,21 @@ pub(crate) fn observe_invocation_inputs(state: &mut State, fingerprint: u64) -> 
     changed
 }
 
-pub(crate) fn apply_result(
-    state: &mut State,
-    version: u64,
-    result: Result<(String, String), String>,
-) {
+pub(crate) fn apply_result(state: &mut State, version: u64, result: SummaryGeneration) {
     if version == state.invocation_version {
         match result {
-            Ok((context, response)) => {
+            SummaryGeneration::Success { context, response } => {
                 *state.aggregated.borrow_mut() = context;
                 *state.response.borrow_mut() = response;
             }
-            Err(error) => *state.error.borrow_mut() = error,
+            SummaryGeneration::ProviderError { context, error } => {
+                // Upstream assigns aggregatedText immediately after aggregation,
+                // before awaiting the provider. A provider failure therefore
+                // still leaves the exact sent data available for inspection.
+                *state.aggregated.borrow_mut() = context;
+                *state.error.borrow_mut() = error;
+            }
+            SummaryGeneration::Error(error) => *state.error.borrow_mut() = error,
         }
     }
     state.loading.replace(false);
@@ -991,26 +1014,31 @@ fn generate(s: &mut AppState) {
             prompt_text,
             invocation_token,
         )| {
-            let result = build_context(
+            let result = match build_context(
                 &core,
                 &server_url,
                 &host,
                 days,
                 exclude_uncategorized,
                 exclude_private,
-            )
-            .and_then(|context| {
-                // Latest cannot interrupt a worker already aggregating. Before
-                // the privacy-sensitive provider dispatch, re-read the live
-                // invocation token just as upstream compares the serialized
-                // invocation after `buildContextText` resolves.
-                if !invocation_is_current(&invocation_token, version) {
-                    return Err("cancelled".into());
+            ) {
+                Err(error) => SummaryGeneration::Error(error),
+                Ok(context) => {
+                    // Latest cannot interrupt a worker already aggregating. Before
+                    // the privacy-sensitive provider dispatch, re-read the live
+                    // invocation token just as upstream compares the serialized
+                    // invocation after `buildContextText` resolves.
+                    if !invocation_is_current(&invocation_token, version) {
+                        SummaryGeneration::Error("cancelled".into())
+                    } else {
+                        let prompt = format!("{}\n\n{}", prompt_text, context);
+                        match call_llm(provider, &api_key, &model, &prompt) {
+                            Ok(response) => SummaryGeneration::Success { context, response },
+                            Err(error) => SummaryGeneration::ProviderError { context, error },
+                        }
+                    }
                 }
-                let prompt = format!("{}\n\n{}", prompt_text, context);
-                let response = call_llm(provider, &api_key, &model, &prompt)?;
-                Ok((context, response))
-            });
+            };
             (version, result)
         },
     );
@@ -1019,10 +1047,7 @@ fn generate(s: &mut AppState) {
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.ai_summary;
-    let hosts = s
-        .core_ready()
-        .map(|core| core.hostnames())
-        .unwrap_or_default();
+    let hosts = s.core_ready().map(desktop_hostnames).unwrap_or_default();
     let private = s
         .core_ready()
         .map(|core| private_categories(&core.settings))
@@ -1678,14 +1703,40 @@ mod tests {
         apply_result(
             &mut state,
             1,
-            Ok(("old context".into(), "old response".into())),
+            super::SummaryGeneration::Success {
+                context: "old context".into(),
+                response: "old response".into(),
+            },
         );
         assert!(state.aggregated.borrow().is_empty());
         assert!(state.response.borrow().is_empty());
 
-        apply_result(&mut state, 2, Ok(("context".into(), "response".into())));
+        apply_result(
+            &mut state,
+            2,
+            super::SummaryGeneration::Success {
+                context: "context".into(),
+                response: "response".into(),
+            },
+        );
         assert_eq!(*state.aggregated.borrow(), "context");
         assert_eq!(*state.response.borrow(), "response");
+    }
+
+    #[test]
+    fn provider_failure_preserves_the_exact_context_sent_to_the_llm() {
+        let mut state = State::default();
+        apply_result(
+            &mut state,
+            0,
+            super::SummaryGeneration::ProviderError {
+                context: "context already sent".into(),
+                error: "provider offline".into(),
+            },
+        );
+        assert_eq!(*state.aggregated.borrow(), "context already sent");
+        assert!(state.response.borrow().is_empty());
+        assert_eq!(*state.error.borrow(), "provider offline");
     }
 
     #[test]
@@ -1710,6 +1761,19 @@ mod tests {
         let (buckets, fallback) = super::browser_buckets(&core, "other-host");
         assert_eq!(buckets, vec!["aw-watcher-web_unknown"]);
         assert!(fallback);
+    }
+
+    #[test]
+    fn host_options_include_only_non_android_window_hosts() {
+        let mut core = crate::fixtures::core_fixture();
+        let template = core.buckets.values().next().expect("bucket").clone();
+        let mut android = template;
+        android.id = "aw-watcher-android_phone".into();
+        android._type = "currentwindow".into();
+        android.hostname = "phone".into();
+        core.buckets.insert(android.id.clone(), android);
+
+        assert_eq!(super::desktop_hostnames(&core), vec!["oracle-host"]);
     }
 
     #[test]

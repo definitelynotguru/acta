@@ -558,6 +558,26 @@ fn export_fingerprint(text: &str) -> u64 {
 /// back or reaffirm local state.
 pub(crate) fn apply_settings_write_answer(s: &mut AppState, answer: SettingWriteAnswer) {
     let input = answer.input;
+    if input.key == "aw-notify" {
+        let locale = crate::effective_locale(s);
+        let settings = &mut s.pages.settings;
+        settings.notify_saving = false;
+        match &answer.result {
+            Ok(()) => {
+                settings.notify_config = Some(input.value.clone());
+                settings.notify_success = true;
+                settings.notify_status.clear();
+            }
+            Err(err) => {
+                settings.notify_success = false;
+                settings.notify_status = crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "settings.notifications.saveFailed"),
+                    &[("error", err.as_str())],
+                )
+                .to_string();
+            }
+        }
+    }
     if s.pages
         .category_builder
         .editor

@@ -62,6 +62,10 @@ pub enum Route {
     },
 }
 
+fn encode_segment(segment: &str) -> String {
+    crate::model::encode_uri_component(segment)
+}
+
 impl Route {
     pub fn path(&self) -> String {
         match self {
@@ -73,18 +77,18 @@ impl Route {
                 view_id,
                 category,
             } => {
-                let mut path = format!("/activity/{host}");
+                let mut path = format!("/activity/{}", encode_segment(host));
                 if let Some(period) = period_length {
                     path.push('/');
-                    path.push_str(period);
+                    path.push_str(&encode_segment(period));
                 }
                 if let Some(date) = date {
                     path.push('/');
-                    path.push_str(date);
+                    path.push_str(&encode_segment(date));
                 }
                 if let Some(view) = view_id {
                     path.push_str("/view/");
-                    path.push_str(view);
+                    path.push_str(&encode_segment(view));
                 }
                 if let Some(category) = category {
                     path.push_str("?category=");
@@ -96,10 +100,10 @@ impl Route {
                 path
             }
             Self::Buckets => "/buckets".into(),
-            Self::Bucket { id } => format!("/buckets/{id}"),
+            Self::Bucket { id } => format!("/buckets/{}", encode_segment(id)),
             Self::Timeline => "/timeline".into(),
             Self::Trends { host: None } => "/trends".into(),
-            Self::Trends { host: Some(host) } => format!("/trends/{host}"),
+            Self::Trends { host: Some(host) } => format!("/trends/{}", encode_segment(host)),
             Self::Report => "/report".into(),
             Self::Query { query } => query.as_ref().map_or_else(
                 || "/query".into(),
@@ -322,6 +326,35 @@ mod tests {
             Route::Trends {
                 host: Some("host one".into())
             }
+        );
+    }
+
+    #[test]
+    fn activity_and_bucket_paths_percent_encode_dynamic_segments() {
+        assert_eq!(
+            Route::Activity {
+                host: "host one".into(),
+                period_length: None,
+                date: None,
+                view_id: Some("view one".into()),
+                category: None,
+            }
+            .path(),
+            "/activity/host%20one/view/view%20one"
+        );
+        assert_eq!(
+            Route::Bucket {
+                id: "bucket id".into()
+            }
+            .path(),
+            "/buckets/bucket%20id"
+        );
+        assert_eq!(
+            Route::Trends {
+                host: Some("host one".into())
+            }
+            .path(),
+            "/trends/host%20one"
         );
     }
 

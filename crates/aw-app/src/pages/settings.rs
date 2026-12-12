@@ -239,6 +239,8 @@ pub struct State {
     /// upstream preserves by spreading `config` into the save payload.
     pub notify_config: Option<Value>,
     pub notify_status: String,
+    pub notify_saving: bool,
+    pub notify_success: bool,
     pub supporter_status: String,
     /// Whether the inline Category Builder collapse is open, matching
     /// CategorizationSettings.builderOpen upstream.
@@ -280,6 +282,8 @@ impl Default for State {
             notify_enabled: false,
             notify_config: None,
             notify_status: String::new(),
+            notify_saving: false,
+            notify_success: false,
             supporter_status: String::new(),
             builder_open: false,
             builder_mounted: false,
@@ -2018,6 +2022,8 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
 
     let status = s.pages.settings.notify_status.clone();
     let enabled = s.pages.settings.notify_enabled;
+    let saving = s.pages.settings.notify_saving;
+    let success = s.pages.settings.notify_success;
     let mut root = col()
         .w_full()
         .gap(10.0)
@@ -2085,26 +2091,33 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
         .px(10.0)
         .center()
         .radius(4.0)
-        .fill(t.primary)
+        .fill(if saving { t.text_muted } else { t.primary })
         .child(
-            text(crate::i18n::tr(&locale, "common.save"))
-                .font(type_::label())
-                .color(Color::WHITE),
+            text(if saving {
+                crate::i18n::tr(&locale, "settings.notifications.saving")
+            } else {
+                crate::i18n::tr(&locale, "common.save")
+            })
+            .font(type_::label())
+            .color(Color::WHITE),
         )
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            if s.pages.settings.notify_saving {
+                return;
+            }
             let Some(rows) = &s.pages.settings.notify_rows else {
                 return;
             };
             let enabled = s.pages.settings.notify_enabled;
             match notify_payload(s.pages.settings.notify_config.as_ref(), enabled, rows) {
                 Ok(payload) => {
-                    s.pages.settings.notify_config = Some(payload.clone());
+                    s.pages.settings.notify_status.clear();
+                    s.pages.settings.notify_success = false;
+                    s.pages.settings.notify_saving = true;
                     write_setting(s, "aw-notify", payload);
-                    let locale = crate::effective_locale(s);
-                    s.pages.settings.notify_status =
-                        crate::i18n::tr(&locale, "settings.notifications.saved").into();
                 }
                 Err(error) => {
+                    s.pages.settings.notify_success = false;
                     s.pages.settings.notify_status = error.into();
                 }
             }
@@ -2152,8 +2165,15 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
     } else {
         root = root.child(row().child(save_button));
     }
+    if success {
+        root = root.child(
+            text(crate::i18n::tr(&locale, "settings.notifications.saved"))
+                .font(type_::label())
+                .color(t.success),
+        );
+    }
     if !status.is_empty() {
-        root = root.child(text(status).font(type_::label()).color(t.text_muted));
+        root = root.child(text(status).font(type_::label()).color(t.danger));
     }
     root
 }
@@ -3456,6 +3476,41 @@ mod tests {
                 .label
                 .text,
             "Work"
+        );
+    }
+
+    #[test]
+    fn failed_notify_save_replaces_stale_success_status() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.pages.settings.notify_status = "Settings saved.".into();
+        let input = categories::SettingWriteInput {
+            server_url: "http://server".into(),
+            key: "aw-notify".into(),
+            value: json!({"enabled": true, "alerts": []}),
+            additional_writes: Vec::new(),
+            editor_value: None,
+        };
+        categories::write_setting(&mut app, &input.key, input.value.clone());
+        app.pages
+            .category_builder
+            .editor
+            .settings_write_loader
+            .cancel();
+
+        categories::apply_settings_write_answer(
+            &mut app,
+            categories::SettingWriteAnswer {
+                input,
+                result: Err("offline".into()),
+            },
+        );
+
+        assert_ne!(app.pages.settings.notify_status, "Settings saved.");
+        assert!(
+            app.pages
+                .settings
+                .notify_status
+                .contains("Failed to save settings")
         );
     }
 

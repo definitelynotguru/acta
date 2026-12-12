@@ -453,18 +453,24 @@ fn calculate(s: &mut AppState) {
         return;
     }
     ensure_hosts_initialized(s);
-    let partial_hosts = s.core_ready().and_then(|core| {
-        let mut supported = Vec::new();
-        let mut unsupported = Vec::new();
-        for host in &s.pages.work_report.selected_hosts {
-            if host_buckets(core, host).is_some() {
-                supported.push(host.clone());
-            } else {
-                unsupported.push(host.clone());
+    let input_validation_pending = s.pages.work_report.selected_hosts.is_empty()
+        || s.pages.work_report.selected_categories.is_empty();
+    let partial_hosts = if input_validation_pending {
+        None
+    } else {
+        s.core_ready().and_then(|core| {
+            let mut supported = Vec::new();
+            let mut unsupported = Vec::new();
+            for host in &s.pages.work_report.selected_hosts {
+                if host_buckets(core, host).is_some() {
+                    supported.push(host.clone());
+                } else {
+                    unsupported.push(host.clone());
+                }
             }
-        }
-        (!unsupported.is_empty() && !supported.is_empty()).then_some((unsupported, supported))
-    });
+            (!unsupported.is_empty() && !supported.is_empty()).then_some((unsupported, supported))
+        })
+    };
     if let Some((unsupported, supported)) = partial_hosts {
         let locale = crate::effective_locale(s);
         crate::browser_alert(crate::i18n::interpolate(
@@ -1633,6 +1639,24 @@ mod tests {
         );
         assert_eq!(app.pages.work_report.selected_hosts, ["host-a"]);
         app.pages.work_report.loader.cancel();
+    }
+
+    #[test]
+    fn empty_category_validation_happens_before_trimming_unsupported_hosts() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(multi_host_core());
+        app.pages.work_report.hosts_initialized = true;
+        app.pages.work_report.selected_hosts = vec!["host-a".into(), "host-u".into()];
+        app.pages.work_report.selected_categories.clear();
+        let _ = crate::take_browser_alerts();
+
+        super::calculate(&mut app);
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Select at least one category."]
+        );
+        assert_eq!(app.pages.work_report.selected_hosts, ["host-a", "host-u"]);
     }
 
     #[test]
