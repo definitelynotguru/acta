@@ -1322,6 +1322,7 @@ fn run_aw_sync_command(
         // resolved by the shell rather than by aw-sync's own environment.
         command.env("AW_SYNC_LAST_REPORT", &plan.report_path);
     }
+    crate::process::hide_console_window(&mut command);
 
     let spawned_at = Utc::now();
     let mut child = command

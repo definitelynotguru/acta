@@ -1,4 +1,5 @@
 #![deny(unsafe_code)]
+#![windows_subsystem = "windows"]
 
 use aw_app::lifecycle::{ModuleManager, ModuleRunState, ModuleSnapshot, ModuleStatusEvent};
 use aw_app::{AppState, free_port, server, spec};

@@ -499,6 +499,7 @@ fn spawn_module(
             command.args(["--port", &server_port.to_string()]);
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::process::hide_console_window(&mut command);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -573,6 +574,7 @@ fn spawn_notify_module(
         }
         command.args(&args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::process::hide_console_window(&mut command);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -704,7 +706,9 @@ fn terminate_pid(pid: u32) {
 
 #[cfg(windows)]
 fn terminate_pid(pid: u32) {
-    let _ = Command::new("taskkill")
+    let mut command = Command::new("taskkill");
+    crate::process::hide_console_window(&mut command);
+    let _ = command
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .status();
 }

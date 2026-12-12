@@ -12,6 +12,7 @@ pub mod model;
 pub mod module_alert;
 pub mod pages;
 pub mod privacy;
+mod process;
 pub mod routes;
 pub mod server;
 pub mod shell;
