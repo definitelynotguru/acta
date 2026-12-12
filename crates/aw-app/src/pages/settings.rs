@@ -94,6 +94,25 @@ impl Default for State {
 // ---------------------------------------------------------------------------
 
 fn row_layout(title: impl Into<String>, help: impl Into<String>, control: El, t: AwTheme) -> El {
+    row_layout_with_title_margin(title, help, control, t, 0.0)
+}
+
+fn row_layout_h5mt(
+    title: impl Into<String>,
+    help: impl Into<String>,
+    control: El,
+    t: AwTheme,
+) -> El {
+    row_layout_with_title_margin(title, help, control, t, 4.0)
+}
+
+fn row_layout_with_title_margin(
+    title: impl Into<String>,
+    help: impl Into<String>,
+    control: El,
+    t: AwTheme,
+    title_margin: f32,
+) -> El {
     col()
         .w_full()
         .gap(3.0)
@@ -105,7 +124,8 @@ fn row_layout(title: impl Into<String>, help: impl Into<String>, control: El, t:
                 .child(
                     text(title.into())
                         .font(crate::theme::awtype::H5)
-                        .color(t.text),
+                        .color(t.text)
+                        .mt(title_margin),
                 )
                 .child(control),
         )
@@ -359,19 +379,19 @@ fn nested_input_row(label: &'static str, description: &'static str, control: El,
                 .center_y()
                 .child(
                     col()
-                        .w(210.0)
+                        .w(282.656)
                         .shrink()
-                        .child(text(label).font(type_::SMALL).color(t.text_muted).wrap()),
+                        .child(text(label).font(type_::LABEL).color(t.text_muted).wrap()),
                 )
                 .child(control),
         )
         .child(
-            row().w_full().child(spacer().w(210.0).h(0.0)).child(
+            row().w_full().child(spacer().w(282.656).h(0.0)).child(
                 text(description)
-                    .font(type_::SMALL)
+                    .font(type_::LABEL)
                     .color(t.text_muted)
                     .wrap()
-                    .w(445.0),
+                    .w(555.343),
             ),
         )
 }
@@ -784,14 +804,14 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
 
     let start_of_day_input = text_setting(
         "startOfDay",
-        110.0,
+        117.688,
         &st.in_start_of_day,
         effective_str(s, "startOfDay", "04:00"),
         s,
         t,
     );
     let start_of_day = el()
-        .w(110.0)
+        .w(117.688)
         .h(31.0)
         .child(start_of_day_input)
         .child(
@@ -803,7 +823,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         .child(
             rune::icon(&AW_CLOCK, 10.0)
                 .color(t.text_muted)
-                .absolute(91.0, 9.0),
+                .absolute(98.688, 9.0),
         );
 
     let week = effective_str(s, "startOfWeek", "Monday");
@@ -844,7 +864,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
 
     let granularity = text_setting(
         "timelineGroupGranularity",
-        126.0,
+        128.0,
         &st.in_granularity,
         format!(
             "{}",
@@ -916,42 +936,51 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     let mut section = col()
         .w_full()
         .gap(20.0)
-        .child(row_layout(
+        .child(row_layout_h5mt(
             crate::i18n::tr(&locale, "settings.language.title"),
             crate::i18n::tr(&locale, "settings.language.help"),
             language,
             t,
         ))
-        .child(row_layout(
+        .child(row_layout_h5mt(
             crate::i18n::tr(&locale, "settings.daystart.startOfDay"),
             crate::i18n::tr(&locale, "settings.daystart.startOfDayHelp"),
             start_of_day,
             t,
         ))
-        .child(row_layout(
-            crate::i18n::tr(&locale, "settings.daystart.startOfWeek"),
-            crate::i18n::tr(&locale, "settings.daystart.startOfWeekHelp"),
-            start_of_week,
-            t,
-        ))
+        .child(
+            row_layout_h5mt(
+                crate::i18n::tr(&locale, "settings.daystart.startOfWeek"),
+                crate::i18n::tr(&locale, "settings.daystart.startOfWeekHelp"),
+                start_of_week,
+                t,
+            )
+            .mt(-4.0),
+        )
         .child(row_layout(
             crate::i18n::tr(&locale, "settings.timelineDuration.title"),
             crate::i18n::tr(&locale, "settings.timelineDuration.help"),
             duration_select,
             t,
         ))
-        .child(row_layout(
-            crate::i18n::tr(&locale, "settings.timelineDuration.groupGranularity"),
-            crate::i18n::tr(&locale, "settings.timelineDuration.groupGranularityHelp"),
-            granularity,
-            t,
-        ))
-        .child(row_layout(
-            crate::i18n::tr(&locale, "settings.landingPage.title"),
-            crate::i18n::tr(&locale, "settings.landingPage.help"),
-            landing_select,
-            t,
-        ))
+        .child(
+            row_layout(
+                crate::i18n::tr(&locale, "settings.timelineDuration.groupGranularity"),
+                crate::i18n::tr(&locale, "settings.timelineDuration.groupGranularityHelp"),
+                granularity,
+                t,
+            )
+            .mt(-4.0),
+        )
+        .child(
+            row_layout_h5mt(
+                crate::i18n::tr(&locale, "settings.landingPage.title"),
+                crate::i18n::tr(&locale, "settings.landingPage.help"),
+                landing_select,
+                t,
+            )
+            .mt(3.0),
+        )
         .child(row_layout(
             crate::i18n::tr(&locale, "settings.uncategorizedHint.title"),
             crate::i18n::tr(&locale, "settings.uncategorizedHint.help"),
@@ -962,7 +991,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     if hint_enabled {
         let min_total = text_setting(
             "minTotal",
-            445.0,
+            555.343,
             &st.in_min_total,
             format!(
                 "{}",
@@ -977,7 +1006,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         );
         let min_share = text_setting(
             "minShare",
-            390.0,
+            500.343,
             &st.in_min_share,
             format!(
                 "{}",
@@ -1005,12 +1034,15 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
                 min_total,
                 t,
             ))
-            .child(nested_input_row(
-                crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumShare"),
-                crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumShareHelp"),
-                min_share_group,
-                t,
-            ));
+            .child(
+                nested_input_row(
+                    crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumShare"),
+                    crate::i18n::tr(&locale, "settings.uncategorizedHint.minimumShareHelp"),
+                    min_share_group,
+                    t,
+                )
+                .mt(-20.0),
+            );
     }
 
     // The pre-server-storage honor-system flag remains visible in the switch
@@ -1019,49 +1051,52 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         .get::<bool>("aw-supporter")
         .unwrap_or(false);
     let supporter = effective_bool(s, "supporter", false) || legacy_supporter;
-    section = section.child(row_layout(
-        crate::i18n::tr(&locale, "settings.supporter.title"),
-        crate::i18n::tr(&locale, "settings.supporter.help"),
-        toggle_switch(
-            "supporter",
-            supporter,
-            t,
-            |s: &mut AppState, _tx: &mut Tx| {
-                let current = effective_bool(s, "supporter", false)
-                    || rune::prefs::Prefs::open("net.activitywatch.rune")
-                        .get::<bool>("aw-supporter")
-                        .unwrap_or(false);
-                let next = !current;
-                let value = json!(next);
-                match crate::api::client_for(&s.server_url).and_then(|client| {
-                    client
-                        .set_setting("supporter", &value)
-                        .map_err(|err| err.to_string())
-                }) {
-                    Ok(()) => {
-                        s.pages.settings.overrides.insert("supporter".into(), value);
-                        // Retire the legacy affirmative flag only after the explicit
-                        // server choice is durable; false is equivalent to removal for
-                        // the legacy getter.
-                        {
-                            let _ = rune::prefs::Prefs::open("net.activitywatch.rune")
-                                .set("aw-supporter", &false);
+    section = section.child(
+        row_layout(
+            crate::i18n::tr(&locale, "settings.supporter.title"),
+            crate::i18n::tr(&locale, "settings.supporter.help"),
+            toggle_switch(
+                "supporter",
+                supporter,
+                t,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    let current = effective_bool(s, "supporter", false)
+                        || rune::prefs::Prefs::open("net.activitywatch.rune")
+                            .get::<bool>("aw-supporter")
+                            .unwrap_or(false);
+                    let next = !current;
+                    let value = json!(next);
+                    match crate::api::client_for(&s.server_url).and_then(|client| {
+                        client
+                            .set_setting("supporter", &value)
+                            .map_err(|err| err.to_string())
+                    }) {
+                        Ok(()) => {
+                            s.pages.settings.overrides.insert("supporter".into(), value);
+                            // Retire the legacy affirmative flag only after the explicit
+                            // server choice is durable; false is equivalent to removal for
+                            // the legacy getter.
+                            {
+                                let _ = rune::prefs::Prefs::open("net.activitywatch.rune")
+                                    .set("aw-supporter", &false);
+                            }
+                            s.pages.settings.supporter_status.clear();
                         }
-                        s.pages.settings.supporter_status.clear();
+                        Err(err) => {
+                            s.pages.settings.overrides.remove("supporter");
+                            let locale = crate::effective_locale(s);
+                            s.pages.settings.supporter_status = crate::i18n::interpolate(
+                                crate::i18n::tr(&locale, "settings.notifications.saveFailed"),
+                                &[("error", err.as_str())],
+                            );
+                        }
                     }
-                    Err(err) => {
-                        s.pages.settings.overrides.remove("supporter");
-                        let locale = crate::effective_locale(s);
-                        s.pages.settings.supporter_status = crate::i18n::interpolate(
-                            crate::i18n::tr(&locale, "settings.notifications.saveFailed"),
-                            &[("error", err.as_str())],
-                        );
-                    }
-                }
-            },
-        ),
-        t,
-    ));
+                },
+            ),
+            t,
+        )
+        .mt(2.0),
+    );
     if !s.pages.settings.supporter_status.is_empty() {
         section = section.child(
             text(s.pages.settings.supporter_status.clone())
@@ -1075,22 +1110,25 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     let release_enabled = nested(s, "newReleaseCheckData", "isEnabled")
         .as_bool()
         .unwrap_or(true);
-    section = section.child(row_layout(
-        crate::i18n::tr(&locale, "settings.releaseNotification.title"),
-        crate::i18n::tr(&locale, "settings.releaseNotification.help"),
-        toggle_switch(
-            "release-check",
-            release_enabled,
+    section = section.child(
+        row_layout(
+            crate::i18n::tr(&locale, "settings.releaseNotification.title"),
+            crate::i18n::tr(&locale, "settings.releaseNotification.help"),
+            toggle_switch(
+                "release-check",
+                release_enabled,
+                t,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    let current = nested(s, "newReleaseCheckData", "isEnabled")
+                        .as_bool()
+                        .unwrap_or(true);
+                    write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
+                },
+            ),
             t,
-            |s: &mut AppState, _tx: &mut Tx| {
-                let current = nested(s, "newReleaseCheckData", "isEnabled")
-                    .as_bool()
-                    .unwrap_or(true);
-                write_nested(s, "newReleaseCheckData", "isEnabled", json!(!current));
-            },
-        ),
-        t,
-    ));
+        )
+        .mt(3.0),
+    );
     section
         .child(crate::shell::divider(t).mt(4.0))
         .child(sync_settings_section(s, t))
@@ -2394,12 +2432,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .shrink()
         .min_w(0.0)
         .gap(20.0)
-        .child(
-            text(title)
-                .font(crate::theme::awtype::H4)
-                .color(t.text)
-                .mb(4.0),
-        );
+        .child(text(title).font(crate::theme::awtype::H4).color(t.text));
     if !help.is_empty() {
         section = section.child(
             text(help)
