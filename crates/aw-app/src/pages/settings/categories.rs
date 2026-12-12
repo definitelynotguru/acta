@@ -1051,6 +1051,10 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
         .unwrap_or_else(|| "default".into());
     let extras: std::collections::HashSet<String> = active_ids.iter().skip(1).cloned().collect();
     let open = editor.set_select_open;
+    let mut bold_label = type_::form_label();
+    bold_label.weight = 700.0;
+    let mut small_bold = type_::small();
+    small_bold.weight = 700.0;
 
     let mut select = col().w(220.0).child(
         el().key("category-set-select")
@@ -1132,7 +1136,7 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
                 &locale,
                 "settings.categorization.categorySet",
             ))
-            .font(type_::label())
+            .font(bold_label)
             .color(t.text),
         )
         .child(select)
@@ -1194,7 +1198,7 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
                 &locale,
                 "settings.categorization.alsoApply",
             ))
-            .font(type_::small())
+            .font(small_bold)
             .color(t.text),
         );
         for set in other_sets {
@@ -1433,6 +1437,7 @@ fn modal_input_group_text_field_inner(
     label: impl Into<String>,
     placeholder: Option<String>,
     validation_state: Option<bool>,
+    autofocus: bool,
     edit: &rune::TextEdit,
     access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
     on_enter: Option<fn(&mut AppState)>,
@@ -1448,6 +1453,9 @@ fn modal_input_group_text_field_inner(
         .on_edit(rune::edit_access(access));
     if let Some(placeholder) = placeholder {
         input = input.placeholder(placeholder, t.text_muted);
+    }
+    if autofocus {
+        input = input.autofocus();
     }
     if let Some(on_enter) = on_enter {
         input = input.on_input_key(move |s: &mut AppState, ev, _tx| {
@@ -1491,7 +1499,7 @@ fn modal_input_group_text_field(
     on_enter: Option<fn(&mut AppState)>,
     t: AwTheme,
 ) -> El {
-    modal_input_group_text_field_inner(key, label, None, None, edit, access, on_enter, t)
+    modal_input_group_text_field_inner(key, label, None, None, false, edit, access, on_enter, t)
 }
 
 /// Shared upstream `CategoryEditModal`. The editor state itself is already
@@ -1702,6 +1710,7 @@ pub(crate) fn category_edit_modal(
                     tr("settings.categorization.priority"),
                     Some(tr("settings.categorization.priorityDefault").into()),
                     priority_state,
+                    false,
                     &editor.edit_priority,
                     |s: &mut AppState| &mut s.pages.category_builder.editor.edit_priority,
                     Some(submit),
@@ -2084,6 +2093,11 @@ fn close_category_set_modal(s: &mut AppState) {
 
 fn submit_create_category_set(s: &mut AppState) {
     let name = s.pages.category_builder.editor.create_set_name.text.clone();
+    if name.trim().is_empty() {
+        // Bootstrap's prevented `@ok` handler simply keeps the modal open for
+        // an empty name; it does not show the duplicate-name alert.
+        return;
+    }
     if create_category_set(s, &name) {
         close_category_set_modal(s);
     } else {
@@ -2165,7 +2179,8 @@ pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
                     crate::i18n::tr(&locale, "settings.categorization.newSetNamePlaceholder")
                         .to_string(),
                 ),
-                Some(!editor.create_set_name.text.trim().is_empty()),
+                None,
+                true,
                 &editor.create_set_name,
                 |s: &mut AppState| &mut s.pages.category_builder.editor.create_set_name,
                 Some(submit_create_category_set),
