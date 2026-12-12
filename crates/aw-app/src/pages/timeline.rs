@@ -3732,6 +3732,13 @@ mod tests {
         );
         assert!(dialog.focusable);
         assert!(rt.find("timeline-edit-datetime-popup").is_none());
+        let start_shell = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-edit-start-datetime-shell"))
+            .expect("datetime input shell");
+        assert_eq!(start_shell.rect[2], 183.0);
+        assert_eq!(start_shell.rect[3], 30.0);
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);
         rt.pointer_up(20.0, 20.0);

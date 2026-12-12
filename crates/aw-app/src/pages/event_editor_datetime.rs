@@ -596,13 +596,15 @@ fn picker_button(
 }
 
 fn input_shell(child: El, width: f32, t: AwTheme) -> El {
+    // vue-datetime does not use a Bootstrap form-control class. This is the
+    // browser-native text input chrome: 2px inset border, square corners, and
+    // only 2px horizontal padding.
     el().w(width)
-        .h(31.0)
-        .px(6.0)
+        .h(30.0)
+        .px(2.0)
         .center_y()
-        .radius(4.0)
         .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218))
+        .border(2.0, rgb(118, 118, 118))
         .child(child)
 }
 
@@ -673,7 +675,9 @@ pub(crate) fn datetime_input_row(
                 .color(t.text)
                 .w(130.0),
         )
-        .child(input_shell(input, 296.0, t))
+        .child(
+            input_shell(input, 183.0, t).key(format!("{key_prefix}-{field_name}-datetime-shell")),
+        )
 }
 
 fn list_item(
