@@ -389,7 +389,9 @@ fn brand(t: AwTheme) -> El {
                 .ml(8.0),
         )
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
-            s.set_route(Route::Home);
+            // The upstream brand navigates to `/`, whose redirect re-reads the
+            // landing-page preference rather than always opening Home.
+            s.set_route(crate::cached_landing_route());
         })
 }
 

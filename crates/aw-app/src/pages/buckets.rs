@@ -1,5 +1,6 @@
 pub mod util;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::theme::awtype as type_;
@@ -99,6 +100,7 @@ pub enum DeleteRequest {
         server_url: String,
         hostname: String,
         bucket_ids: Vec<String>,
+        bucket_created: HashMap<String, Option<i64>>,
     },
 }
 
@@ -163,6 +165,8 @@ pub struct State {
     pub import_success: bool,
     pub import_error: Option<String>,
     pub importing: bool,
+    /// Name shown in the file control while an import selection is active.
+    pub import_file_name: Option<String>,
     pub export_error: Option<String>,
     pub exporting: bool,
     /// Transient notice after a file was written, e.g. `Exported aw-buckets-export.json`.
@@ -184,6 +188,10 @@ pub struct State {
     /// Identity of the modal selection. A deletion can outlive dismissal, so
     /// its late answer must not close or rewrite a freshly reopened selection.
     pub delete_host_selection_generation: u64,
+    /// Acknowledged bucket deletion incarnations, keyed by id with the source
+    /// `created` timestamp in milliseconds. This survives cancel/reopen just
+    /// like upstream's component-level reconciliation list.
+    pub delete_host_deleted_created: HashMap<String, Option<i64>>,
 
     // Development-only bucket validation/merge tools (upstream `aw-devonly`).
     pub bucket_tools_hidden: bool,
@@ -223,8 +231,31 @@ pub struct DeleteHost {
     pub selection_id: u64,
     pub hostname: String,
     pub bucket_ids: Vec<String>,
+    /// Source incarnation timestamps in milliseconds. A recreated bucket with
+    /// the same id is a different deletion target and must not be skipped.
+    pub bucket_created: HashMap<String, Option<i64>>,
     pub error: Option<String>,
     pub deleting: bool,
+}
+
+fn created_millis(bucket: &Bucket) -> Option<i64> {
+    bucket.created.map(|created| created.timestamp_millis())
+}
+
+fn select_host_buckets_for_delete(
+    candidates: Vec<(String, Option<i64>)>,
+    acknowledged: &HashMap<String, Option<i64>>,
+) -> Vec<String> {
+    candidates
+        .into_iter()
+        .filter(|(bucket_id, created)| {
+            acknowledged
+                .get(bucket_id)
+                .is_some_and(|acknowledged_created| acknowledged_created != created)
+                || !acknowledged.contains_key(bucket_id)
+        })
+        .map(|(bucket_id, _)| bucket_id)
+        .collect()
 }
 
 fn close_delete_modals(s: &mut AppState) {
@@ -1089,8 +1120,12 @@ fn device_card(
     // Host-level open menu (top right of the card)
     if state.open_menu.as_deref() == Some(host_menu_id.as_str()) {
         let host = device.hostname.clone();
-        let ids: Vec<String> = device.buckets.iter().map(|b| b.id.clone()).collect();
-        let bucket_count = ids.len();
+        let created: HashMap<String, Option<i64>> = device
+            .buckets
+            .iter()
+            .map(|bucket| (bucket.id.clone(), created_millis(bucket)))
+            .collect();
+        let bucket_count = device.buckets.len();
         let menu = menu_panel(
             format!("menu-host-{host}"),
             CARD_PAD + 28.0,
@@ -1106,10 +1141,19 @@ fn device_card(
                         s.pages.buckets.open_menu = None;
                         let selection_id =
                             next_generation(&mut s.pages.buckets.delete_host_selection_generation);
+                        let candidates: Vec<(String, Option<i64>)> = created
+                            .iter()
+                            .map(|(id, created)| (id.clone(), *created))
+                            .collect();
+                        let remaining_ids = select_host_buckets_for_delete(
+                            candidates,
+                            &s.pages.buckets.delete_host_deleted_created,
+                        );
                         s.pages.buckets.confirm_delete_host = Some(DeleteHost {
                             selection_id,
                             hostname: host.clone(),
-                            bucket_ids: ids.clone(),
+                            bucket_ids: remaining_ids,
+                            bucket_created: created.clone(),
                             error: None,
                             deleting: false,
                         });
@@ -1449,6 +1493,10 @@ fn import_file(s: &mut AppState, path: &std::path::Path) {
     // authority for malformed content rather than any local pre-validation.
     let generation = next_generation(&mut state.import_generation);
     state.importing = true;
+    state.import_file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
     state.import_success = false;
     state.import_error = None;
     let request = ImportRequest {
@@ -1486,6 +1534,7 @@ pub(crate) fn apply_import_answer(
     let locale = crate::effective_locale(s);
     let state = &mut s.pages.buckets;
     state.importing = false;
+    state.import_file_name = None;
     match result {
         Ok(()) => {
             state.import_success = true;
@@ -1563,7 +1612,7 @@ fn begin_delete_host(s: &mut AppState) {
     if s.pages.buckets.delete_loader.is_busy() {
         return;
     }
-    let (selection_id, hostname, bucket_ids) = {
+    let (selection_id, hostname, bucket_ids, bucket_created) = {
         let Some(selection) = s.pages.buckets.confirm_delete_host.as_mut() else {
             return;
         };
@@ -1573,6 +1622,7 @@ fn begin_delete_host(s: &mut AppState) {
             selection.selection_id,
             selection.hostname.clone(),
             selection.bucket_ids.clone(),
+            selection.bucket_created.clone(),
         )
     };
     let generation = next_generation(&mut s.pages.buckets.delete_generation);
@@ -1584,6 +1634,7 @@ fn begin_delete_host(s: &mut AppState) {
             server_url: s.server_url.clone(),
             hostname,
             bucket_ids,
+            bucket_created,
         },
     );
 }
@@ -1592,6 +1643,16 @@ pub(crate) fn apply_delete_answer(s: &mut AppState, request: DeleteRequest, answ
     // A delete that was superseded may already have reached the server. Its UI
     // answer is stale, but refreshing the catalogue is not a rollback.
     s.force_refresh = true;
+    if let (DeleteRequest::Host { bucket_created, .. }, DeleteAnswer::Host { deleted, .. }) =
+        (&request, &answer)
+    {
+        for bucket_id in deleted {
+            s.pages.buckets.delete_host_deleted_created.insert(
+                bucket_id.clone(),
+                bucket_created.get(bucket_id).copied().flatten(),
+            );
+        }
+    }
     if request.generation() != s.pages.buckets.delete_generation {
         return;
     }
@@ -2800,10 +2861,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .w_full()
                         .center_y()
                         .child(
-                            text(crate::i18n::tr(&locale, "buckets.importPlaceholder"))
-                                .font(type_::body())
-                                .color(t.text_muted)
-                                .pl(10.0),
+                            text(state.import_file_name.clone().unwrap_or_else(|| {
+                                crate::i18n::tr(&locale, "buckets.importPlaceholder").to_string()
+                            }))
+                            .font(type_::body())
+                            .color(if state.import_file_name.is_some() {
+                                t.text
+                            } else {
+                                t.text_muted
+                            })
+                            .pl(10.0),
                         )
                         .child(spacer())
                         .child(
@@ -2946,6 +3013,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             ),
                         )
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            if s.pages.buckets.exporting {
+                                return;
+                            }
                             start_export(
                                 s,
                                 "aw-buckets-export.json".to_string(),
@@ -3273,6 +3343,48 @@ mod tests {
     }
 
     #[test]
+    fn reopened_host_delete_selection_excludes_acknowledged_incarnations() {
+        let acknowledged = HashMap::from([("a".to_string(), Some(10))]);
+        let selected = select_host_buckets_for_delete(
+            vec![
+                ("a".to_string(), Some(10)),
+                ("b".to_string(), Some(20)),
+                ("c".to_string(), Some(30)),
+            ],
+            &acknowledged,
+        );
+        assert_eq!(selected, vec!["b".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn acknowledged_stale_host_delete_is_retained_even_without_a_modal() {
+        let mut s = AppState::default();
+        s.pages.buckets.delete_generation = 3;
+        let request = DeleteRequest::Host {
+            generation: 3,
+            selection_id: 9,
+            server_url: s.server_url.clone(),
+            hostname: "host".into(),
+            bucket_ids: vec!["a".into()],
+            bucket_created: HashMap::new(),
+        };
+
+        apply_delete_answer(
+            &mut s,
+            request,
+            DeleteAnswer::Host {
+                deleted: vec!["a".into()],
+                error: None,
+            },
+        );
+
+        assert_eq!(
+            s.pages.buckets.delete_host_deleted_created,
+            HashMap::from([("a".to_string(), None)])
+        );
+    }
+
+    #[test]
     fn host_delete_failure_removes_acknowledged_ids_and_keeps_error() {
         let mut s = AppState::default();
         s.pages.buckets.delete_generation = 3;
@@ -3280,6 +3392,7 @@ mod tests {
             selection_id: 9,
             hostname: "host".into(),
             bucket_ids: vec!["a".into(), "b".into(), "c".into()],
+            bucket_created: HashMap::new(),
             error: None,
             deleting: true,
         });
@@ -3289,6 +3402,7 @@ mod tests {
             server_url: s.server_url.clone(),
             hostname: "host".into(),
             bucket_ids: vec!["a".into(), "b".into(), "c".into()],
+            bucket_created: HashMap::new(),
         };
 
         apply_delete_answer(
@@ -3318,6 +3432,7 @@ mod tests {
             selection_id: 9,
             hostname: "host".into(),
             bucket_ids: vec!["a".into()],
+            bucket_created: HashMap::new(),
             error: None,
             deleting: true,
         });
@@ -3327,6 +3442,7 @@ mod tests {
             server_url: s.server_url.clone(),
             hostname: "host".into(),
             bucket_ids: vec!["a".into()],
+            bucket_created: HashMap::new(),
         };
 
         apply_delete_answer(
@@ -3350,6 +3466,7 @@ mod tests {
             selection_id: 10,
             hostname: "host".into(),
             bucket_ids: vec!["replacement".into()],
+            bucket_created: HashMap::new(),
             error: None,
             deleting: false,
         });
@@ -3359,6 +3476,7 @@ mod tests {
             server_url: s.server_url.clone(),
             hostname: "host".into(),
             bucket_ids: vec!["old".into()],
+            bucket_created: HashMap::new(),
         };
 
         apply_delete_answer(

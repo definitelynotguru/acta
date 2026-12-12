@@ -134,8 +134,12 @@ pub struct State {
     pub limit_apps: usize,
     pub limit_titles: usize,
     pub limit_categories: usize,
-    pub limit_browser: usize,
-    pub limit_editor: usize,
+    pub limit_browser_domains: usize,
+    pub limit_browser_urls: usize,
+    pub limit_browser_titles: usize,
+    pub limit_editor_files: usize,
+    pub limit_editor_projects: usize,
+    pub limit_editor_languages: usize,
     pub limit_bundle_ids: usize,
     pub limit_stopwatches: usize,
     pub limit_bucket_data: usize,
@@ -210,8 +214,12 @@ impl Default for State {
             limit_apps: 5,
             limit_titles: 5,
             limit_categories: 5,
-            limit_browser: 5,
-            limit_editor: 5,
+            limit_browser_domains: 5,
+            limit_browser_urls: 5,
+            limit_browser_titles: 5,
+            limit_editor_files: 5,
+            limit_editor_projects: 5,
+            limit_editor_languages: 5,
             limit_bundle_ids: 5,
             limit_stopwatches: 5,
             limit_bucket_data: 5,
@@ -2109,9 +2117,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .color(t.text_muted),
         )
         .child(
-            text(format_duration(active_seconds))
-                .font(META)
-                .color(t.text_muted),
+            text(crate::model::format_duration_locale(
+                active_seconds,
+                &locale,
+            ))
+            .font(META)
+            .color(t.text_muted),
         );
     if is_multidevice && host_durations.len() > 1 {
         const BAR_W: f32 = 160.0;
@@ -2335,7 +2346,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     )
                     .child(spacer())
                     .child(
-                        text(format_duration(*duration))
+                        text(crate::model::format_duration_locale(*duration, &locale))
                             .font(type_::small())
                             .color(t.text)
                             .align(Align::End),
@@ -2344,7 +2355,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         text(if *overlap >= 60.0 {
                             format!(
                                 "({} {})",
-                                format_duration(*overlap),
+                                crate::model::format_duration_locale(*overlap, &locale),
                                 crate::i18n::tr(&locale, "activity.overlap")
                             )
                         } else {
@@ -2901,6 +2912,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(period_usage_ruler(core, &locale, t));
     }
 
+    // Upstream mounts WatcherLivenessBanner inside Activity immediately after
+    // the period-usage control, unlike the global release/poll/error banners.
+    root = root.child(crate::pages::notifications::watcher_liveness(s));
+
     let show_uncategorized_hint = notification_enabled
         && state.filter_category.is_none()
         && categorized_total > notification_min_total
@@ -2991,7 +3006,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 crate::i18n::interpolate(
                                     crate::i18n::tr(&locale, "uncategorized.body"),
                                     &[
-                                        ("duration", &format_duration(uncategorized_seconds)),
+                                        (
+                                            "duration",
+                                            &crate::model::format_duration_locale(
+                                                uncategorized_seconds,
+                                                &locale
+                                            )
+                                        ),
                                         ("percent", &percent.to_string()),
                                         ("period", period_text),
                                     ],
@@ -3395,7 +3416,7 @@ fn browser_view(
     let canonical_titles = query_usage(&query_events(core, "browser", "titles"), "title");
     let use_canonical =
         !canonical_domains.is_empty() || !canonical_urls.is_empty() || !canonical_titles.is_empty();
-    let (more, less) = more_less(|st| &mut st.limit_browser);
+    let (more, less) = more_less(|st| &mut st.limit_browser_domains);
     let domains = if use_canonical {
         canonical_domains
     } else {
@@ -3411,8 +3432,8 @@ fn browser_view(
     } else {
         keyed_usage(&events, |e| data_string(e, "title").map(str::to_string))
     };
-    let (m2, l2) = more_less(|st| &mut st.limit_browser);
-    let (m3, l3) = more_less(|st| &mut st.limit_browser);
+    let (m2, l2) = more_less(|st| &mut st.limit_browser_urls);
+    let (m3, l3) = more_less(|st| &mut st.limit_browser_titles);
     row()
         .key("activity-browser")
         .w_full()
@@ -3425,7 +3446,7 @@ fn browser_view(
             &domains,
             &empty,
             classes,
-            state.limit_browser,
+            state.limit_browser_domains,
             more,
             less,
             t,
@@ -3437,7 +3458,7 @@ fn browser_view(
             &urls,
             &empty,
             classes,
-            state.limit_browser,
+            state.limit_browser_urls,
             m2,
             l2,
             t,
@@ -3449,7 +3470,7 @@ fn browser_view(
             &titles,
             &empty,
             classes,
-            state.limit_browser,
+            state.limit_browser_titles,
             m3,
             l3,
             t,
@@ -3472,9 +3493,9 @@ fn editor_view(
             .w_full()
             .child(missing_watcher_note(locale, t));
     }
-    let (more, less) = more_less(|st| &mut st.limit_editor);
-    let (m2, l2) = more_less(|st| &mut st.limit_editor);
-    let (m3, l3) = more_less(|st| &mut st.limit_editor);
+    let (more, less) = more_less(|st| &mut st.limit_editor_files);
+    let (m2, l2) = more_less(|st| &mut st.limit_editor_projects);
+    let (m3, l3) = more_less(|st| &mut st.limit_editor_languages);
     let canonical_files = query_usage(&editor_query_events(core, "files"), "file")
         .into_iter()
         .map(|mut usage| {
@@ -3528,7 +3549,7 @@ fn editor_view(
             &files,
             &empty,
             classes,
-            state.limit_editor,
+            state.limit_editor_files,
             more,
             less,
             t,
@@ -3540,7 +3561,7 @@ fn editor_view(
             &projects,
             &empty,
             classes,
-            state.limit_editor,
+            state.limit_editor_projects,
             m2,
             l2,
             t,
@@ -3552,7 +3573,7 @@ fn editor_view(
             &languages,
             &empty,
             classes,
-            state.limit_editor,
+            state.limit_editor_languages,
             m3,
             l3,
             t,

@@ -1023,6 +1023,10 @@ pub(crate) fn apply_mutation_success(state: &mut State, success: BucketMutationS
             }
         }
         BucketMutationSuccess::Delete(event_id) => {
+            // Bucket.vue replaces `events` with a filtered array immediately.
+            // EventList's watcher sees that fresh array and restores the first
+            // page even before the follow-up range refresh settles.
+            state.limit = PAGE_SIZE;
             state
                 .range_events
                 .retain(|event| event.id != Some(event_id));
@@ -2747,7 +2751,9 @@ mod tests {
         );
         assert_eq!(state.eventcount, Some(12));
 
+        state.limit = 300;
         apply_mutation_success(&mut state, BucketMutationSuccess::Delete(9));
+        assert_eq!(state.limit, PAGE_SIZE);
         assert!(state.range_events.is_empty());
         assert!(state.recent_events.is_empty());
         assert_eq!(state.eventcount, None);
@@ -2817,7 +2823,7 @@ mod tests {
     }
 
     #[test]
-    fn deletion_range_refresh_retains_rows_and_pagination_while_pending() {
+    fn deletion_range_refresh_retains_rows_and_current_pagination_while_pending() {
         let mut app = AppState::new("http://server".into());
         let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
         event.id = Some(3);

@@ -70,6 +70,13 @@ pub struct State {
     pub poll_startup_evaluated: bool,
     pub startup_write_queue: Vec<StartupWriteInput>,
     pub startup_write_loader: Latest<StartupWriteAnswer>,
+    /// Independent upstream GitHub latest-release lookup. This is deliberately
+    /// separate from Acta's signed self-updater feed: NewReleaseNotification
+    /// reminds about upstream ActivityWatch releases even when no installable
+    /// updater artifact exists.
+    pub release_feed_loader: Latest<Option<(String, Option<DateTime<Utc>>)>>,
+    pub release_feed: Option<(String, Option<DateTime<Utc>>)>,
+    pub release_feed_checked: bool,
     /// Component-local `isSaving` guards. Upstream ignores clicks while any
     /// save for that notification component is still in flight.
     pub release_saving: bool,
@@ -105,6 +112,9 @@ impl Default for State {
             poll_startup_evaluated: false,
             startup_write_queue: Vec::new(),
             startup_write_loader: Latest::default(),
+            release_feed_loader: Latest::default(),
+            release_feed: None,
+            release_feed_checked: false,
             release_saving: false,
             poll_saving: false,
             release_visible: false,
@@ -436,6 +446,49 @@ fn setting_time(settings: &Value, key: &str, name: &str) -> Option<DateTime<Utc>
     settings
         .get(key)
         .and_then(|data| parse_time(data.get(name)))
+}
+
+pub(crate) fn parse_github_release_body(body: &str) -> Option<(String, Option<DateTime<Utc>>)> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let tag = value.get("tag_name")?.as_str()?;
+    let version = clean_version_tag(tag)?;
+    let published_at = value
+        .get("published_at")
+        .and_then(Value::as_str)
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .map(|time| time.with_timezone(&Utc));
+    Some((version, published_at))
+}
+
+fn fetch_github_release() -> Option<(String, Option<DateTime<Utc>>)> {
+    let body = reqwest::blocking::Client::new()
+        .get("https://api.github.com/repos/ActivityWatch/activitywatch/releases/latest")
+        .header(reqwest::header::USER_AGENT, "Acta")
+        .send()
+        .ok()?
+        .text()
+        .ok()?;
+    parse_github_release_body(&body)
+}
+
+pub(crate) fn start_release_feed_check(s: &mut AppState) {
+    if s.pages.notifications.release_feed_checked
+        || s.pages.notifications.release_feed_loader.is_busy()
+    {
+        return;
+    }
+    s.pages
+        .notifications
+        .release_feed_loader
+        .request((), |()| fetch_github_release());
+}
+
+pub(crate) fn apply_release_feed_answer(
+    s: &mut AppState,
+    answer: Option<(String, Option<DateTime<Utc>>)>,
+) {
+    s.pages.notifications.release_feed = answer;
+    s.pages.notifications.release_feed_checked = true;
 }
 
 /// Upstream `cleanVersionTag`: trim, remove `+build` metadata, remove the
@@ -984,13 +1037,7 @@ fn submit_poll(s: &mut AppState) {
 }
 
 fn release_offer(s: &AppState) -> Option<(String, Option<DateTime<Utc>>)> {
-    let offer = s.updater.offer.as_ref()?;
-    let published = offer
-        .pub_date
-        .as_deref()
-        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        .map(|time| time.with_timezone(&Utc));
-    Some((offer.version_text.clone(), published))
+    s.pages.notifications.release_feed.clone()
 }
 
 /// Upstream's close button is only `isVisible = false`: the mount-time write
@@ -1125,8 +1172,15 @@ fn radio_option(index: u8, selected: Option<u8>, color: rune::Color) -> El {
         .key(format!("poll-option-{index}"))
         .w(30.0)
         .items_center()
+        .cursor(Cursor::Pointer)
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            // The upstream label wraps each radio's number, so the whole small
+            // option group is clickable rather than only the circular input.
+            s.pages.notifications.poll_rating = Some(index);
+        })
         .child(
-            el().size(16.0, 16.0)
+            el().key(format!("poll-radio-{index}"))
+                .size(16.0, 16.0)
                 .radius(8.0)
                 .border(1.0, color)
                 .fill(if selected_here {
@@ -1142,6 +1196,28 @@ fn radio_option(index: u8, selected: Option<u8>, color: rune::Color) -> El {
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     s.pages.notifications.poll_rating = Some(index);
+                })
+                .on_key(move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+                    let next = match ev.key {
+                        rune::Key::Left | rune::Key::Up => {
+                            if index == 1 {
+                                10
+                            } else {
+                                index - 1
+                            }
+                        }
+                        rune::Key::Right | rune::Key::Down => {
+                            if index == 10 {
+                                1
+                            } else {
+                                index + 1
+                            }
+                        }
+                        _ => return false,
+                    };
+                    s.pages.notifications.poll_rating = Some(next);
+                    tx.focus(format!("poll-radio-{next}"), true);
+                    true
                 }),
         )
         .child(
@@ -1464,7 +1540,7 @@ fn watcher_banner(stale: &StaleWatcher, color: rune::Color) -> El {
     )
 }
 
-fn watcher_liveness(s: &AppState) -> El {
+pub(crate) fn watcher_liveness(s: &AppState) -> El {
     let mut root = col().key("watcher-liveness-root").w_full();
     let Route::Activity { host, .. } = &s.route else {
         return root;
@@ -1538,7 +1614,6 @@ pub fn view(s: &AppState, _t: AwTheme) -> El {
         } else {
             new_release_banner(s, &locale, _t)
         })
-        .child(watcher_liveness(s))
 }
 
 #[cfg(test)]
@@ -1574,6 +1649,19 @@ mod tests {
         assert_eq!(clean_version_tag("v0.8.dev+c6433ea"), None);
         assert!(has_new_release("v0.8.0 (rust)", "v0.9.0+build"));
         assert!(!has_new_release("not semver", "v0.9.0"));
+    }
+
+    #[test]
+    fn github_release_response_uses_cleaned_tag_and_publish_time() {
+        let parsed = parse_github_release_body(
+            r#"{"tag_name":"v0.13.2+build","published_at":"2026-01-02T03:04:05Z"}"#,
+        )
+        .expect("release");
+        assert_eq!(parsed.0, "v0.13.2");
+        assert_eq!(
+            parsed.1,
+            Some("2026-01-02T03:04:05Z".parse::<DateTime<Utc>>().unwrap())
+        );
     }
 
     #[test]
@@ -1800,6 +1888,9 @@ mod tests {
             poll_startup_evaluated: false,
             startup_write_queue: Vec::new(),
             startup_write_loader: Latest::default(),
+            release_feed_loader: Latest::default(),
+            release_feed: None,
+            release_feed_checked: false,
             release_saving: false,
             poll_saving: false,
             release_visible: false,

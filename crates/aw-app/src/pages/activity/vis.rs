@@ -546,6 +546,41 @@ pub struct ActivityData<'a> {
     pub start_hour: i64,
 }
 
+fn browser_limit(state: &crate::pages::activity::State, kind: &str) -> usize {
+    match kind {
+        "top_domains" => state.limit_browser_domains,
+        "top_urls" => state.limit_browser_urls,
+        _ => state.limit_browser_titles,
+    }
+}
+
+fn browser_limit_mut<'a>(
+    state: &'a mut crate::pages::activity::State,
+    kind: &str,
+) -> &'a mut usize {
+    match kind {
+        "top_domains" => &mut state.limit_browser_domains,
+        "top_urls" => &mut state.limit_browser_urls,
+        _ => &mut state.limit_browser_titles,
+    }
+}
+
+fn editor_limit(state: &crate::pages::activity::State, kind: &str) -> usize {
+    match kind {
+        "top_editor_files" => state.limit_editor_files,
+        "top_editor_projects" => state.limit_editor_projects,
+        _ => state.limit_editor_languages,
+    }
+}
+
+fn editor_limit_mut<'a>(state: &'a mut crate::pages::activity::State, kind: &str) -> &'a mut usize {
+    match kind {
+        "top_editor_files" => &mut state.limit_editor_files,
+        "top_editor_projects" => &mut state.limit_editor_projects,
+        _ => &mut state.limit_editor_languages,
+    }
+}
+
 fn browser_usage(data: &ActivityData<'_>, kind: &str) -> Option<Vec<Usage>> {
     let events = browser_events(data.core, data.host);
     if events.is_empty() {
@@ -861,7 +896,7 @@ fn score_row(
                     .color(t.text),
                 )
                 .child(
-                    text(format_duration(seconds))
+                    text(crate::model::format_duration_locale(seconds, locale))
                         .font(META_SMALL)
                         .color(t.text_muted),
                 ),
@@ -3039,32 +3074,46 @@ fn visualization_body(
                 )
             })
             .unwrap_or_else(|| missing(&element.kind, data.locale, t)),
-        "top_domains" | "top_urls" | "top_browser_titles" => browser_usage(data, &element.kind)
-            .map(|usage| {
-                simple_bars(
-                    format!("browser-{}-{view_id}-{index}", element.kind),
-                    &usage,
-                    usage_colors_for(&usage, &empty, data.classes, t),
-                    state.limit_browser,
-                    data.locale,
-                    t,
-                    |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_browser += 5,
-                    |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_browser = 5,
-                )
-            })
-            .unwrap_or_else(|| missing(&element.kind, data.locale, t)),
+        "top_domains" | "top_urls" | "top_browser_titles" => {
+            let kind_more = element.kind.clone();
+            let kind_less = element.kind.clone();
+            browser_usage(data, &element.kind)
+                .map(|usage| {
+                    simple_bars(
+                        format!("browser-{}-{view_id}-{index}", element.kind),
+                        &usage,
+                        usage_colors_for(&usage, &empty, data.classes, t),
+                        browser_limit(state, &element.kind),
+                        data.locale,
+                        t,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            *browser_limit_mut(&mut s.pages.activity, &kind_more) += 5;
+                        },
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            *browser_limit_mut(&mut s.pages.activity, &kind_less) = 5;
+                        },
+                    )
+                })
+                .unwrap_or_else(|| missing(&element.kind, data.locale, t))
+        }
         "top_editor_files" | "top_editor_projects" | "top_editor_languages" => {
+            let kind_more = element.kind.clone();
+            let kind_less = element.kind.clone();
             editor_usage(data, &element.kind)
                 .map(|usage| {
                     simple_bars(
                         format!("editor-{}-{view_id}-{index}", element.kind),
                         &usage,
                         usage_colors_for(&usage, &empty, data.classes, t),
-                        state.limit_editor,
+                        editor_limit(state, &element.kind),
                         data.locale,
                         t,
-                        |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_editor += 5,
-                        |s: &mut AppState, _tx: &mut Tx| s.pages.activity.limit_editor = 5,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            *editor_limit_mut(&mut s.pages.activity, &kind_more) += 5;
+                        },
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            *editor_limit_mut(&mut s.pages.activity, &kind_less) = 5;
+                        },
                     )
                 })
                 .unwrap_or_else(|| missing(&element.kind, data.locale, t))

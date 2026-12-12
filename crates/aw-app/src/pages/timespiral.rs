@@ -1,7 +1,7 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Datelike, Duration, Local, Timelike, Utc};
-use rune::{Cx, El, Latest, LineCap, Shape, TextPath, canvas, el, row, text};
+use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike, Utc};
+use rune::{Cx, El, Latest, LineCap, Shape, TextPath, Tx, canvas, el, row, text};
 
 use crate::AppState;
 use crate::model::{Load, data_string};
@@ -17,6 +17,28 @@ pub struct State {
     pub error: Option<String>,
     pub width: f32,
     pub loader: Latest<(String, Vec<Event>, Option<String>)>,
+}
+
+fn local_minus_calendar_days(ts: DateTime<Utc>, days: u64) -> DateTime<Utc> {
+    let local = ts.with_timezone(&Local);
+    let date = local
+        .date_naive()
+        .checked_sub_days(chrono::Days::new(days))
+        .unwrap_or(local.date_naive());
+    let naive = date.and_time(local.time());
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(value) => value.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(first, _) => first.with_timezone(&Utc),
+        chrono::LocalResult::None => {
+            // JavaScript Date arithmetic resolves a nonexistent wall time into
+            // the first representable instant after the DST gap.
+            (naive + chrono::Duration::hours(1))
+                .and_local_timezone(Local)
+                .single()
+                .map(|value| value.with_timezone(&Utc))
+                .unwrap_or(ts - Duration::days(days as i64))
+        }
+    }
 }
 
 fn local_start_of_day(ts: DateTime<Utc>) -> DateTime<Utc> {
@@ -654,7 +676,7 @@ pub fn refresh_timespiral(s: &mut AppState) {
     s.pages.timespiral.events.clear();
     s.pages.timespiral.selected_event = None;
     s.pages.timespiral.error = None;
-    let start = Utc::now() - Duration::days(7);
+    let start = local_minus_calendar_days(Utc::now(), 7);
     s.pages.timespiral.loader.request(
         (s.server_url.clone(), bucket_id, start),
         |(server_url, bucket_id, start)| match crate::api::client_for(&server_url).and_then(
@@ -797,14 +819,36 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
     } else {
         root = root.child(
-            text(format!(
-                "{} aw-watcher-afk {}",
-                crate::i18n::tr(&locale, "timespiral.noAfkBucket"),
-                crate::i18n::tr(&locale, "timespiral.noAfkBucketSuffix")
-            ))
-            .font(type_::body())
-            .color(t.text_muted)
-            .mt(16.0),
+            row()
+                .center_y()
+                .gap(4.0)
+                .mt(16.0)
+                .child(
+                    text(crate::i18n::tr(&locale, "timespiral.noAfkBucket"))
+                        .font(type_::body())
+                        .color(t.text_muted),
+                )
+                .child(
+                    text("aw-watcher-afk")
+                        .font(type_::body())
+                        .color(t.primary)
+                        .key("timespiral-watcher-docs")
+                        .role("link")
+                        .label("aw-watcher-afk")
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .cursor(rune::Cursor::Pointer)
+                        .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                            let _ = tx
+                                .open_url("https://docs.activitywatch.net/en/latest/watchers.html");
+                        }),
+                )
+                .child(
+                    text(crate::i18n::tr(&locale, "timespiral.noAfkBucketSuffix"))
+                        .font(type_::body())
+                        .color(t.text_muted),
+                ),
         );
     }
     root

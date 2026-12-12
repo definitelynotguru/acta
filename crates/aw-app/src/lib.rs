@@ -417,27 +417,26 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
     else {
         return;
     };
-    let latest_version = s
-        .updater
-        .offer
+    let now = chrono::Utc::now();
+    // The upstream component only contacts GitHub once an existing enabled
+    // schedule is due. A missing key is first seeded into the future and does
+    // not perform a release lookup on that mount.
+    if crate::pages::notifications::release_banner_due(&settings, now) {
+        crate::pages::notifications::start_release_feed_check(s);
+    }
+    let latest_release = s.pages.notifications.release_feed.clone();
+    let latest_version = latest_release.as_ref().map(|(version, _)| version.clone());
+    let published_at = latest_release
         .as_ref()
-        .map(|offer| offer.version_text.clone());
-    let published_at = s
-        .updater
-        .offer
-        .as_ref()
-        .and_then(|offer| offer.pub_date.as_deref())
-        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-        .map(|time| time.with_timezone(&chrono::Utc));
-    let updater_settled = !s.updater.check_loader.is_busy()
-        && s.updater.phase != crate::updater_ui::UpdaterPhase::Checking;
+        .and_then(|(_, published)| *published);
+    let release_settled = s.pages.notifications.release_feed_checked;
     let plan = crate::pages::notifications::startup_write_plan(
         &settings,
         &current_version,
         latest_version.as_deref(),
         published_at,
-        chrono::Utc::now(),
-        updater_settled,
+        now,
+        release_settled,
         s.pages.notifications.release_startup_evaluated,
         s.pages.notifications.poll_startup_evaluated,
     );
@@ -964,6 +963,11 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some(answer) = s.pages.notifications.release_feed_loader.take() {
+        crate::pages::notifications::apply_release_feed_answer(s, answer);
+        tx.instant();
+        changed = true;
+    }
     if let Some(answer) = s.pages.notifications.startup_write_loader.take() {
         crate::pages::notifications::apply_startup_write_answer(s, answer);
         tx.instant();
@@ -1366,6 +1370,10 @@ pub fn spec() -> AppSpec<AppState> {
             s.pages
                 .notifications
                 .startup_write_loader
+                .set_waker(waker.clone());
+            s.pages
+                .notifications
+                .release_feed_loader
                 .set_waker(waker.clone());
             s.pages
                 .category_builder

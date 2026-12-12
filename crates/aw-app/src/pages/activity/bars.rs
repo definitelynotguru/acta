@@ -91,7 +91,7 @@ pub fn summary_bars(
         let width = BAR_WIDTH * (item.seconds / max) as f32;
         let (name_color, duration_color) = label_colors(color);
         let name = truncate_label(&item.key);
-        let duration = format_duration(item.seconds);
+        let duration = crate::model::format_duration_locale(item.seconds, locale);
         list = list.child(
             el().w_full()
                 .h(BAR_HEIGHT)

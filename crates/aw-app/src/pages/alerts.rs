@@ -520,7 +520,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     text(format!(
                                         "{}: {} / {} {} {}",
                                         crate::i18n::tr(&locale, "ui.alerts.current"),
-                                        format_duration(current),
+                                        crate::model::format_duration_locale(current, &locale),
                                         goal.goal,
                                         crate::i18n::tr(&locale, "ui.alerts.minutes"),
                                         if done { "✓" } else { "×" }

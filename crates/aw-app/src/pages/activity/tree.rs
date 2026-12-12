@@ -166,7 +166,7 @@ fn render_node(
     let value = if show_percent {
         format!("{:.0}%", node.seconds / total * 100.0)
     } else {
-        format_duration(node.seconds)
+        crate::model::format_duration_locale(node.seconds, locale)
     };
     let key = format!("cat-tree-{path_key}");
     let display_name = super::categorize::category_segment_label(locale, &node.name);

@@ -984,17 +984,27 @@ pub fn sum_durations_by_key(events: &[Event], key: &str) -> Vec<Usage> {
 }
 
 pub fn format_duration(seconds: f64) -> String {
-    let seconds = seconds.round() as i64;
-    let hours = seconds / 3600;
-    let minutes = (seconds % 3600) / 60;
-    let secs = seconds % 60;
+    format_duration_locale(seconds, "en")
+}
+
+/// Upstream `seconds_to_duration`: every component is floored before display
+/// and unit abbreviations come from the active locale.
+pub fn format_duration_locale(seconds: f64, locale: &str) -> String {
+    let hours = (seconds / 3600.0).floor() as i64;
+    let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
+    let secs = (seconds % 60.0).floor() as i64;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
+    let mut parts = Vec::new();
     if hours > 0 {
-        format!("{hours}h {minutes}m {secs}s")
+        parts.push(format!("{hours}{hour_unit}"));
+        parts.push(format!("{minutes}{minute_unit}"));
     } else if minutes > 0 {
-        format!("{minutes}m {secs}s")
-    } else {
-        format!("{secs}s")
+        parts.push(format!("{minutes}{minute_unit}"));
     }
+    parts.push(format!("{secs}{second_unit}"));
+    parts.join(" ")
 }
 
 #[cfg(test)]
@@ -1023,6 +1033,13 @@ mod tests {
             .into_iter()
             .map(|bucket| (bucket.id.clone(), bucket))
             .collect()
+    }
+
+    #[test]
+    fn duration_format_uses_floored_localized_upstream_units() {
+        assert_eq!(format_duration_locale(59.9, "fr"), "59s");
+        assert_eq!(format_duration_locale(119.9, "fr"), "1min 59s");
+        assert_eq!(format_duration_locale(3600.9, "fr"), "1h 0min 0s");
     }
 
     #[test]

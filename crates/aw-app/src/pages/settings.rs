@@ -1045,21 +1045,11 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         s,
         t,
     );
-    let start_of_day = el()
-        .w(117.688)
-        .h(31.0)
-        .child(start_of_day_input)
-        .child(
-            text("AM")
-                .font(type_::small())
-                .color(t.text)
-                .absolute(65.0, 7.0),
-        )
-        .child(
-            rune::icon(&AW_CLOCK, 10.0)
-                .color(t.text_muted)
-                .absolute(98.688, 9.0),
-        );
+    let start_of_day = el().w(117.688).h(31.0).child(start_of_day_input).child(
+        rune::icon(&AW_CLOCK, 10.0)
+            .color(t.text_muted)
+            .absolute(98.688, 9.0),
+    );
 
     let week = effective_str(s, "startOfWeek", "Monday");
     let start_of_week = select_control(
@@ -1168,15 +1158,43 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         },
     );
 
-    let mut section = col()
-        .w_full()
-        .gap(20.0)
-        .child(row_layout_h5mt(
-            crate::i18n::tr(&locale, "settings.language.title"),
-            crate::i18n::tr(&locale, "settings.language.help"),
-            language,
-            t,
-        ))
+    let mut section = col().w_full().gap(20.0).child(row_layout_h5mt(
+        crate::i18n::tr(&locale, "settings.language.title"),
+        crate::i18n::tr(&locale, "settings.language.help"),
+        language,
+        t,
+    ));
+    if locale != "en" {
+        section = section.child(
+            row()
+                .gap(4.0)
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.language.machineTranslatedNote",
+                    ))
+                    .font(type_::small())
+                    .color(t.text_muted),
+                )
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.language.contributeTranslation",
+                    ))
+                    .font(type_::small())
+                    .color(t.primary)
+                    .role("link")
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(|_s: &mut AppState, tx: &mut rune::Tx| {
+                        let _ = tx.open_url("https://github.com/ActivityWatch/aw-webui/issues");
+                    }),
+                ),
+        );
+    }
+    section = section
         .child(row_layout_h5mt(
             crate::i18n::tr(&locale, "settings.daystart.startOfDay"),
             crate::i18n::tr(&locale, "settings.daystart.startOfDayHelp"),
@@ -1385,6 +1403,49 @@ fn write_setting_sync(s: &AppState, key: &str, value: &Value) -> Result<(), Stri
     })
 }
 
+fn save_layout_draft(s: &mut AppState) {
+    let text_size = s
+        .pages
+        .settings
+        .in_text_size
+        .text
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(-1);
+    let content_width = s
+        .pages
+        .settings
+        .in_content_width
+        .text
+        .trim()
+        .parse::<i64>()
+        .unwrap_or(-1);
+    let automatic = s.pages.settings.layout_automatic_width;
+    if !valid_text_size(text_size) || (!automatic && !valid_content_width(content_width)) {
+        s.pages.settings.layout_status = layout_invalid_status(s);
+        s.pages.settings.layout_saved = false;
+        return;
+    }
+    match persist_layout(s, text_size, automatic, content_width) {
+        Ok(()) => {
+            let st = &mut s.pages.settings;
+            st.dirty_inputs.remove("textSize");
+            st.dirty_inputs.remove("contentWidth");
+            st.layout_status.clear();
+            st.layout_saved = true;
+        }
+        Err(err) => {
+            s.pages.settings.layout_status = if err == "invalid" {
+                layout_invalid_status(s)
+            } else {
+                crate::i18n::tr(&crate::effective_locale(s), "settings.layout.saveFailed")
+                    .to_string()
+            };
+            s.pages.settings.layout_saved = false;
+        }
+    }
+}
+
 /// Persist the two appearance layout preferences as an explicit draft save.
 /// On a transport failure the optimistic values are rolled back locally, like
 /// upstream `settingsStore.update()`. A partial server-side write is not hidden:
@@ -1487,7 +1548,8 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
             }))
             .on_input_change(|s: &mut AppState, _| {
                 shape_numeric_setting(s, "textSize");
-            }),
+            })
+            .on_submit(|s: &mut AppState, _tx: &mut Tx| save_layout_draft(s)),
     );
     let width_editor = if st.layout_automatic_width {
         input_frame(
@@ -1528,7 +1590,8 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 }))
                 .on_input_change(|s: &mut AppState, _| {
                     shape_numeric_setting(s, "contentWidth");
-                }),
+                })
+                .on_submit(|s: &mut AppState, _tx: &mut Tx| save_layout_draft(s)),
         )
     };
     let automatic = st.layout_automatic_width;
@@ -1581,53 +1644,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                         .font(type_::label())
                         .color(Color::WHITE),
                 )
-                .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    let text_size = s
-                        .pages
-                        .settings
-                        .in_text_size
-                        .text
-                        .trim()
-                        .parse::<i64>()
-                        .unwrap_or(-1);
-                    let content_width = s
-                        .pages
-                        .settings
-                        .in_content_width
-                        .text
-                        .trim()
-                        .parse::<i64>()
-                        .unwrap_or(-1);
-                    let automatic = s.pages.settings.layout_automatic_width;
-                    if !valid_text_size(text_size)
-                        || (!automatic && !valid_content_width(content_width))
-                    {
-                        s.pages.settings.layout_status = layout_invalid_status(s);
-                        s.pages.settings.layout_saved = false;
-                        return;
-                    }
-                    match persist_layout(s, text_size, automatic, content_width) {
-                        Ok(()) => {
-                            let st = &mut s.pages.settings;
-                            st.dirty_inputs.remove("textSize");
-                            st.dirty_inputs.remove("contentWidth");
-                            st.layout_status.clear();
-                            st.layout_saved = true;
-                        }
-                        Err(err) => {
-                            s.pages.settings.layout_status = if err == "invalid" {
-                                layout_invalid_status(s)
-                            } else {
-                                crate::i18n::tr(
-                                    &crate::effective_locale(s),
-                                    "settings.layout.saveFailed",
-                                )
-                                .to_string()
-                            };
-                            s.pages.settings.layout_saved = false;
-                        }
-                    }
-                }),
+                .on_press(|s: &mut AppState, _tx: &mut Tx| save_layout_draft(s)),
         )
         .child(
             el().key("layout-reset")
@@ -1824,6 +1841,43 @@ fn categorization_group(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         s,
         t,
     );
+    let active_pattern_text = if st.dirty_inputs.contains("always_active_pattern") {
+        st.in_active_pattern.text.clone()
+    } else {
+        effective_str(s, "always_active_pattern", "")
+    };
+    let active_pattern_enabled = !active_pattern_text.is_empty();
+    let active_pattern_valid = regex::Regex::new(&active_pattern_text).is_ok();
+    let (active_status, active_status_color) = if active_pattern_enabled && active_pattern_valid {
+        (crate::i18n::tr(&locale, "common.enabled"), t.success)
+    } else if active_pattern_enabled {
+        (
+            crate::i18n::tr(&locale, "settings.activePattern.invalid"),
+            t.danger,
+        )
+    } else {
+        (crate::i18n::tr(&locale, "common.disabled"), t.text_muted)
+    };
+    let mut active_control = col()
+        .w(220.0)
+        .items_end()
+        .gap(2.0)
+        .child(active_pattern)
+        .child(
+            text(active_status)
+                .font(type_::small())
+                .color(active_status_color),
+        );
+    if active_pattern_enabled
+        && active_pattern_valid
+        && crate::pages::settings::categories::regex_is_broad(&active_pattern_text)
+    {
+        active_control = active_control.child(
+            text(crate::i18n::tr(&locale, "settings.activePattern.tooBroad"))
+                .font(type_::small())
+                .color(t.danger),
+        );
+    }
 
     col()
         .w_full()
@@ -1836,11 +1890,12 @@ fn categorization_group(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(row_layout(
             crate::i18n::tr(&locale, "settings.activePattern.title"),
             format!(
-                "{} {}",
+                "{} {} {} Zoom Meeting|Google Meet|Microsoft Teams",
                 crate::i18n::tr(&locale, "settings.activePattern.help1"),
-                crate::i18n::tr(&locale, "settings.activePattern.help2")
+                crate::i18n::tr(&locale, "settings.activePattern.help2"),
+                crate::i18n::tr(&locale, "settings.activePattern.example")
             ),
-            active_pattern,
+            active_control,
             t,
         ))
 }
@@ -2431,6 +2486,16 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
             ),
             t,
         ))
+        .child(
+            text(format!(
+                "{} {}",
+                crate::i18n::tr(&locale, "settings.developer.commitHash"),
+                env!("ACTA_COMMIT_HASH")
+            ))
+            .font(type_::body())
+            .color(t.text)
+            .mt(12.0),
+        )
 }
 
 /// Serialize the request-timeout draft like upstream BootstrapVue's

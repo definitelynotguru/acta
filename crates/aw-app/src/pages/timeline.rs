@@ -1103,6 +1103,11 @@ fn refresh_last_duration_range(s: &mut AppState) {
     let state = &mut s.pages.timeline;
     state.last_range_start = Some(start);
     state.last_range_end = Some(end);
+    // A refreshed/emitted interval resets vis-timeline's window; only its
+    // loaded data buffer is reused for subsequent viewport pans.
+    state.view_range_start = None;
+    state.view_range_end = None;
+    state.pan_offset_seconds = 0.0;
     state.interval_last_update = Some(Utc::now());
 }
 
@@ -2037,8 +2042,14 @@ fn pan_timeline_window(state: &mut State, seconds: f64) {
         state.view_range_start = Some(new_start);
         state.view_range_end = Some(new_end);
     } else {
-        // Positive pan_offset means backwards from the live/default end anchor.
-        state.pan_offset_seconds -= seconds;
+        let shift = Duration::milliseconds((seconds * 1000.0).round() as i64);
+        if let (Some(view_start), Some(view_end)) = (state.view_range_start, state.view_range_end) {
+            state.view_range_start = Some(view_start + shift);
+            state.view_range_end = Some(view_end + shift);
+        } else {
+            // Positive pan_offset means backwards from the live/default end anchor.
+            state.pan_offset_seconds -= seconds;
+        }
     }
 }
 
@@ -2083,10 +2094,30 @@ fn zoom_timeline_window(state: &mut State, factor: f64, pointer_fraction: f64) {
             state.view_range_end = Some(new_end);
         }
     } else {
-        let old_seconds = state.duration_hours * 3600.0;
+        let end = state.view_range_end.or_else(|| {
+            state
+                .last_range_end
+                .map(|end| end - Duration::milliseconds((state.pan_offset_seconds * 1000.0) as i64))
+        });
+        let end = end.unwrap_or_else(Utc::now);
+        let start = state.view_range_start.unwrap_or_else(|| {
+            end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64)
+        });
+        let old_seconds = (end - start).num_milliseconds().max(1) as f64 / 1000.0;
         let new_seconds = (old_seconds * factor).clamp(min_seconds, max_seconds);
-        state.pan_offset_seconds += (old_seconds - new_seconds) * (1.0 - pointer_fraction);
-        state.duration_hours = new_seconds / 3600.0;
+        let anchor_seconds =
+            start.timestamp_millis() as f64 / 1000.0 + old_seconds * pointer_fraction;
+        let new_start_ms =
+            ((anchor_seconds - new_seconds * pointer_fraction) * 1000.0).round() as i64;
+        let new_end_ms = new_start_ms + (new_seconds * 1000.0).round() as i64;
+        if let (Some(new_start), Some(new_end)) = (
+            DateTime::<Utc>::from_timestamp_millis(new_start_ms),
+            DateTime::<Utc>::from_timestamp_millis(new_end_ms),
+        ) {
+            state.view_range_start = Some(new_start);
+            state.view_range_end = Some(new_end);
+            state.pan_offset_seconds = 0.0;
+        }
     }
 }
 
@@ -3081,6 +3112,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             state.view_range_start.unwrap_or(query_start),
             state.view_range_end.unwrap_or(query_end),
         )
+    } else if let (Some(view_start), Some(view_end)) =
+        (state.view_range_start, state.view_range_end)
+    {
+        (view_start, view_end)
     } else {
         let view_end =
             query_end - Duration::milliseconds((state.pan_offset_seconds * 1000.0) as i64);
@@ -4119,6 +4154,15 @@ mod tests {
         zoom_timeline_window(&mut state, 4.0, 0.5);
         assert_eq!(state.view_range_start, Some(seconds_ts(0)));
         assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
+    }
+
+    #[test]
+    fn last_duration_zoom_is_viewport_only_and_preserves_duration_selector() {
+        let mut state = State::default();
+        state.last_duration_mode = true;
+        state.duration_hours = 4.0;
+        zoom_timeline_window(&mut state, 0.5, 0.5);
+        assert_eq!(state.duration_hours, 4.0);
     }
 
     #[test]
