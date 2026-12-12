@@ -2009,10 +2009,27 @@ fn windows_disable(config: &AutostartConfig) -> Result<(), String> {
         .args(["delete", WINDOWS_RUN_KEY, "/v", &config.app_name, "/f"])
         .status()
         .map_err(|error| format!("failed to run Windows registry tool: {error}"))?;
-    if status.success() || windows_query_value(WINDOWS_RUN_KEY, &config.app_name).is_none() {
+    if !(status.success() || windows_query_value(WINDOWS_RUN_KEY, &config.app_name).is_none()) {
+        return Err("failed to delete the Windows Run registry value".into());
+    }
+
+    // StartupApproved is the companion state Windows writes for the same Run
+    // value. Leaving it behind makes Task Manager show a dead entry after the
+    // user turns Acta's own login item off.
+    let approved = windows_reg_command()
+        .args([
+            "delete",
+            WINDOWS_STARTUP_APPROVED_KEY,
+            "/v",
+            &config.app_name,
+            "/f",
+        ])
+        .status()
+        .map_err(|error| format!("failed to run Windows registry tool: {error}"))?;
+    if approved.success() || windows_startup_approved_value(&config.app_name).is_none() {
         Ok(())
     } else {
-        Err("failed to delete the Windows Run registry value".into())
+        Err("failed to delete the Windows StartupApproved registry value".into())
     }
 }
 

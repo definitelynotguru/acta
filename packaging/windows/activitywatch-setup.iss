@@ -94,6 +94,9 @@ begin
   end;
 end;
 
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\aw-app.exe.WebView2"
+
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; Check: not WebView2RuntimeInstalled; Flags: waituntilterminated runhidden; StatusMsg: "Installing Microsoft Edge WebView2 Runtime..."
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
