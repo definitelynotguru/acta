@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::theme::{AwTheme, awtype as type_, rgb};
 use aw_models::Event;
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LiveText, TextEdit, Tx, col, el, hairline, icon, row,
     spacer, text, text_input,
@@ -49,10 +49,35 @@ pub struct StopwatchEdit {
     pub event_id: i64,
     pub start: TextEdit,
     pub end: TextEdit,
+    pub authoritative_timestamp: DateTime<Utc>,
+    pub authoritative_duration: Duration,
+    pub initial_start: String,
+    pub initial_end: String,
+    pub start_committed: bool,
+    pub end_committed: bool,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
     /// Whether the authoritative event loaded and the form may be shown.
     pub ready: bool,
+}
+
+impl Default for StopwatchEdit {
+    fn default() -> Self {
+        Self {
+            event_id: 0,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
+            data_fields: Vec::new(),
+            error: None,
+            ready: false,
+        }
+    }
 }
 
 impl event_editor_datetime::EditorDateTimeDraft for StopwatchEdit {
@@ -67,6 +92,13 @@ impl event_editor_datetime::EditorDateTimeDraft for StopwatchEdit {
         match field {
             EditorDateTimeField::Start => &mut self.start,
             EditorDateTimeField::End => &mut self.end,
+        }
+    }
+
+    fn datetime_committed(&mut self, field: EditorDateTimeField) {
+        match field {
+            EditorDateTimeField::Start => self.start_committed = true,
+            EditorDateTimeField::End => self.end_committed = true,
         }
     }
 }
@@ -466,6 +498,7 @@ pub(crate) fn edit_draft_from_load(
             data_fields: Vec::new(),
             error: Some("Failed to load event: event no longer exists".into()),
             ready: false,
+            ..Default::default()
         },
         Err(error) => StopwatchEdit {
             event_id,
@@ -474,6 +507,7 @@ pub(crate) fn edit_draft_from_load(
             data_fields: Vec::new(),
             error: Some(error),
             ready: false,
+            ..Default::default()
         },
     }
 }
@@ -681,14 +715,20 @@ pub(crate) fn draft_from_event(event: &Event) -> StopwatchEdit {
         .collect();
     // Upstream EventEditor exposes start/end through `moment(...).format()`:
     // local wall time with the zone offset, not the UTC instant.
+    let start = event.timestamp.with_timezone(&Local).to_rfc3339();
+    let end = (event.timestamp + event.duration)
+        .with_timezone(&Local)
+        .to_rfc3339();
     StopwatchEdit {
         event_id: event.id.unwrap_or(0),
-        start: TextEdit::new(event.timestamp.with_timezone(&Local).to_rfc3339()),
-        end: TextEdit::new(
-            (event.timestamp + event.duration)
-                .with_timezone(&Local)
-                .to_rfc3339(),
-        ),
+        authoritative_timestamp: event.timestamp,
+        authoritative_duration: event.duration,
+        initial_start: start.clone(),
+        initial_end: end.clone(),
+        start: TextEdit::new(start),
+        end: TextEdit::new(end),
+        start_committed: false,
+        end_committed: false,
         data_fields,
         error: None,
         ready: true,
@@ -702,8 +742,20 @@ fn parse_dt(text: &str) -> Result<chrono::DateTime<Utc>, String> {
 }
 
 fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
-    let start = parse_dt(&draft.start.text)?;
-    let end = parse_dt(&draft.end.text)?;
+    let start_dirty = draft.start_committed || draft.start.text != draft.initial_start;
+    let end_dirty = draft.end_committed || draft.end.text != draft.initial_end;
+    let start = if start_dirty {
+        parse_dt(&draft.start.text)?
+    } else {
+        draft.authoritative_timestamp
+    };
+    let end = if start_dirty || end_dirty {
+        parse_dt(&draft.end.text)?
+    } else {
+        // Preserve the authoritative hidden end state when neither endpoint's
+        // Vue setter ran; this value is only used by the conditional below.
+        draft.authoritative_timestamp + draft.authoritative_duration
+    };
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
         let text = value_edit.text.clone();
@@ -720,7 +772,11 @@ fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
     Ok(Event {
         id: Some(draft.event_id),
         timestamp: start,
-        duration: crate::pages::event_editor::moment_diff_seconds(start, end),
+        duration: if start_dirty || end_dirty {
+            crate::pages::event_editor::moment_diff_seconds(start, end)
+        } else {
+            draft.authoritative_duration
+        },
         data,
     })
 }
@@ -1744,6 +1800,12 @@ mod tests {
             event_id: 3,
             start: TextEdit::new("2024-01-01T12:00:00+00:00"),
             end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 (
                     "running".into(),
@@ -1772,6 +1834,12 @@ mod tests {
             event_id: 3,
             start: TextEdit::new("2024-01-01T12:00:00+00:00"),
             end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 ("count".into(), TextEdit::new("3.5"), serde_json::json!(1)),
                 ("bad".into(), TextEdit::new("abc"), serde_json::json!(2)),
@@ -1796,6 +1864,12 @@ mod tests {
                 event_id: 3,
                 start: TextEdit::new("2024-01-01T12:00:00.500+00:00"),
                 end: TextEdit::new(end),
+                authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+                authoritative_duration: Duration::zero(),
+                initial_start: String::new(),
+                initial_end: String::new(),
+                start_committed: false,
+                end_committed: false,
                 data_fields: Vec::new(),
                 error: None,
                 ready: true,
@@ -1838,6 +1912,12 @@ mod tests {
             event_id: 3,
             start: TextEdit::new("2024-01-01T12:00:00+00:00"),
             end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: Vec::new(),
             error: None,
             ready: true,
@@ -1864,6 +1944,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new(event_editor_datetime::format_editor_datetime(start)),
             end: TextEdit::new(event_editor_datetime::format_editor_datetime(end)),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: Vec::new(),
             error: None,
             ready: true,
@@ -1916,6 +2002,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 (
                     "title".into(),
@@ -2045,6 +2137,7 @@ mod tests {
             data_fields: Vec::new(),
             error: None,
             ready: true,
+            ..Default::default()
         });
         load_event_draft(&mut app, 12);
         assert!(app.pages.stopwatch.edit.is_none());
@@ -2121,6 +2214,7 @@ mod tests {
             data_fields: Vec::new(),
             error: Some("Network Error".into()),
             ready: true,
+            ..Default::default()
         });
         let draft = app.pages.stopwatch.edit.clone().expect("draft");
         start_edit_mutation(&mut app, draft, StopwatchEditMutation::Delete(3), false);
@@ -2141,6 +2235,7 @@ mod tests {
             data_fields: Vec::new(),
             error: Some("Network Error".into()),
             ready: false,
+            ..Default::default()
         });
         let mut rt = rune::Runtime::new(
             app,
@@ -2199,6 +2294,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 (
                     "title".into(),

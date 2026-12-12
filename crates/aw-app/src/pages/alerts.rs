@@ -125,9 +125,10 @@ fn initialize(s: &AppState) {
     if state.initialized.get() {
         return;
     }
-    let stored = s
-        .core_ready()
-        .and_then(|core| core.settings.get("alerts").cloned());
+    let Some(core) = s.core_ready() else {
+        return;
+    };
+    let stored = core.settings.get("alerts").cloned();
     *state.alerts.borrow_mut() = stored
         .map(|value| clean_alert_goals(&value))
         .unwrap_or_else(default_goals);
@@ -395,6 +396,7 @@ pub(crate) fn apply_save_answer(state: &mut State, answer: AlertSaveAnswer) -> b
             if clear_inputs {
                 state.name.replace_text("");
                 state.goal.replace_text("");
+                state.category_index = 0;
             }
         }
         Err(_err) => {
@@ -684,7 +686,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 mod tests {
     use super::{
         AlertGoal, State, alert_time, apply_check_answer, apply_save_answer, clean_alert_goal,
-        clean_alert_goals, query_totals,
+        clean_alert_goals, initialize, query_totals,
     };
     use serde_json::json;
 
@@ -694,6 +696,21 @@ mod tests {
             category: vec!["Work".into()],
             goal: 10.0,
         }
+    }
+
+    #[test]
+    fn initialize_waits_for_settings_before_seeding_defaults() {
+        let mut app = crate::AppState::default();
+        initialize(&app);
+        assert!(!app.pages.alerts.initialized.get());
+        assert!(app.pages.alerts.alerts.borrow().is_empty());
+
+        let mut core = crate::fixtures::core_fixture();
+        core.settings["alerts"] = json!([{"name":"Stored","category":["Work"],"goal":42}]);
+        app.core = crate::model::Load::Ready(core);
+        initialize(&app);
+        assert!(app.pages.alerts.initialized.get());
+        assert_eq!(app.pages.alerts.alerts.borrow()[0].name, "Stored");
     }
 
     #[test]
@@ -811,6 +828,7 @@ mod tests {
         state.save_backup = Some(vec![goal("Old")]);
         state.name.replace_text("New");
         state.goal.replace_text("10");
+        state.category_index = 2;
         assert!(apply_save_answer(
             &mut state,
             (1, vec![goal("New")], true, Ok(()))
@@ -819,6 +837,7 @@ mod tests {
         assert!(state.save_backup.is_none());
         assert_eq!(state.name.text, "");
         assert_eq!(state.goal.text, "");
+        assert_eq!(state.category_index, 0);
     }
 
     #[test]

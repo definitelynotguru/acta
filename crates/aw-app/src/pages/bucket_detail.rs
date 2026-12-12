@@ -73,6 +73,12 @@ pub struct EditDraft {
     pub event_id: i64,
     pub start: TextEdit,
     pub end: TextEdit,
+    pub authoritative_timestamp: DateTime<Utc>,
+    pub authoritative_duration: Duration,
+    pub initial_start: String,
+    pub initial_end: String,
+    pub start_committed: bool,
+    pub end_committed: bool,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
     /// Whether the authoritative event was loaded and the form may be shown.
@@ -93,6 +99,13 @@ impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
         match field {
             EditorDateTimeField::Start => &mut self.start,
             EditorDateTimeField::End => &mut self.end,
+        }
+    }
+
+    fn datetime_committed(&mut self, field: EditorDateTimeField) {
+        match field {
+            EditorDateTimeField::Start => self.start_committed = true,
+            EditorDateTimeField::End => self.end_committed = true,
         }
     }
 }
@@ -201,6 +214,12 @@ impl Default for EditDraft {
             event_id: 0,
             start: TextEdit::default(),
             end: TextEdit::default(),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: Vec::new(),
             error: None,
             ready: false,
@@ -1007,8 +1026,14 @@ pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
         .collect();
     EditDraft {
         event_id: event.id.unwrap_or(0),
+        authoritative_timestamp: event.timestamp,
+        authoritative_duration: event.duration,
+        initial_start: start.clone(),
+        initial_end: end.clone(),
         start: TextEdit::new(start),
         end: TextEdit::new(end),
+        start_committed: false,
+        end_committed: false,
         data_fields,
         error: None,
         ready: true,
@@ -1464,13 +1489,28 @@ fn build_event(
     invalid_start: &'static str,
     invalid_end: &'static str,
 ) -> Result<Event, String> {
-    let start = parse_dt(&draft.start.text).map_err(|_| invalid_start.to_string())?;
-    let end = parse_dt(&draft.end.text).map_err(|_| invalid_end.to_string())?;
+    // Upstream's datetime text is a second-precision view of hidden Date
+    // state. Merely editing data therefore must not rebuild and truncate the
+    // authoritative fractional timestamp/duration; only a picker commit (or a
+    // changed endpoint string in tests/future editable text) invokes the Vue
+    // computed setter semantics.
+    let start_dirty = draft.start_committed || draft.start.text != draft.initial_start;
+    let end_dirty = draft.end_committed || draft.end.text != draft.initial_end;
+    let start = if start_dirty {
+        parse_dt(&draft.start.text).map_err(|_| invalid_start.to_string())?
+    } else {
+        draft.authoritative_timestamp
+    };
+    let duration = if start_dirty || end_dirty {
+        let end = parse_dt(&draft.end.text).map_err(|_| invalid_end.to_string())?;
+        crate::pages::event_editor::moment_diff_seconds(start, end)
+    } else {
+        draft.authoritative_duration
+    };
     // EventEditor.vue performs no start/end ordering validation: its computed
     // setter simply writes the resulting (possibly negative) duration and the
     // server response is the authority. Keep that behavior rather than adding
     // a client-side rejection upstream does not have.
-    let duration = crate::pages::event_editor::moment_diff_seconds(start, end);
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
         let text = value_edit.text.clone();
@@ -2427,6 +2467,12 @@ mod tests {
             event_id: 7,
             start: TextEdit::new("2024-01-01T00:00:00+00:00"),
             end: TextEdit::new("2024-01-01T00:00:02+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 (
                     "running".into(),
@@ -2461,6 +2507,12 @@ mod tests {
             event_id: 8,
             start: TextEdit::new("2024-01-01T00:00:00+00:00"),
             end: TextEdit::new("2024-01-01T00:00:02+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![("nested".into(), TextEdit::new("not json"), nested.clone())],
             error: None,
             ready: true,
@@ -2475,6 +2527,12 @@ mod tests {
             event_id: 9,
             start: TextEdit::new("not a datetime"),
             end: TextEdit::new("2024-01-01T00:00:02+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: Vec::new(),
             error: None,
             ready: true,
@@ -2518,6 +2576,12 @@ mod tests {
                 event_id: 3,
                 start: TextEdit::new("2024-01-01T12:00:00.500+00:00"),
                 end: TextEdit::new(end),
+                authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+                authoritative_duration: Duration::zero(),
+                initial_start: String::new(),
+                initial_end: String::new(),
+                start_committed: false,
+                end_committed: false,
                 data_fields: Vec::new(),
                 error: None,
                 ready: true,
@@ -2549,6 +2613,48 @@ mod tests {
             parse_dt(&draft.end.text).expect("end parses"),
             timestamp + Duration::seconds(90)
         );
+    }
+
+    #[test]
+    fn data_only_edit_preserves_authoritative_fractional_timestamp_and_duration() {
+        let timestamp = DateTime::parse_from_rfc3339("2024-06-15T13:45:30.500+00:00")
+            .expect("timestamp")
+            .with_timezone(&Utc);
+        let event = Event {
+            id: Some(11),
+            timestamp,
+            duration: Duration::milliseconds(1500),
+            data: serde_json::Map::from_iter([(
+                "title".to_string(),
+                serde_json::Value::String("old".into()),
+            )]),
+        };
+        let mut draft = draft_from_event(&event);
+        draft.data_fields[0].1.replace_text("new");
+        let built = build_test_event(&draft).expect("data-only draft builds");
+        assert_eq!(built.timestamp, timestamp);
+        assert_eq!(built.duration, Duration::milliseconds(1500));
+    }
+
+    #[test]
+    fn end_commit_uses_hidden_fractional_start_like_the_vue_setter() {
+        let timestamp = DateTime::parse_from_rfc3339("2024-06-15T13:45:30.500+00:00")
+            .expect("timestamp")
+            .with_timezone(&Utc);
+        let event = Event {
+            id: Some(11),
+            timestamp,
+            duration: Duration::milliseconds(1500),
+            data: serde_json::Map::new(),
+        };
+        let mut draft = draft_from_event(&event);
+        // Confirming the popup without changing the visible second still runs
+        // upstream's end setter. It keeps the hidden fractional start Date but
+        // recomputes a whole-second duration.
+        draft.end_committed = true;
+        let built = build_test_event(&draft).expect("end-committed draft builds");
+        assert_eq!(built.timestamp, timestamp);
+        assert_eq!(built.duration, Duration::seconds(1));
     }
 
     #[test]
@@ -2669,6 +2775,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15T13:45:30+00:00"),
             end: TextEdit::new("2024-06-15T14:45:30+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: Vec::new(),
             error: None,
             ready: true,
@@ -2927,6 +3039,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: Vec::new(),
             error: None,
             ready: true,

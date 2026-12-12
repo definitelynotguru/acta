@@ -462,14 +462,27 @@ fn parse_rate(text: &str) -> f64 {
 }
 
 fn effective_rate(state: &State, category: &str, default_rate: f64) -> f64 {
+    // Upstream falls back through `defaultRate || 0`: unlike row overrides,
+    // an unparsable/blank default is zero rather than NaN.
+    let fallback = if default_rate.is_nan() {
+        0.0
+    } else {
+        default_rate
+    };
     let Some(edit) = state.rate_overrides.get(category) else {
-        return default_rate;
+        return fallback;
     };
     if edit.text.is_empty() {
-        default_rate
+        fallback
     } else {
         parse_rate(&edit.text)
     }
+}
+
+fn total_amount(rows: &[BillingRow], state: &State, default_rate: f64) -> f64 {
+    rows.iter()
+        .map(|row| row.duration / 3600.0 * effective_rate(state, &row.key, default_rate))
+        .sum::<f64>()
 }
 
 fn format_amount(amount: f64) -> String {
@@ -503,10 +516,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         })
         .unwrap_or_default();
     let rate = parse_rate(&state.default_rate.text);
-    let total_amount = rows
-        .iter()
-        .map(|row| row.duration / 3600.0 * effective_rate(state, &row.key, rate))
-        .sum::<f64>();
+    let total_amount = total_amount(&rows, state, rate);
     let (export_start, export_end) = state
         .period_range
         .borrow()
@@ -776,8 +786,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
         if rate > 0.0 {
             summary.push_str(&format!(
-                " · {}: ${total_amount:.2}",
-                crate::i18n::tr(&locale, "ui.billing.estimatedTotal")
+                " · {}: {}",
+                crate::i18n::tr(&locale, "ui.billing.estimatedTotal"),
+                format_amount(total_amount)
             ));
         }
         page = page
@@ -968,6 +979,31 @@ mod tests {
             super::productivity_ui::today_with_offset(before_boundary, &start_of_day),
             NaiveDate::from_ymd_opt(2026, 12, 8).unwrap()
         );
+    }
+
+    #[test]
+    fn blank_default_rate_falls_back_to_zero_without_poisoning_explicit_rows() {
+        let mut state = super::State::default();
+        state
+            .rate_overrides
+            .insert("Work".into(), rune::TextEdit::new("5"));
+        let rows = vec![
+            super::BillingRow {
+                key: "Work".into(),
+                category: "Work".into(),
+                label: "Work".into(),
+                depth: 0,
+                duration: 3600.0,
+            },
+            super::BillingRow {
+                key: "Other".into(),
+                category: "Other".into(),
+                label: "Other".into(),
+                depth: 0,
+                duration: 3600.0,
+            },
+        ];
+        assert_eq!(super::total_amount(&rows, &state, f64::NAN), 5.0);
     }
 
     #[test]

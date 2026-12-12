@@ -235,6 +235,10 @@ impl EditorDateTimeField {
 pub(crate) trait EditorDateTimeDraft {
     fn datetime_text(&self, field: EditorDateTimeField) -> &TextEdit;
     fn datetime_text_mut(&mut self, field: EditorDateTimeField) -> &mut TextEdit;
+
+    /// Mark a popup commit as an upstream setter write even when the chosen
+    /// value formats to the same visible second as the original endpoint.
+    fn datetime_committed(&mut self, _field: EditorDateTimeField) {}
 }
 
 /// EventEditor's datetime computed values use moment().format(): second
@@ -570,6 +574,7 @@ pub(crate) fn apply_action<D: EditorDateTimeDraft>(
                 EditorDateTimeStep::Time => {
                     if let Some(draft) = draft {
                         write_picker_datetime(draft, state.field, state.datetime);
+                        draft.datetime_committed(state.field);
                     }
                     *picker = None;
                 }

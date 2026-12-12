@@ -662,6 +662,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 data_fields: Vec::new(),
                 error: Some("Failed to load event: event no longer exists".into()),
                 ready: false,
+                ..Default::default()
             },
             Err(error) => crate::pages::timeline::EditDraft {
                 bucket_id,
@@ -671,6 +672,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 data_fields: Vec::new(),
                 error: Some(error),
                 ready: false,
+                ..Default::default()
             },
         });
         tx.instant();
@@ -709,6 +711,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                             data_fields: Vec::new(),
                             error: None,
                             ready: false,
+                            ..Default::default()
                         }
                     });
                     let _ = is_save;
@@ -781,6 +784,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                         data_fields: Vec::new(),
                         error: None,
                         ready: false,
+                        ..Default::default()
                     }
                 });
                 let _ = is_save;

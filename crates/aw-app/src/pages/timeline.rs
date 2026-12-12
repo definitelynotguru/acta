@@ -50,10 +50,36 @@ pub struct EditDraft {
     pub event_id: i64,
     pub start: TextEdit,
     pub end: TextEdit,
+    pub authoritative_timestamp: DateTime<Utc>,
+    pub authoritative_duration: Duration,
+    pub initial_start: String,
+    pub initial_end: String,
+    pub start_committed: bool,
+    pub end_committed: bool,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
     /// Whether the authoritative event loaded and the form may be shown.
     pub ready: bool,
+}
+
+impl Default for EditDraft {
+    fn default() -> Self {
+        Self {
+            bucket_id: String::new(),
+            event_id: 0,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
+            data_fields: Vec::new(),
+            error: None,
+            ready: false,
+        }
+    }
 }
 
 impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
@@ -68,6 +94,13 @@ impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
         match field {
             EditorDateTimeField::Start => &mut self.start,
             EditorDateTimeField::End => &mut self.end,
+        }
+    }
+
+    fn datetime_committed(&mut self, field: EditorDateTimeField) {
+        match field {
+            EditorDateTimeField::Start => self.start_committed = true,
+            EditorDateTimeField::End => self.end_committed = true,
         }
     }
 }
@@ -410,15 +443,22 @@ pub(crate) fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
             (key.clone(), TextEdit::new(text_value), value.clone())
         })
         .collect();
+    let start =
+        event_editor_datetime::format_editor_datetime(event.timestamp.with_timezone(&Local));
+    let end = event_editor_datetime::format_editor_datetime(
+        (event.timestamp + event.duration).with_timezone(&Local),
+    );
     EditDraft {
         bucket_id: bucket_id.to_string(),
         event_id: event.id.unwrap_or(0),
-        start: TextEdit::new(event_editor_datetime::format_editor_datetime(
-            event.timestamp.with_timezone(&Local),
-        )),
-        end: TextEdit::new(event_editor_datetime::format_editor_datetime(
-            (event.timestamp + event.duration).with_timezone(&Local),
-        )),
+        authoritative_timestamp: event.timestamp,
+        authoritative_duration: event.duration,
+        initial_start: start.clone(),
+        initial_end: end.clone(),
+        start: TextEdit::new(start),
+        end: TextEdit::new(end),
+        start_committed: false,
+        end_committed: false,
         data_fields,
         error: None,
         ready: true,
@@ -442,9 +482,19 @@ fn build_edit_event(
     invalid_datetime: &'static str,
     _invalid_number: &'static str,
 ) -> Result<Event, String> {
-    let start = parse_edit_datetime(&draft.start.text, invalid_datetime)?;
-    let end = parse_edit_datetime(&draft.end.text, invalid_datetime)?;
-    let duration = crate::pages::event_editor::moment_diff_seconds(start, end);
+    let start_dirty = draft.start_committed || draft.start.text != draft.initial_start;
+    let end_dirty = draft.end_committed || draft.end.text != draft.initial_end;
+    let start = if start_dirty {
+        parse_edit_datetime(&draft.start.text, invalid_datetime)?
+    } else {
+        draft.authoritative_timestamp
+    };
+    let duration = if start_dirty || end_dirty {
+        let end = parse_edit_datetime(&draft.end.text, invalid_datetime)?;
+        crate::pages::event_editor::moment_diff_seconds(start, end)
+    } else {
+        draft.authoritative_duration
+    };
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
         let text = value_edit.text.clone();
@@ -3865,6 +3915,12 @@ mod tests {
             event_id: 3,
             start: TextEdit::new("2024-01-01T12:00:00+00:00"),
             end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 ("count".into(), TextEdit::new("3.5"), serde_json::json!(1)),
                 ("bad".into(), TextEdit::new("abc"), serde_json::json!(2)),
@@ -3890,6 +3946,12 @@ mod tests {
                 event_id: 3,
                 start: TextEdit::new("2024-01-01T12:00:00.500+00:00"),
                 end: TextEdit::new(end),
+                authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+                authoritative_duration: Duration::zero(),
+                initial_start: String::new(),
+                initial_end: String::new(),
+                start_committed: false,
+                end_committed: false,
                 data_fields: Vec::new(),
                 error: None,
                 ready: true,
@@ -4082,6 +4144,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 (
                     "title".into(),
@@ -4181,6 +4249,7 @@ mod tests {
             data_fields: Vec::new(),
             error: Some("Network Error".into()),
             ready: true,
+            ..Default::default()
         });
         let draft = app.pages.timeline.edit.clone().expect("draft");
         start_edit_mutation(&mut app, "bucket", draft, EditMutation::Delete(3), false);
@@ -4199,6 +4268,7 @@ mod tests {
             data_fields: Vec::new(),
             error: Some("Network Error".into()),
             ready: false,
+            ..Default::default()
         });
         let mut rt = rune::Runtime::new(
             app,
@@ -4258,6 +4328,12 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
+            authoritative_timestamp: DateTime::from_timestamp(0, 0).expect("unix epoch"),
+            authoritative_duration: Duration::zero(),
+            initial_start: String::new(),
+            initial_end: String::new(),
+            start_committed: false,
+            end_committed: false,
             data_fields: vec![
                 (
                     "title".into(),
