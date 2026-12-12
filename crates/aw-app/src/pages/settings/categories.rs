@@ -634,10 +634,8 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
             // failed write must never be presented as durable.
             let editor = &mut s.pages.category_builder.editor;
             editor.dirty = true;
-            editor.status = crate::i18n::interpolate(
-                crate::i18n::tr(&locale, "settings.categorization.saveError"),
-                &[("status", ""), ("detail", err.as_str())],
-            );
+            editor.status.clear();
+            crate::browser_alert(format!("Failed to save categories: {err}"));
         }
         Err(_) => {
             // The user moved on while this write was in flight. The network
@@ -715,6 +713,32 @@ fn valid_import_category(value: &Value) -> bool {
     true
 }
 
+/// Browser `shouldAttemptJsonImport` for a native path. Browsers infer
+/// `File.type` from the OS/extension; `mime_guess` is the closest desktop
+/// equivalent. Android's empty/octet-stream/text-plain cases intentionally
+/// still attempt JSON parsing.
+pub(crate) fn should_attempt_json_import(path: &std::path::Path) -> bool {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let file_type = mime.essence_str().to_ascii_lowercase();
+    if file_type.starts_with("image/")
+        || file_type.starts_with("video/")
+        || file_type.starts_with("audio/")
+    {
+        return false;
+    }
+    if file_type == "application/json" || file_type == "text/json" || file_type.ends_with("+json") {
+        return true;
+    }
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        return true;
+    }
+    file_type.is_empty() || file_type == "application/octet-stream" || file_type == "text/plain"
+}
+
 fn parse_import_file(
     path: &std::path::Path,
     locale: &str,
@@ -728,11 +752,11 @@ fn parse_import_file(
         return Err(invalid());
     };
     if items.iter().any(|item| !valid_import_category(item)) {
-        return Err("Could not import categories: file contains an invalid category.".into());
+        return Err(invalid());
     }
     let categories = items.iter().map(CatEdit::from_json).collect::<Vec<_>>();
     if categories.iter().any(Option::is_none) {
-        return Err("Could not import categories: file contains an invalid category.".into());
+        return Err(invalid());
     }
     let id = parsed.get("id").and_then(Value::as_str).map(str::to_string);
     Ok((id, categories.into_iter().flatten().collect()))
@@ -762,7 +786,8 @@ pub(crate) fn apply_import_answer(s: &mut AppState, answer: CategoryImportAnswer
             editor.status = "Imported categories. Save to make them durable.".into();
         }
         Err(error) => {
-            s.pages.category_builder.editor.status = error;
+            s.pages.category_builder.editor.status.clear();
+            crate::browser_alert(error);
         }
     }
 }
@@ -2101,8 +2126,7 @@ fn submit_create_category_set(s: &mut AppState) {
     if create_category_set(s, &name) {
         close_category_set_modal(s);
     } else {
-        s.pages.category_builder.editor.status =
-            format!("A set named \"{}\" already exists.", name.trim());
+        crate::browser_alert(format!("A set named \"{}\" already exists.", name.trim()));
     }
 }
 
@@ -4257,6 +4281,13 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     let Ok(Some(path)) = answer else {
                         return;
                     };
+                    if !should_attempt_json_import(&path) {
+                        crate::browser_alert(crate::i18n::tr(
+                            &locale,
+                            "settings.categorization.invalidImportType",
+                        ));
+                        return;
+                    }
                     editor.pending_import_path = Some(path.clone());
                     editor.status = "Importing categories…".into();
                     editor.import_loader.request(path, move |path| {
@@ -4559,6 +4590,74 @@ mod tests {
     }
 
     #[test]
+    fn json_import_type_gate_matches_browser_file_type_rules() {
+        use std::path::Path;
+        assert!(!super::should_attempt_json_import(Path::new(
+            "categories.png"
+        )));
+        assert!(!super::should_attempt_json_import(Path::new(
+            "categories.mp4"
+        )));
+        assert!(!super::should_attempt_json_import(Path::new(
+            "categories.mp3"
+        )));
+        assert!(super::should_attempt_json_import(Path::new(
+            "categories.json"
+        )));
+        assert!(super::should_attempt_json_import(Path::new(
+            "categories.txt"
+        )));
+        assert!(super::should_attempt_json_import(Path::new(
+            "categories.bin"
+        )));
+        assert!(super::should_attempt_json_import(Path::new("categories")));
+    }
+
+    #[test]
+    fn invalid_import_uses_blocking_alert_and_no_inline_error() {
+        let mut app = crate::AppState::default();
+        app.pages.category_builder.editor.pending_import_path =
+            Some(std::path::PathBuf::from("/tmp/import.json"));
+
+        super::apply_import_answer(
+            &mut app,
+            super::CategoryImportAnswer {
+                path: std::path::PathBuf::from("/tmp/import.json"),
+                result: Err(
+                    "Could not import categories: file is not a valid JSON category export.".into(),
+                ),
+            },
+        );
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Could not import categories: file is not a valid JSON category export."]
+        );
+        assert!(app.pages.category_builder.editor.status.is_empty());
+    }
+
+    #[test]
+    fn duplicate_category_set_name_uses_blocking_alert_and_keeps_modal_open() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = json!({});
+        app.core = crate::model::Load::Ready(core);
+        super::ensure_editor_store(&mut app);
+        assert!(super::create_category_set(&mut app, "focus"));
+        app.pages.category_builder.editor.create_set_name = rune::TextEdit::new("focus");
+        app.pages.category_builder.editor.create_set_modal = true;
+
+        super::submit_create_category_set(&mut app);
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["A set named \"focus\" already exists."]
+        );
+        assert!(app.pages.category_builder.editor.create_set_modal);
+        assert!(app.pages.category_builder.editor.status.is_empty());
+    }
+
+    #[test]
     fn import_validation_rejects_malformed_categories_instead_of_filtering() {
         let path =
             std::env::temp_dir().join(format!("acta-invalid-import-{}.json", std::process::id()));
@@ -4573,7 +4672,10 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        assert!(parse_import_file(&path, "en").is_err());
+        assert_eq!(
+            parse_import_file(&path, "en").unwrap_err(),
+            "Could not import categories: file is not a valid JSON category export."
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -4756,11 +4858,15 @@ mod tests {
         let editor = &s.pages.category_builder.editor;
         assert!(editor.dirty);
         assert!(editor.classes.is_some());
-        assert_eq!(editor.status, "Failed to save categories: offline");
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Failed to save categories: offline"]
+        );
+        assert!(editor.status.is_empty());
     }
 
     #[test]
-    fn failed_classes_save_status_uses_the_selected_upstream_locale() {
+    fn failed_classes_save_alert_is_not_localized_upstream() {
         let mut s = crate::AppState::default();
         s.pages
             .settings
@@ -4782,9 +4888,10 @@ mod tests {
         );
 
         assert_eq!(
-            s.pages.category_builder.editor.status,
-            "No se pudieron guardar las categorías: offline"
+            crate::take_browser_alerts(),
+            ["Failed to save categories: offline"]
         );
+        assert!(s.pages.category_builder.editor.status.is_empty());
     }
 
     fn catpath(path: &[&str]) -> super::CatEdit {

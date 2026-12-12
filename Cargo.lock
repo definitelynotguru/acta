@@ -556,6 +556,7 @@ dependencies = [
  "icu_datetime",
  "icu_locale",
  "log",
+ "mime_guess",
  "minisign-verify",
  "nix 0.32.0",
  "objc2 0.6.5",

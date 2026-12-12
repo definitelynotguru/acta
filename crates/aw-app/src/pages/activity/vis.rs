@@ -84,6 +84,40 @@ fn mark_views_dirty(s: &mut AppState) {
     s.pages.activity.views_dirty = true;
 }
 
+fn validate_or_alert_new_view(s: &mut AppState) -> bool {
+    ensure_views_loaded(s);
+    let locale = crate::effective_locale(s);
+    let state = &mut s.pages.activity;
+    let valid = views::validate_new_view(
+        &locale,
+        &state.views,
+        &state.new_view_id.text,
+        &state.new_view_name.text,
+    );
+    match valid {
+        Ok(()) => true,
+        Err(error) => {
+            state.new_view_error.clear();
+            crate::browser_alert(error);
+            false
+        }
+    }
+}
+
+fn restore_default_views(s: &mut AppState) {
+    mark_views_dirty(s);
+    let redirect = !s.route.path().contains("default");
+    let locale = crate::effective_locale(s);
+    let state = &mut s.pages.activity;
+    state.views = views::default_views();
+    state.views_dirty = true;
+    state.confirm_remove = false;
+    if redirect && let Route::Activity { view_id, .. } = &mut s.route {
+        *view_id = Some("default".into());
+    }
+    crate::browser_alert(crate::i18n::tr(&locale, "activityView.restoreAlert"));
+}
+
 /// Which editing flow started a views-save mutation. The answer carries it
 /// back so central polling can apply the matching success/rollback semantics.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3497,13 +3531,7 @@ pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El
                 if s.pages.activity.saving {
                     return;
                 }
-                mark_views_dirty(s);
-                s.pages.activity.views = views::default_views();
-                s.pages.activity.views_dirty = true;
-                s.pages.activity.confirm_remove = false;
-                if let Route::Activity { view_id, .. } = &mut s.route {
-                    *view_id = Some("default".into());
-                }
+                restore_default_views(s);
             },
         ));
     out.child(buttons).child(
@@ -3621,13 +3649,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                     if s.pages.activity.saving {
                         return;
                     }
-                    mark_views_dirty(s);
-                    s.pages.activity.views = views::default_views();
-                    s.pages.activity.views_dirty = true;
-                    s.pages.activity.confirm_remove = false;
-                    if let Route::Activity { view_id, .. } = &mut s.route {
-                        *view_id = Some("default".into());
-                    }
+                    restore_default_views(s);
                 },
             ))
             .child(action_button(
@@ -3883,21 +3905,14 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
                         if s.pages.activity.new_view_saving || s.pages.activity.saving {
                             return;
                         }
-                        ensure_views_loaded(s);
+                        if !validate_or_alert_new_view(s) {
+                            return;
+                        }
                         // Upstream checks the raw input (`=== ''`), so whitespace
                         // is a valid if unusual id/name and is preserved verbatim.
                         let id = s.pages.activity.new_view_id.text.clone();
                         let name = s.pages.activity.new_view_name.text.clone();
                         let effective_locale = crate::effective_locale(s);
-                        if let Err(err) = views::validate_new_view(
-                            &effective_locale,
-                            &s.pages.activity.views,
-                            &id,
-                            &name,
-                        ) {
-                            s.pages.activity.new_view_error = err;
-                            return;
-                        }
                         let added = views::add_view(
                             &effective_locale,
                             &mut s.pages.activity.views,
@@ -4067,6 +4082,56 @@ pub fn custom_vis_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_new_view_form_uses_blocking_alert_not_inline_error() {
+        let mut state = AppState::default();
+        state.pages.activity.views = views::default_views();
+        state.pages.activity.new_view_error = "stale".into();
+
+        assert!(!validate_or_alert_new_view(&mut state));
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Invalid form input: Missing ID, Missing name"]
+        );
+        assert!(state.pages.activity.new_view_error.is_empty());
+    }
+
+    #[test]
+    fn restoring_default_views_uses_blocking_upstream_confirmation() {
+        let mut state = AppState::default();
+        state.route = Route::Activity {
+            host: "host".into(),
+            period_length: None,
+            date: None,
+            view_id: Some("custom".into()),
+            category: None,
+        };
+        state.pages.activity.views = vec![View {
+            id: "custom".into(),
+            name: "Custom".into(),
+            elements: Vec::new(),
+        }];
+
+        restore_default_views(&mut state);
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            [
+                "All views have been restored to defaults. Changes won't be saved until you click Save."
+            ]
+        );
+        assert!(state.pages.activity.views_dirty);
+        assert_eq!(state.pages.activity.views, views::default_views());
+        assert!(matches!(
+            state.route,
+            Route::Activity {
+                view_id: Some(ref id),
+                ..
+            } if id == "default"
+        ));
+    }
 
     #[test]
     fn bucket_identity_canonicalizes_object_keys_and_preserves_types() {
