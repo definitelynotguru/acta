@@ -1094,6 +1094,84 @@ fn embedded_category_filter_includes_uncategorized_and_descendant_paths() {
 }
 
 #[test]
+fn embedded_ai_summary_context_uses_canonical_query_results() {
+    let (_tempdir, base_url) = spawn_test_server("ai-summary-context");
+    let client = client_for(&base_url).expect("client");
+    let host = client.get_info().expect("info").hostname;
+    let start = Utc::now() - Duration::hours(2);
+    let end = start + Duration::minutes(30);
+    let window = format!("aw-watcher-window_{host}");
+    let afk = format!("aw-watcher-afk_{host}");
+    let browser = format!("aw-watcher-web-firefox_{host}");
+    create_bucket_for_host(&client, &window, "currentwindow", &host);
+    create_bucket_for_host(&client, &afk, "afkstatus", &host);
+    create_bucket_for_host(&client, &browser, "web.tab.current", &host);
+    client
+        .insert_events(
+            &window,
+            vec![
+                Event::new(
+                    start + Duration::minutes(1),
+                    Duration::minutes(4),
+                    data(&[("app", "firefox".into()), ("title", "Example".into())]),
+                ),
+                Event::new(
+                    start + Duration::minutes(7),
+                    Duration::minutes(3),
+                    data(&[("app", "Other".into()), ("title", "misc".into())]),
+                ),
+            ],
+        )
+        .expect("insert window events");
+    client
+        .insert_events(
+            &afk,
+            vec![Event::new(
+                start,
+                Duration::minutes(5),
+                data(&[("status", "not-afk".into())]),
+            )],
+        )
+        .expect("insert afk events");
+    client
+        .insert_events(
+            &browser,
+            vec![Event::new(
+                start + Duration::minutes(1),
+                Duration::minutes(2),
+                data(&[
+                    ("url", "https://example.com/path?q=1".into()),
+                    ("title", "Example".into()),
+                ]),
+            )],
+        )
+        .expect("insert browser events");
+    client
+        .set_setting(
+            "classes",
+            &serde_json::json!([
+                {"name":["Work","Programming"],"rule":{"type":"regex","regex":"firefox","ignore_case":true}}
+            ]),
+        )
+        .expect("set classes");
+
+    let core = aw_app::api::fetch_core(&base_url, &core_request(Some(host.clone()), start, end))
+        .expect("fetch core");
+    let output = aw_app::pages::ai_summary::build_context(&core, &base_url, &host, 1, false, false)
+        .expect("build AI summary context");
+    assert!(
+        output.contains("Tracked: 7m — active after AFK filtering: 4m (57%)"),
+        "{output}"
+    );
+    assert!(
+        output.contains("  Work > Programming: 4m (100%)"),
+        "{output}"
+    );
+    assert!(output.contains("  example.com: 2m (100%)"), "{output}");
+    assert!(!output.contains("misc"), "{output}");
+}
+
+#[test]
 fn embedded_all_time_starts_at_earliest_relevant_event() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let port = aw_app::free_port("127.0.0.1");

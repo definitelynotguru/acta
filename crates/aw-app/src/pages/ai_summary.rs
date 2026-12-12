@@ -5,14 +5,11 @@ use std::time::Instant;
 
 use crate::theme::awtype as type_;
 use chrono::{Local, TimeZone, Utc};
-use regex::Regex;
 use rune::prefs::Prefs;
 use rune::{Cx, El, Latest, TextEdit, col, el, row, spacer, text};
 use serde_json::json;
 
 use crate::AppState;
-use crate::api::client_for;
-use crate::model::{data_string, event_seconds, format_duration};
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
 
@@ -184,24 +181,79 @@ fn browser_buckets(core: &crate::model::CoreData, host: &str) -> (Vec<String>, b
     (direct, fallback)
 }
 
-fn url_domain(url: &str) -> Option<String> {
-    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
-    let host = without_scheme
-        .split(['/', '?', '#'])
-        .next()?
-        .split('@')
-        .last()?
-        .split(':')
-        .next()?;
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+fn decoded_array(value: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+    match value {
+        Some(serde_json::Value::String(raw)) => serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|decoded| decoded.as_array().cloned())
+            .unwrap_or_default(),
+        Some(value) => value.as_array().cloned().unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+fn category_entry_name(entry: &serde_json::Value) -> Option<Vec<String>> {
+    Some(
+        entry
+            .get("name")?
+            .as_array()?
+            .iter()
+            .filter_map(|part| part.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// Metadata-preserving equivalent of upstream `mergeCategorySets` over active
+/// sets in priority order. The query helpers consume only rules, but AI
+/// Summary's privacy filter needs each effective category's `data.private`.
+fn effective_category_entries(settings: &serde_json::Value) -> Vec<serde_json::Value> {
+    let sets = decoded_array(settings.get("category_sets"));
+    let active_ids = decoded_array(settings.get("active_set_ids"))
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect::<Vec<_>>();
+    if !sets.is_empty() && !active_ids.is_empty() {
+        let ordered = active_ids
+            .iter()
+            .filter_map(|id| {
+                sets.iter().find(|set| {
+                    set.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())
+                })
+            })
+            .collect::<Vec<_>>();
+        if !ordered.is_empty() {
+            let hidden = ordered[0]
+                .get("tombstones")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|name| name.as_str().map(str::to_string))
+                        .collect::<HashSet<_>>()
+                })
+                .unwrap_or_default();
+            let mut seen = HashSet::new();
+            let mut merged = Vec::new();
+            for (index, set) in ordered.iter().enumerate() {
+                for category in decoded_array(set.get("categories")) {
+                    let Some(name) = category_entry_name(&category) else {
+                        continue;
+                    };
+                    let key = serde_json::to_string(&name).unwrap_or_default();
+                    if !seen.contains(&key) && (index == 0 || !hidden.contains(&key)) {
+                        seen.insert(key);
+                        merged.push(category);
+                    }
+                }
+            }
+            return merged;
+        }
+    }
+    decoded_array(settings.get("classes"))
 }
 
 fn private_categories(settings: &serde_json::Value) -> Vec<Vec<String>> {
-    settings
-        .get("classes")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default()
+    effective_category_entries(settings)
         .iter()
         .filter(|class| {
             class
@@ -219,36 +271,6 @@ fn private_categories(settings: &serde_json::Value) -> Vec<Vec<String>> {
             })
         })
         .collect()
-}
-
-fn category_for(settings: &serde_json::Value, app: &str, title: &str) -> Vec<String> {
-    for class in settings
-        .get("classes")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default()
-    {
-        let pattern = class
-            .get("rule")
-            .and_then(|r| r.get("regex"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if let Ok(regex) = Regex::new(pattern) {
-            if regex.is_match(app) || regex.is_match(title) {
-                return class
-                    .get("name")
-                    .and_then(|v| v.as_array())
-                    .map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_else(|| vec!["Uncategorized".into()]);
-            }
-        }
-    }
-    vec!["Uncategorized".into()]
 }
 
 fn under(category: &[String], parent: &[String]) -> bool {
@@ -286,7 +308,409 @@ fn add_daily_seconds(
     }
 }
 
-fn build_context(
+fn json_duration(event: &serde_json::Value) -> f64 {
+    event
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+}
+
+fn json_data_string<'a>(event: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    event.get("data")?.get(key)?.as_str()
+}
+
+fn json_nonempty_data_string<'a>(event: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    json_data_string(event, key).filter(|value| !value.is_empty())
+}
+
+fn json_category(event: &serde_json::Value) -> Option<Vec<String>> {
+    event
+        .get("data")?
+        .get("$category")?
+        .as_array()
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| part.as_str().map(str::to_string))
+                .collect()
+        })
+}
+
+fn category_or_uncategorized(category: Option<Vec<String>>) -> Vec<String> {
+    category.unwrap_or_else(|| vec!["Uncategorized".into()])
+}
+
+fn is_uncategorized(category: Option<&[String]>) -> bool {
+    match category {
+        None => true,
+        Some(category) => category.is_empty() || category == ["Uncategorized"],
+    }
+}
+
+fn upstream_under_category(category: &[String], parent: &[String]) -> bool {
+    !parent.is_empty() && under(category, parent)
+}
+
+fn context_duration(seconds: f64) -> String {
+    if seconds < 60.0 {
+        format!("{}s", seconds.round() as i64)
+    } else if seconds < 3600.0 {
+        format!("{}m", (seconds / 60.0).round() as i64)
+    } else {
+        let hours = (seconds / 3600.0).floor() as i64;
+        let minutes = (((seconds % 3600.0) / 60.0).round()) as i64;
+        if minutes > 0 {
+            format!("{hours}h {minutes}m")
+        } else {
+            format!("{hours}h")
+        }
+    }
+}
+
+fn context_share(value: f64) -> String {
+    format!("{}%", (value * 100.0).round() as i64)
+}
+
+fn bump_duration(entries: &mut Vec<(String, f64)>, key: String, seconds: f64) {
+    if let Some((_, duration)) = entries.iter_mut().find(|(existing, _)| *existing == key) {
+        *duration += seconds;
+    } else {
+        entries.push((key, seconds));
+    }
+}
+
+fn bump_category_duration(entries: &mut Vec<(Vec<String>, f64)>, key: Vec<String>, seconds: f64) {
+    if let Some((_, duration)) = entries.iter_mut().find(|(existing, _)| *existing == key) {
+        *duration += seconds;
+    } else {
+        entries.push((key, seconds));
+    }
+}
+
+fn json_event_time(event: &serde_json::Value) -> Option<(chrono::DateTime<Utc>, f64)> {
+    let timestamp = event.get("timestamp")?.as_str()?;
+    let start = chrono::DateTime::parse_from_rfc3339(timestamp)
+        .ok()?
+        .with_timezone(&Utc);
+    Some((start, json_duration(event)))
+}
+
+fn add_daily_json_seconds(daily: &mut BTreeMap<String, f64>, event: &serde_json::Value) {
+    let seconds = json_duration(event);
+    if seconds <= 0.0 {
+        return;
+    }
+    let Some((start, _)) = json_event_time(event) else {
+        *daily.entry("unknown".into()).or_default() += seconds;
+        return;
+    };
+    add_daily_seconds(
+        daily,
+        start,
+        chrono::Duration::milliseconds((seconds * 1000.0) as i64),
+    );
+}
+
+fn focus_stats_json(events: &[serde_json::Value]) -> (usize, usize, f64, f64) {
+    let mut blocks = Vec::new();
+    let mut app_switches = 0usize;
+    let mut current_app: Option<String> = None;
+    let mut current_duration = 0.0;
+    let mut previous_end: Option<f64> = None;
+
+    for event in events {
+        let app = json_nonempty_data_string(event, "app")
+            .unwrap_or("unknown")
+            .to_string();
+        if current_app.as_deref().is_some_and(|current| current != app) {
+            app_switches += 1;
+        }
+        let (start_seconds, duration) = json_event_time(event)
+            .map(|(start, duration)| (start.timestamp_millis() as f64 / 1000.0, duration))
+            .unwrap_or((0.0, json_duration(event)));
+        let contiguous = current_app.as_deref() == Some(app.as_str())
+            && previous_end.is_some_and(|end| start_seconds - end <= 1.0);
+        if contiguous {
+            current_duration += duration;
+        } else {
+            if current_app.is_some() {
+                blocks.push(current_duration);
+            }
+            current_app = Some(app);
+            current_duration = duration;
+        }
+        previous_end = Some(start_seconds + duration);
+    }
+    if current_app.is_some() {
+        blocks.push(current_duration);
+    }
+    blocks.sort_by(|a, b| a.total_cmp(b));
+    let median = if blocks.is_empty() {
+        0.0
+    } else if blocks.len() % 2 == 1 {
+        blocks[(blocks.len() - 1) / 2]
+    } else {
+        (blocks[blocks.len() / 2 - 1] + blocks[blocks.len() / 2]) / 2.0
+    };
+    (
+        app_switches,
+        blocks.len(),
+        blocks.iter().copied().fold(0.0, f64::max),
+        median,
+    )
+}
+
+fn truncation_note(
+    total: usize,
+    shown: usize,
+    entries_seconds: impl Iterator<Item = f64>,
+) -> String {
+    format!(
+        "(+{} more, {})",
+        total.saturating_sub(shown),
+        context_duration(entries_seconds.sum())
+    )
+}
+
+/// Port of upstream `buildActivityContext` + `formatActivityContext`: the
+/// exported context contains only derived statistics, uses server-computed
+/// `$category`/`$domain` fields, truncates each section at upstream limits,
+/// and formats durations in upstream's coarse minute/hour form.
+fn format_activity_context(
+    events: &[serde_json::Value],
+    domain_events: &[serde_json::Value],
+    tracked_seconds: f64,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
+    host: &str,
+    timezone: &str,
+    exclude_uncategorized: bool,
+    private_categories: &[Vec<String>],
+) -> String {
+    let active_seconds = events.iter().map(json_duration).sum::<f64>();
+    let mut kept = Vec::new();
+    let mut excluded_keys = HashSet::new();
+    let mut excluded_seconds = 0.0;
+    for event in events {
+        let category = json_category(event);
+        let exclude_uncategorized_hit =
+            exclude_uncategorized && is_uncategorized(category.as_deref());
+        let private_hit = category.as_deref().is_some_and(|category| {
+            private_categories
+                .iter()
+                .any(|parent| upstream_under_category(category, parent))
+        });
+        if exclude_uncategorized_hit || private_hit {
+            excluded_seconds += json_duration(event);
+            excluded_keys.insert(
+                serde_json::to_string(&category_or_uncategorized(category)).unwrap_or_default(),
+            );
+        } else {
+            kept.push(event.clone());
+        }
+    }
+    let exported_seconds = kept.iter().map(json_duration).sum::<f64>();
+
+    let mut apps: Vec<(String, f64, HashSet<String>)> = Vec::new();
+    for event in &kept {
+        let app = json_nonempty_data_string(event, "app")
+            .unwrap_or("unknown")
+            .to_string();
+        let seconds = json_duration(event);
+        if let Some((_, duration, titles)) =
+            apps.iter_mut().find(|(existing, _, _)| *existing == app)
+        {
+            *duration += seconds;
+            if let Some(title) = json_data_string(event, "title").filter(|title| !title.is_empty())
+            {
+                titles.insert(title.to_string());
+            }
+        } else {
+            let mut titles = HashSet::new();
+            if let Some(title) = json_data_string(event, "title").filter(|title| !title.is_empty())
+            {
+                titles.insert(title.to_string());
+            }
+            apps.push((app, seconds, titles));
+        }
+    }
+    apps.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut categories: Vec<(Vec<String>, f64)> = Vec::new();
+    for event in &kept {
+        bump_category_duration(
+            &mut categories,
+            category_or_uncategorized(json_category(event)),
+            json_duration(event),
+        );
+    }
+    categories.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let privacy_filter_active = exclude_uncategorized || !private_categories.is_empty();
+    let mut domains: Vec<(String, f64)> = Vec::new();
+    if !privacy_filter_active {
+        for event in domain_events {
+            if let Some(domain) = json_nonempty_data_string(event, "$domain") {
+                bump_duration(&mut domains, domain.to_string(), json_duration(event));
+            }
+        }
+    }
+    let domain_total = domains.iter().map(|(_, seconds)| *seconds).sum::<f64>();
+    domains.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut daily = BTreeMap::new();
+    for event in &kept {
+        add_daily_json_seconds(&mut daily, event);
+    }
+
+    let days = ((end - start).num_milliseconds() as f64 / 86_400_000.0)
+        .round()
+        .max(1.0) as i64;
+    let active_share = if tracked_seconds > 0.0 {
+        Some(active_seconds / tracked_seconds)
+    } else {
+        None
+    };
+    let privacy_coverage = if active_seconds > 0.0 {
+        exported_seconds / active_seconds
+    } else {
+        1.0
+    };
+
+    let mut lines = vec![
+        format!(
+            "Activity context — {} to {} ({days} day(s), {timezone})",
+            start.format("%Y-%m-%d"),
+            end.format("%Y-%m-%d")
+        ),
+        format!("Host(s): {host}"),
+        format!(
+            "Tracked: {} — active after AFK filtering: {} ({})",
+            context_duration(tracked_seconds),
+            context_duration(active_seconds),
+            active_share
+                .map(context_share)
+                .unwrap_or_else(|| "n/a".into())
+        ),
+        format!("Summarized below: {}", context_duration(exported_seconds)),
+    ];
+
+    if excluded_seconds > 0.0 || !excluded_keys.is_empty() {
+        let count = excluded_keys.len();
+        lines.push(String::new());
+        lines.push(format!(
+            "Privacy filter: withheld {} ({} of active time) from {count} excluded {}",
+            context_duration(excluded_seconds),
+            context_share(1.0 - privacy_coverage),
+            if count == 1 { "category" } else { "categories" }
+        ));
+    }
+
+    if !categories.is_empty() {
+        lines.push(String::new());
+        lines.push("Categories:".into());
+        for (category, seconds) in categories.iter().take(15) {
+            lines.push(format!(
+                "  {}: {} ({})",
+                category.join(" > "),
+                context_duration(*seconds),
+                context_share(if exported_seconds > 0.0 {
+                    seconds / exported_seconds
+                } else {
+                    0.0
+                })
+            ));
+        }
+        if categories.len() > 15 {
+            lines.push(format!(
+                "  {}",
+                truncation_note(
+                    categories.len(),
+                    15,
+                    categories.iter().skip(15).map(|(_, seconds)| *seconds)
+                )
+            ));
+        }
+    }
+
+    if !apps.is_empty() {
+        lines.push(String::new());
+        lines.push(
+            "Applications (distinct-title count in parentheses; titles not included):".into(),
+        );
+        for (app, seconds, titles) in apps.iter().take(15) {
+            lines.push(format!(
+                "  {app}: {} ({}, {} titles)",
+                context_duration(*seconds),
+                context_share(if exported_seconds > 0.0 {
+                    seconds / exported_seconds
+                } else {
+                    0.0
+                }),
+                titles.len()
+            ));
+        }
+        if apps.len() > 15 {
+            lines.push(format!(
+                "  {}",
+                truncation_note(
+                    apps.len(),
+                    15,
+                    apps.iter().skip(15).map(|(_, seconds, _)| *seconds)
+                )
+            ));
+        }
+    }
+
+    if !domains.is_empty() {
+        lines.push(String::new());
+        lines.push("Browser domains (host only, no paths or query strings):".into());
+        for (domain, seconds) in domains.iter().take(10) {
+            lines.push(format!(
+                "  {domain}: {} ({})",
+                context_duration(*seconds),
+                context_share(if domain_total > 0.0 {
+                    seconds / domain_total
+                } else {
+                    0.0
+                })
+            ));
+        }
+        if domains.len() > 10 {
+            lines.push(format!(
+                "  {}",
+                truncation_note(
+                    domains.len(),
+                    10,
+                    domains.iter().skip(10).map(|(_, seconds)| *seconds)
+                )
+            ));
+        }
+    }
+
+    if !daily.is_empty() {
+        lines.push(String::new());
+        lines.push("Active time per day:".into());
+        for (date, seconds) in daily {
+            lines.push(format!("  {date}: {}", context_duration(seconds)));
+        }
+    }
+
+    let (app_switches, block_count, longest, median) = focus_stats_json(&kept);
+    lines.push(String::new());
+    lines.push("Focus:".into());
+    lines.push(format!(
+        "  App switches: {app_switches} across {block_count} block(s)"
+    ));
+    lines.push(format!(
+        "  Longest uninterrupted block: {}",
+        context_duration(longest)
+    ));
+    lines.push(format!("  Median block: {}", context_duration(median)));
+    lines.join("\n")
+}
+
+pub fn build_context(
     core: &crate::model::CoreData,
     server_url: &str,
     host: &str,
@@ -298,230 +722,66 @@ fn build_context(
         .ok_or_else(|| format!("No window-watcher bucket found for host: {host}"))?;
     let end = Utc::now();
     let start = end - chrono::Duration::days(days);
-    let client = client_for(server_url)?;
-    let mut events = client
-        .get_events(&bucket, Some(start), Some(end), Some(50_000))
-        .map_err(|err| err.to_string())?;
-    // Upstream reports tracked time before AFK filtering, then active time
-    // after it. Keep the pre-filter total before rewriting event durations.
-    let tracked_before_afk = events.iter().map(event_seconds).sum::<f64>();
-    if let Some(afk_bucket) = afk_bucket(core, host) {
-        let afk_events = client
-            .get_events(&afk_bucket, Some(start), Some(end), Some(50_000))
-            .map_err(|err| err.to_string())?
-            .into_iter()
-            .filter(|event| event.data.get("status").and_then(|v| v.as_str()) == Some("not-afk"))
-            .collect::<Vec<_>>();
-        if !afk_events.is_empty() {
-            events = events
-                .into_iter()
-                .filter_map(|mut event| {
-                    let event_end = event.timestamp + event.duration;
-                    let overlap_seconds = afk_events
-                        .iter()
-                        .map(|afk| {
-                            let afk_end = afk.timestamp + afk.duration;
-                            let overlap_start = event.timestamp.max(afk.timestamp);
-                            let overlap_end = event_end.min(afk_end);
-                            ((overlap_end - overlap_start).num_milliseconds().max(0)) as f64
-                                / 1000.0
-                        })
-                        .sum::<f64>();
-                    if overlap_seconds > 0.0 {
-                        event.duration =
-                            chrono::Duration::milliseconds((overlap_seconds * 1000.0) as i64);
-                        Some(event)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-        }
-    }
-    let privacy_filter_active = exclude_uncategorized || exclude_private;
+    let afk_bucket = afk_bucket(core, host).unwrap_or_default();
     let (browser_bucket_ids, browser_fallback_used) = browser_buckets(core, host);
-    let mut domain_totals: BTreeMap<String, f64> = BTreeMap::new();
-    if !privacy_filter_active {
-        for bucket in browser_bucket_ids {
-            let browser_events = client
-                .get_events(&bucket, Some(start), Some(end), Some(50_000))
-                .map_err(|err| err.to_string())?;
-            for event in &browser_events {
-                if let Some(domain) = data_string(event, "url").and_then(url_domain) {
-                    *domain_totals.entry(domain).or_default() += event_seconds(event);
-                }
-            }
-        }
-    }
+    let params = crate::canonical_queries::DesktopQueryParams {
+        bid_window: bucket,
+        bid_afk: afk_bucket.clone(),
+        // Upstream passes `Boolean(afkBucketId)`: with no AFK bucket the
+        // canonical window events remain unfiltered rather than disappearing.
+        filter_afk: !afk_bucket.is_empty(),
+        always_active_pattern: None,
+        base: crate::canonical_queries::BaseQueryParams {
+            categories: Some(crate::api::classes_for_query_from_settings(&core.settings)),
+            bid_browsers: browser_bucket_ids,
+            bid_browsers_omitted: false,
+            ..Default::default()
+        },
+    };
+    let query = crate::canonical_queries::analysis_context_query(&params).join("\n");
+    let mut results = crate::api::query(server_url, &query, vec![(start, end)])?;
+    let result = results
+        .drain(..)
+        .next()
+        .ok_or_else(|| "analysis context query returned no period result".to_string())?;
+    let events = result
+        .get("events")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let domain_events = result
+        .get("browser_domains")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tracked_seconds = result
+        .get("tracked_duration")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
     let private = if exclude_private {
         private_categories(&core.settings)
     } else {
         Vec::new()
     };
-    let mut app_totals: BTreeMap<String, (f64, HashSet<String>)> = BTreeMap::new();
-    let mut cat_totals: BTreeMap<String, f64> = BTreeMap::new();
-    let mut daily: BTreeMap<String, f64> = BTreeMap::new();
-    let tracked = tracked_before_afk;
-    let mut active = 0.0;
-    let mut exported = 0.0;
-    let mut excluded = 0.0;
-    let mut switches = 0usize;
-    let mut blocks = 0usize;
-    let mut longest: f64 = 0.0;
-    let mut previous_app = String::new();
-    let mut previous_end: Option<f64> = None;
-    let mut current_block = 0.0;
-    let mut block_lengths = Vec::new();
-    let mut sorted = events;
-    sorted.sort_by_key(|event| event.timestamp);
-    for event in &sorted {
-        let app = data_string(event, "app").unwrap_or("unknown").to_string();
-        let title = data_string(event, "title").unwrap_or("").to_string();
-        let seconds = event_seconds(event);
-        active += seconds;
-        let category = category_for(&core.settings, &app, &title);
-        let uncategorized = category == ["Uncategorized"];
-        let private_hit = private.iter().any(|p| under(&category, p));
-        if (exclude_uncategorized && uncategorized) || private_hit {
-            excluded += seconds;
-        } else {
-            exported += seconds;
-            app_totals.entry(app.clone()).or_default().0 += seconds;
-            app_totals.entry(app.clone()).or_default().1.insert(title);
-            *cat_totals.entry(category.join(" > ")).or_default() += seconds;
-            add_daily_seconds(&mut daily, event.timestamp, event.duration);
-        }
-        let event_start = event.timestamp.timestamp_millis() as f64 / 1000.0;
-        let contiguous =
-            app == previous_app && previous_end.is_some_and(|end| event_start - end <= 1.0);
-        if app != previous_app && !previous_app.is_empty() {
-            switches += 1;
-        }
-        if contiguous {
-            current_block += seconds;
-        } else {
-            if !previous_app.is_empty() {
-                block_lengths.push(current_block);
-                longest = longest.max(current_block);
-            }
-            blocks += 1;
-            current_block = seconds;
-            previous_app = app;
-        }
-        previous_end = Some(event_start + seconds);
-    }
-    if blocks > 0 {
-        block_lengths.push(current_block);
-        longest = longest.max(current_block);
-    }
-    block_lengths.sort_by(|a, b| a.total_cmp(b));
-    let median = if block_lengths.is_empty() {
-        0.0
-    } else if block_lengths.len() % 2 == 1 {
-        block_lengths[block_lengths.len() / 2]
-    } else {
-        (block_lengths[block_lengths.len() / 2 - 1] + block_lengths[block_lengths.len() / 2]) / 2.0
-    };
-    let active_share = if tracked > 0.0 { active / tracked } else { 0.0 };
-    let mut lines = vec![
-        format!(
-            "Activity context — {} to {} ({days} day(s), local)",
-            start.with_timezone(&Local).format("%Y-%m-%d"),
-            end.with_timezone(&Local).format("%Y-%m-%d")
-        ),
-        format!("Host(s): {host}"),
-        format!(
-            "Tracked: {} — active after AFK filtering: {} ({:.0}%)",
-            format_duration(tracked),
-            format_duration(active),
-            active_share * 100.0
-        ),
-        format!("Summarized below: {}", format_duration(exported)),
-    ];
-    if excluded > 0.0 {
-        lines.push(String::new());
-        lines.push(format!(
-            "Privacy filter: withheld {} of active time",
-            format_duration(excluded)
-        ));
-    }
-    if !cat_totals.is_empty() {
-        lines.push(String::new());
-        lines.push("Categories:".into());
-        for (category, seconds) in cat_totals.iter().take(15) {
-            lines.push(format!(
-                "  {category}: {} ({:.0}%)",
-                format_duration(*seconds),
-                if exported > 0.0 {
-                    seconds / exported * 100.0
-                } else {
-                    0.0
-                }
-            ));
-        }
-    }
-    if !app_totals.is_empty() {
-        lines.push(String::new());
-        lines.push(
-            "Applications (distinct-title count in parentheses; titles not included):".into(),
-        );
-        let mut apps = app_totals.into_iter().collect::<Vec<_>>();
-        apps.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
-        for (app, (seconds, titles)) in apps.into_iter().take(15) {
-            lines.push(format!(
-                "  {app}: {} ({:.0}%, {} titles)",
-                format_duration(seconds),
-                if exported > 0.0 {
-                    seconds / exported * 100.0
-                } else {
-                    0.0
-                },
-                titles.len()
-            ));
-        }
-    }
-    if !domain_totals.is_empty() {
-        lines.push(String::new());
-        lines.push("Browser domains (host only, no paths or query strings):".into());
-        let domain_total = domain_totals.values().sum::<f64>();
-        let mut domains = domain_totals.into_iter().collect::<Vec<_>>();
-        domains.sort_by(|a, b| b.1.total_cmp(&a.1));
-        for (domain, seconds) in domains.into_iter().take(20) {
-            lines.push(format!(
-                "  {domain}: {} ({:.0}%)",
-                format_duration(seconds),
-                if domain_total > 0.0 {
-                    seconds / domain_total * 100.0
-                } else {
-                    0.0
-                }
-            ));
-        }
-    }
-    if !daily.is_empty() {
-        lines.push(String::new());
-        lines.push("Active time per day:".into());
-        for (date, seconds) in daily {
-            lines.push(format!("  {date}: {}", format_duration(seconds)));
-        }
-    }
-    lines.push(String::new());
-    lines.push("Focus:".into());
-    lines.push(format!(
-        "  App switches: {switches} across {blocks} block(s)"
-    ));
-    lines.push(format!(
-        "  Longest uninterrupted block: {}",
-        format_duration(longest)
-    ));
-    lines.push(format!("  Median block: {}", format_duration(median)));
-    let mut output = lines.join("\n");
+    let timezone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into());
+    let output = format_activity_context(
+        &events,
+        &domain_events,
+        tracked_seconds,
+        start,
+        end,
+        host,
+        &timezone,
+        exclude_uncategorized,
+        &private,
+    );
     if browser_fallback_used {
-        output = format!(
+        Ok(format!(
             "NOTE: browser data comes from bucket(s) whose hostname could not be resolved (\"unknown\"), so those domains may belong to a different device.\n{output}"
-        );
+        ))
+    } else {
+        Ok(output)
     }
-    Ok(output)
 }
 
 fn call_llm(provider: usize, api_key: &str, model: &str, prompt: &str) -> Result<String, String> {
@@ -577,6 +837,10 @@ fn call_llm(provider: usize, api_key: &str, model: &str, prompt: &str) -> Result
     }
 }
 
+fn invocation_categories(settings: &serde_json::Value) -> serde_json::Value {
+    json!(crate::api::classes_for_query_from_settings(settings))
+}
+
 pub(crate) fn invocation_fingerprint(state: &State, core: &crate::model::CoreData) -> u64 {
     let hosts = core.hostnames();
     let host = hosts
@@ -596,7 +860,7 @@ pub(crate) fn invocation_fingerprint(state: &State, core: &crate::model::CoreDat
         "excludeUncategorized": state.exclude_uncategorized,
         "privateCategories": private_categories(&core.settings),
         "excludePrivateCategories": state.exclude_private,
-        "categories": core.settings.get("classes").cloned().unwrap_or_else(|| json!([])),
+        "categories": invocation_categories(&core.settings),
         "windowBucketId": window_bucket(core, &host).unwrap_or_default(),
         "afkBucketId": afk_bucket(core, &host).unwrap_or_default(),
         "browserBuckets": browser_bucket_ids,
@@ -1191,17 +1455,189 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, add_daily_seconds, apply_result, url_domain};
+    use super::{State, add_daily_seconds, apply_result, format_activity_context};
     use chrono::{Local, TimeZone, Utc};
+    use serde_json::json;
     use std::collections::BTreeMap;
 
     #[test]
-    fn browser_domains_strip_scheme_path_port_and_credentials() {
-        assert_eq!(
-            url_domain("https://user@Example.COM:8443/path?q=1#fragment"),
-            Some("example.com".into())
+    fn activity_context_matches_upstream_truncation_duration_and_share_format() {
+        let events = (0..16)
+            .map(|index| {
+                json!({
+                    "timestamp": "2026-01-05T12:00:00Z",
+                    "duration": 160.0 - index as f64 * 10.0,
+                    "data": {
+                        "app": format!("App{index}"),
+                        "title": format!("Title{index}"),
+                        "$category": [format!("Cat{index}")]
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let domains = (0..11)
+            .map(|index| {
+                json!({
+                    "duration": 110.0 - index as f64 * 10.0,
+                    "data": {"$domain": format!("site{index}.com")}
+                })
+            })
+            .collect::<Vec<_>>();
+        let output = format_activity_context(
+            &events,
+            &domains,
+            2_000.0,
+            "2026-01-01T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "2026-01-08T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "testhost",
+            "UTC",
+            false,
+            &[],
         );
-        assert_eq!(url_domain("notaurl"), Some("notaurl".into()));
+        assert!(output.contains("Activity context — 2026-01-01 to 2026-01-08 (7 day(s), UTC)"));
+        assert!(output.contains("Tracked: 33m — active after AFK filtering: 23m (68%)"));
+        assert!(output.contains("  App0: 3m (12%, 1 titles)"));
+        assert!(output.contains("  (+1 more, 10s)"));
+        assert_eq!(output.matches("(+1 more, 10s)").count(), 3);
+        assert!(output.contains("  site0.com: 2m (17%)"));
+    }
+
+    #[test]
+    fn activity_context_privacy_filters_before_stats_and_suppresses_domains() {
+        let events = vec![
+            json!({"timestamp":"2026-01-05T12:00:00Z","duration":60.0,"data":{"app":"WorkApp","title":"secret title","$category":["Work","Programming"]}}),
+            json!({"timestamp":"2026-01-05T12:01:00Z","duration":30.0,"data":{"app":"PrivateApp","title":"secret title","$category":["Private","Banking"]}}),
+            json!({"timestamp":"2026-01-05T12:02:00Z","duration":30.0,"data":{"app":"LooseApp","title":"secret title"}}),
+        ];
+        let domains = vec![json!({"duration":60.0,"data":{"$domain":"example.com"}})];
+        let output = format_activity_context(
+            &events,
+            &domains,
+            120.0,
+            "2026-01-01T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "2026-01-02T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "testhost",
+            "UTC",
+            true,
+            &[vec!["Private".into()]],
+        );
+        assert!(output.contains(
+            "Privacy filter: withheld 1m (50% of active time) from 2 excluded categories"
+        ));
+        assert!(output.contains("  Work > Programming: 1m (100%)"));
+        assert!(!output.contains("PrivateApp"));
+        assert!(!output.contains("LooseApp"));
+        assert!(!output.contains("example.com"));
+        assert!(output.contains("App switches: 0 across 1 block(s)"));
+    }
+
+    #[test]
+    fn activity_context_treats_empty_app_and_domain_strings_as_javascript_falsy() {
+        let events = vec![
+            json!({"timestamp":"2026-01-05T12:00:00Z","duration":60.0,"data":{"app":"","title":"title","$category":["Work"]}}),
+        ];
+        let domains = vec![
+            json!({"duration":30.0,"data":{"$domain":""}}),
+            json!({"duration":30.0,"data":{"$domain":"example.com"}}),
+        ];
+        let output = format_activity_context(
+            &events,
+            &domains,
+            60.0,
+            "2026-01-01T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "2026-01-02T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "testhost",
+            "UTC",
+            false,
+            &[],
+        );
+        assert!(
+            output.contains("  unknown: 1m (100%, 1 titles)"),
+            "{output}"
+        );
+        assert!(!output.contains("  : 30s"), "{output}");
+        assert!(output.contains("  example.com: 30s (100%)"), "{output}");
+    }
+
+    #[test]
+    fn activity_context_reports_na_active_share_when_nothing_was_tracked() {
+        let output = format_activity_context(
+            &[],
+            &[],
+            0.0,
+            "2026-01-01T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "2026-01-02T00:00:00Z"
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap(),
+            "testhost",
+            "UTC",
+            false,
+            &[],
+        );
+        assert!(output.contains("Tracked: 0s — active after AFK filtering: 0s (n/a)"));
+    }
+
+    #[test]
+    fn private_categories_decode_legacy_string_encoded_classes() {
+        let stored = serde_json::to_string(&json!([
+            {"name":["Private","Health"],"rule":{"type":"regex","regex":"health"},"data":{"private":true}},
+            {"name":["Work"],"rule":{"type":"regex","regex":"work"},"data":{"private":false}}
+        ]))
+        .unwrap();
+        assert_eq!(
+            super::private_categories(&json!({"classes": stored})),
+            vec![vec!["Private".to_string(), "Health".to_string()]]
+        );
+    }
+
+    #[test]
+    fn private_categories_use_active_category_sets_when_legacy_classes_are_absent() {
+        let settings = json!({
+            "active_set_ids": ["primary", "secondary"],
+            "category_sets": [
+                {"id":"primary","categories":[
+                    {"name":["Work"],"rule":{"type":"regex","regex":"work"},"data":{"private":true}}
+                ]},
+                {"id":"secondary","categories":[
+                    {"name":["Media"],"rule":{"type":"regex","regex":"media"},"data":{"private":true}},
+                    {"name":["Public"],"rule":{"type":"regex","regex":"public"}}
+                ]}
+            ]
+        });
+        assert_eq!(
+            super::private_categories(&settings),
+            vec![vec!["Work".to_string()], vec!["Media".to_string()]]
+        );
+    }
+
+    #[test]
+    fn invocation_categories_come_from_active_category_sets_when_legacy_classes_are_absent() {
+        let settings = json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [
+                {"id":"primary","categories":[
+                    {"name":["Work"],"rule":{"type":"regex","regex":"work","select_keys":["app"]}}
+                ]}
+            ]
+        });
+        assert_eq!(
+            super::invocation_categories(&settings),
+            json!([[["Work"], {"type":"regex","regex":"work","select_keys":["app"]}]])
+        );
     }
 
     #[test]

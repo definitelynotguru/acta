@@ -576,6 +576,7 @@ dependencies = [
  "dirs 6.0.0",
  "fern 0.7.1",
  "gtk",
+ "iana-time-zone",
  "log",
  "minisign-verify",
  "nix 0.32.0",
