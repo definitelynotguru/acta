@@ -1,5 +1,8 @@
 # analysis-depth parity note
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Scope audited: production Timeline, Trends, Timespiral, Graph, and their visualization behavior against `aw-server/aw-webui`. The upstream Calendar remains inside `aw-devonly` and was not prioritized.
 
 ## Implemented in this pass

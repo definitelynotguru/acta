@@ -1,5 +1,8 @@
 # Updater parity note
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 ## Implemented scope
 
 `crates/aw-app/src/updater.rs` implements the updater decision/download core from `aw-tauri` and `tauri-plugin-updater` 2.11.0 behavior:

@@ -20,7 +20,7 @@ Latest central results on this VM:
 
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
-- `cargo test --workspace`: **1385 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test --workspace`: **1391 passed, 0 failed, 16 ignored** across 40 test suites.
 - `cargo test -p aw-app --lib`: **541 passed, 0 failed**.
 - `cargo test -p aw-app --test embedded_server`: **19 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
@@ -89,14 +89,14 @@ Latest scale-2 oracle comparison after the Bootstrap geometry passes for raw-dat
 | query | 6.11% | 5.52 |
 | report | 2.87% | 1.87 |
 | search | 1.92% | 1.53 |
-| settings | 6.66% | 6.65 |
+| settings | 4.65% | 3.88 |
 | stopwatch | 3.45% | 3.38 |
 | timeline | 3.89% | 3.50 |
 | timespiral | 4.44% | 3.53 |
 | trends | 6.62% | 5.28 |
 | work-report | 5.23% | 5.26 |
 
-Average changed pixels: **4.56%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, settings, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
+Average changed pixels: **4.46%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
 
 After upgrading the pinned Rune revision to `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, a four-scene spot comparison (`home`, `activity`, `settings`, `timeline`) produced materially unchanged diffs: 11.60%, 13.89%, 9.45%, and 13.14% changed pixels respectively.
 

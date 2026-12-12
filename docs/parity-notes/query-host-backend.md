@@ -1,5 +1,8 @@
 # query-host-backend parity note
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Implemented in `crates/aw-app/src/model.rs` and `crates/aw-app/src/api.rs`:
 
 - Host parsing and formatting now follow the web UI: `@all`, comma separators, double-percent-encoding for entries containing commas, and literal decoding of other percent escapes.

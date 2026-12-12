@@ -1,5 +1,8 @@
 # Raw data depth parity notes
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Scope: `Buckets.vue`, `Bucket.vue`, `Stopwatch.vue`, `EventList.vue`, `EventEditor.vue`, and `InputTimeInterval.vue` in `activitywatch-upstream/aw-server/aw-webui`.
 
 ## Implemented in this pass

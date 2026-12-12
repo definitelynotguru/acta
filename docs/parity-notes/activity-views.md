@@ -1,5 +1,8 @@
 # Activity custom views parity notes
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Implemented in `crates/aw-app/src/pages/activity.rs` and `crates/aw-app/src/pages/activity/`:
 
 - Server-persisted `views` setting with the upstream shapes `{id, name, elements}` and `{type, size?, props?}`. Missing `views` means desktop defaults; an explicitly saved empty array stays empty.

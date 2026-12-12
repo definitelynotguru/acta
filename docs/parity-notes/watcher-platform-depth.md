@@ -1,5 +1,8 @@
 # Watcher platform depth parity notes
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Scope: `aw-watcher-afk`, `aw-watcher-window`, and `aw-watcher-input`. Upstream Python watchers were used as the oracle, with `aw-watcher-input` at `dd52313b9f52e0c45528dc0639e9510344278a0c` and its pinned AFK listener dependency at `9f9a4fd3c51635ba362a51ac8e7bc47abd56fa05`.
 
 ## Implemented parity highlights

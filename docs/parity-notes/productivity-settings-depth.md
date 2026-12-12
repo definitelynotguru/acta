@@ -1,5 +1,8 @@
 # Productivity and settings depth parity note
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Scope: `home.rs`, `settings.rs`, `settings/categories.rs`, `category_builder.rs`, `report.rs`, `work_report.rs`, `billing.rs`, `alerts.rs`, and `ai_summary.rs`.
 
 Oracle: upstream `aw-webui` views, stores, and utilities in `/Users/devin/repos/activitywatch-upstream/aw-server/aw-webui`.

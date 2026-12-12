@@ -1,5 +1,8 @@
 # Query, Search, and Dev depth parity
 
+> Historical implementation-pass note. It is not the current parity status; later waves closed several “remaining” items below. Use `docs/parity-matrix.md` and `docs/verification.md` as the canonical current status.
+
+
 Audited against upstream `QueryExplorer.vue`, `Search.vue`, `Dev.vue`,
 `SelectableEventView.vue`, `EventList.vue`, `Summary.vue`/`summary.ts`,
 `savedQueries.ts`, `queryResult.ts`, `queries.ts`, hostname helpers, and the
