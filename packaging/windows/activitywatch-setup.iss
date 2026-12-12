@@ -51,5 +51,26 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: StartMenuEntry
 
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Command: String;
+  InstalledExe: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    InstalledExe := Uppercase(ExpandConstant('{app}\aw-app.exe'));
+    if RegQueryStringValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri', Command) then
+    begin
+      if Pos(InstalledExe, Uppercase(Command)) > 0 then
+        RegDeleteValue(HKEY_CURRENT_USER,
+          'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri');
+    end;
+    RegDeleteValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'aw-tauri');
+  end;
+end;
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

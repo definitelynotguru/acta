@@ -511,7 +511,7 @@
   "ui.activity.moreRanges": "More ranges",
   "ui.activity.moreDateRanges": "More date ranges",
   "ui.activity.customVisualizationWatcher": "Watcher: {watcher}",
-  "ui.activity.customVisualizationIframeNote": "Custom visualizations are server-hosted HTML pages. This native shell cannot embed the upstream iframe.",
+  "ui.activity.customVisualizationIframeNote": "Custom visualizations are server-hosted HTML pages. This visualization could not be embedded in the native shell; open it in your browser instead.",
   "ui.activity.openCustomVisualization": "Open custom visualization in browser",
   "ui.activity.unknownVisualization": "Unknown visualization type \"{type}\".",
   "ui.activity.noPendingVisualization": "No visualization is waiting for custom settings.",

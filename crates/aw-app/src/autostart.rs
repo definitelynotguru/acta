@@ -1680,6 +1680,72 @@ fn parse_windows_run_command(command: &str) -> Option<Vec<String>> {
     }
 }
 
+/// Whether shell-link bytes appear to target an ActivityWatch-family executable.
+///
+/// This is intentionally a conservative scanner rather than a complete `.lnk`
+/// parser: installer shortcuts store their target in ANSI and/or UTF-16LE link
+/// data, and we only need to recognize the fixed upstream executable names to
+/// avoid creating a duplicate Run entry.
+#[cfg(any(windows, test))]
+fn windows_shortcut_targets_activitywatch(bytes: &[u8]) -> bool {
+    const NAMES: [&str; 5] = [
+        "aw-app.exe",
+        "aw-tauri.exe",
+        "aw-qt.exe",
+        "activitywatch.exe",
+        "aw.exe",
+    ];
+    let ascii = String::from_utf8_lossy(bytes).to_lowercase();
+    if NAMES.iter().any(|name| ascii.contains(name)) {
+        return true;
+    }
+    // The target may begin at either byte alignment inside the binary shell
+    // link format. Decode both alignments rather than depending on struct offsets.
+    for offset in 0..2 {
+        let units = bytes[offset..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        let unicode = String::from_utf16_lossy(&units).to_lowercase();
+        if NAMES.iter().any(|name| unicode.contains(name)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn windows_startup_shortcut(config: &AutostartConfig) -> Option<PathBuf> {
+    // The installer shortcut belongs to the default profile only. A named
+    // profile must neither treat it as its own entry nor remove it.
+    if config.app_name != DEFAULT_APP_NAME {
+        return None;
+    }
+    let mut roots = Vec::new();
+    if let Some(appdata) = env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        roots.push(PathBuf::from(appdata));
+    }
+    if let Some(programdata) = env::var_os("ProgramData").filter(|value| !value.is_empty()) {
+        roots.push(PathBuf::from(programdata));
+    }
+    for root in roots {
+        let path = root
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs")
+            .join("Startup")
+            .join("ActivityWatch.lnk");
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if windows_shortcut_targets_activitywatch(&bytes) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
@@ -1687,8 +1753,17 @@ const WINDOWS_STARTUP_APPROVED_KEY: &str =
     r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 #[cfg(windows)]
+fn windows_reg_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new("reg");
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
 fn windows_query_value(key: &str, name: &str) -> Option<String> {
-    let output = std::process::Command::new("reg")
+    let output = windows_reg_command()
         .args(["query", key, "/v", name])
         .output()
         .ok()?;
@@ -1725,9 +1800,24 @@ fn windows_startup_approved_is_disabled(value: &[u8]) -> bool {
 fn windows_status_from_parts(
     command: Option<String>,
     startup_approved: Option<&[u8]>,
+    installer_shortcut: Option<PathBuf>,
     config: &AutostartConfig,
 ) -> AutostartStatus {
     let Some(command) = command else {
+        if let Some(path) = installer_shortcut {
+            return AutostartStatus {
+                enabled: true,
+                state: AutostartState::ExternalManaged {
+                    source: "the installer Startup folder shortcut".into(),
+                },
+                entry_path: Some(path),
+                executable: None,
+                arguments: Vec::new(),
+                diagnostics: vec![
+                    "the installer Startup shortcut is external; the app does not create a duplicate Run entry".into(),
+                ],
+            };
+        }
         return AutostartStatus::off(Vec::new());
     };
     let parsed = parse_windows_run_command(&command);
@@ -1783,7 +1873,7 @@ fn windows_status_from_parts(
 
 #[cfg(windows)]
 fn windows_startup_approved_value(name: &str) -> Option<Vec<u8>> {
-    let output = std::process::Command::new("reg")
+    let output = windows_reg_command()
         .args(["query", WINDOWS_STARTUP_APPROVED_KEY, "/v", name])
         .output()
         .ok()?;
@@ -1821,6 +1911,7 @@ fn windows_status(config: &AutostartConfig) -> Result<AutostartStatus, String> {
     Ok(windows_status_from_parts(
         windows_query_value(WINDOWS_RUN_KEY, &config.app_name),
         windows_startup_approved_value(&config.app_name).as_deref(),
+        windows_startup_shortcut(config),
         config,
     ))
 }
@@ -1837,7 +1928,7 @@ fn windows_enable(config: &AutostartConfig) -> Result<(), String> {
         });
     let arguments = existing_arguments.as_ref().unwrap_or(&config.arguments);
     let command = render_windows_run_command(&config.executable, arguments)?;
-    let status = std::process::Command::new("reg")
+    let status = windows_reg_command()
         .args([
             "add",
             WINDOWS_RUN_KEY,
@@ -1858,7 +1949,7 @@ fn windows_enable(config: &AutostartConfig) -> Result<(), String> {
     // Rewriting Run is not enough after Task Manager has disabled the entry:
     // StartupApproved must be returned to upstream auto-launch's enabled,
     // zero-tail twelve-byte value as well.
-    let approved = std::process::Command::new("reg")
+    let approved = windows_reg_command()
         .args([
             "add",
             WINDOWS_STARTUP_APPROVED_KEY,
@@ -1881,7 +1972,7 @@ fn windows_enable(config: &AutostartConfig) -> Result<(), String> {
 
 #[cfg(windows)]
 fn windows_disable(config: &AutostartConfig) -> Result<(), String> {
-    let status = std::process::Command::new("reg")
+    let status = windows_reg_command()
         .args(["delete", WINDOWS_RUN_KEY, "/v", &config.app_name, "/f"])
         .status()
         .map_err(|error| format!("failed to run Windows registry tool: {error}"))?;
@@ -2377,6 +2468,7 @@ mod tests {
         let enabled = windows_status_from_parts(
             Some(command.clone()),
             Some(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            None,
             &config,
         );
         assert_eq!(enabled.state, AutostartState::OwnEnabled);
@@ -2386,6 +2478,7 @@ mod tests {
         let disabled = windows_status_from_parts(
             Some(command),
             Some(&[3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1]),
+            None,
             &config,
         );
         assert_eq!(disabled.state, AutostartState::OwnDisabled);
@@ -2393,6 +2486,7 @@ mod tests {
 
         let mismatch = windows_status_from_parts(
             Some(r#""C:\Old\aw-tauri.exe" --profile research"#.into()),
+            None,
             None,
             &config,
         );
@@ -2404,6 +2498,7 @@ mod tests {
         let foreign = windows_status_from_parts(
             Some(r#""C:\Tools\other.exe" --profile research"#.into()),
             None,
+            None,
             &config,
         );
         assert!(matches!(
@@ -2411,9 +2506,43 @@ mod tests {
             AutostartState::ExternalManaged { .. }
         ));
         assert_eq!(
-            windows_status_from_parts(None, None, &config).state,
+            windows_status_from_parts(None, None, None, &config).state,
             AutostartState::Off
         );
+    }
+
+    #[test]
+    fn windows_installer_shortcut_is_external_and_prevents_duplicate_registration() {
+        let temp = tempdir();
+        let executable = PathBuf::from(r"C:\Program Files\ActivityWatch\aw-app.exe");
+        let config = AutostartConfig::test(temp.path().to_path_buf(), executable);
+        let shortcut = temp.path().join("ActivityWatch.lnk");
+        let status = windows_status_from_parts(None, None, Some(shortcut.clone()), &config);
+        assert!(status.enabled);
+        assert_eq!(
+            status.state,
+            AutostartState::ExternalManaged {
+                source: "the installer Startup folder shortcut".into()
+            }
+        );
+        assert_eq!(status.entry_path, Some(shortcut));
+    }
+
+    #[test]
+    fn windows_shortcut_scanner_finds_ascii_and_utf16_activitywatch_targets() {
+        assert!(windows_shortcut_targets_activitywatch(
+            br"binary C:\Users\me\Programs\ActivityWatch\aw-app.exe tail"
+        ));
+        let utf16 = r"C:\Users\me\Programs\ActivityWatch\aw-tauri.exe"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let mut bytes = b"header".to_vec();
+        bytes.extend(utf16);
+        assert!(windows_shortcut_targets_activitywatch(&bytes));
+        assert!(!windows_shortcut_targets_activitywatch(
+            br"C:\Tools\other.exe"
+        ));
     }
 
     #[test]

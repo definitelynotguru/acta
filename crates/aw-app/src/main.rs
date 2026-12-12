@@ -795,6 +795,10 @@ fn headless_requested(args: &[String]) -> bool {
 }
 
 fn main() {
+    // Windows toast identity must exist before windows open; registering it
+    // here also keeps taskbar grouping and later notification availability
+    // from depending on which notification happens to fire first.
+    aw_app::shell_notifications::register_identity();
     let Args {
         server,
         listen,
