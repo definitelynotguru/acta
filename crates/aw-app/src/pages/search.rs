@@ -460,7 +460,7 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
             )
             .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
         if let Some(data) = event.get("data").and_then(Value::as_object) {
-            for (key, value) in data {
+            for (key, value) in crate::json_order::upstream_json_entries(data) {
                 let rendered = render_event_data_value(value);
                 row_el = row_el.child(icon_chip(&AW_TAGS, format!("{key}: {rendered}"), t));
             }

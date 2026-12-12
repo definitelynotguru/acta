@@ -2051,7 +2051,7 @@ fn report_event_list(events: &[serde_json::Value], state: &State, locale: &str, 
                 t,
             ));
         if let Some(data) = event.get("data").and_then(|value| value.as_object()) {
-            for (key, value) in data {
+            for (key, value) in crate::json_order::upstream_json_entries(data) {
                 let rendered = crate::pages::query::render_event_data_value(value);
                 row_el = row_el.child(icon_chip(&AW_TAGS, format!("{key}: {rendered}"), t));
             }

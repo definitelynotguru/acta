@@ -8,6 +8,7 @@ pub mod canonical_queries;
 mod collation;
 pub mod fixtures;
 pub mod i18n;
+mod json_order;
 pub mod lifecycle;
 pub mod model;
 pub mod module_alert;

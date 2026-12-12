@@ -854,12 +854,12 @@ fn event_row(
         util::event_friendly_duration(event),
         t,
     ));
-    for (key, value) in &event.data {
+    for (key, value) in crate::json_order::upstream_json_entries(&event.data) {
         let rendered = match value {
             serde_json::Value::String(s) => s.clone(),
             // Vue's interpolation serializes plain objects/arrays as indented
             // JSON rather than Rust's compact Debug/serde form.
-            other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+            other => crate::json_order::upstream_json_value_pretty(other),
         };
         chips = chips.child(field_chip(&TAGS, format!("{key}: {rendered}"), t));
     }
@@ -1002,9 +1002,8 @@ pub(crate) fn draft_from_event(event: &Event) -> EditDraft {
     let end = event_editor_datetime::format_editor_datetime(
         (event.timestamp + event.duration).with_timezone(&Local),
     );
-    let data_fields = event
-        .data
-        .iter()
+    let data_fields = crate::json_order::upstream_json_entries(&event.data)
+        .into_iter()
         .map(|(k, v)| {
             let text_value = match v {
                 serde_json::Value::String(s) => s.clone(),

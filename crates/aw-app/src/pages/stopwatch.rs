@@ -669,9 +669,8 @@ fn ensure_tick_thread(state: &State) {
 }
 
 pub(crate) fn draft_from_event(event: &Event) -> StopwatchEdit {
-    let data_fields = event
-        .data
-        .iter()
+    let data_fields = crate::json_order::upstream_json_entries(&event.data)
+        .into_iter()
         .map(|(key, value)| {
             let text_value = match value {
                 serde_json::Value::String(text) => text.clone(),

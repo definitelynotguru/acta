@@ -683,9 +683,9 @@ pub fn search_timeline_tooltip(event: &Value) -> String {
 pub fn render_event_data_value(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
-        Value::Array(_) | Value::Object(_) => serde_json::to_string_pretty(value)
-            .map(|json| collapse_json_whitespace(&json))
-            .unwrap_or_else(|_| String::new()),
+        Value::Array(_) | Value::Object(_) => {
+            collapse_json_whitespace(&crate::json_order::upstream_json_value_pretty(value))
+        }
         Value::Null => String::new(),
         other => other.to_string(),
     }
@@ -851,7 +851,7 @@ fn event_list(
                 .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
         }
         if let Some(data) = event.get("data").and_then(Value::as_object) {
-            for (key, value) in data {
+            for (key, value) in crate::json_order::upstream_json_entries(data) {
                 let rendered = render_event_data_value(value);
                 if mobile {
                     row_el = row_el.child(wrapping_icon_chip(

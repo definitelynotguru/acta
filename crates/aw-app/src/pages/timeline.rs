@@ -398,9 +398,8 @@ fn editor_datetime_action(s: &mut AppState, action: event_editor_datetime::Edito
 }
 
 pub(crate) fn draft_from_event(bucket_id: &str, event: &Event) -> EditDraft {
-    let data_fields = event
-        .data
-        .iter()
+    let data_fields = crate::json_order::upstream_json_entries(&event.data)
+        .into_iter()
         .map(|(key, value)| {
             let text_value = match value {
                 serde_json::Value::String(text) => text.clone(),
