@@ -2,11 +2,13 @@ use std::cell::Cell;
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
     hairline, icon, row, spacer, text, text_input,
 };
+
+use rune_kit::{DateField, DateFieldState, DateValue};
 
 use crate::AppState;
 use crate::model::Load;
@@ -146,8 +148,8 @@ pub struct State {
     // the upstream default; `range` mode edits explicit start/end dates.
     pub duration_hours: f64,
     pub last_duration_mode: bool,
-    pub range_start_date: TextEdit,
-    pub range_end_date: TextEdit,
+    pub range_start_date: DateFieldState,
+    pub range_end_date: DateFieldState,
     pub range_start: Option<DateTime<Utc>>,
     pub range_end: Option<DateTime<Utc>>,
     /// Last time the interval control emitted a range, matching
@@ -184,8 +186,8 @@ impl Default for State {
             edit_datetime_picker: None,
             duration_hours: 1.0,
             last_duration_mode: true,
-            range_start_date: TextEdit::new(""),
-            range_end_date: TextEdit::new(""),
+            range_start_date: DateFieldState::empty(),
+            range_end_date: DateFieldState::empty(),
             range_start: Some(start),
             range_end: Some(end),
             last_update: Some(end),
@@ -1546,6 +1548,15 @@ fn editor_button(
     button
 }
 
+fn date_value_from_naive(date: NaiveDate) -> DateValue {
+    DateValue::new(date.year(), date.month() as u8, date.day() as u8).expect("valid date")
+}
+
+fn naive_date_from_value(value: DateValue) -> NaiveDate {
+    NaiveDate::from_ymd_opt(value.year(), value.month() as u32, value.day() as u32)
+        .expect("validated date")
+}
+
 fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Utc>> {
     let time = time.unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).unwrap());
     let naive = date.and_time(time);
@@ -1569,22 +1580,14 @@ enum RangeStatus {
 /// the start date is local midnight and an omitted end date means the start
 /// date; the end date is inclusive by ending at the following local midnight.
 fn parse_range_dates(state: &State) -> (RangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
-    let start_text = state.range_start_date.text.trim();
-    if start_text.is_empty() {
+    let Some(start_date) = state.range_start_date.value().map(naive_date_from_value) else {
         return (RangeStatus::Empty, None);
-    }
-    let Ok(start_date) = NaiveDate::parse_from_str(start_text, "%Y-%m-%d") else {
-        return (RangeStatus::Invalid, None);
     };
-    let end_text = state.range_end_date.text.trim();
-    let end_date = if end_text.is_empty() {
-        start_date
-    } else {
-        match NaiveDate::parse_from_str(end_text, "%Y-%m-%d") {
-            Ok(date) => date,
-            Err(_) => return (RangeStatus::Invalid, None),
-        }
-    };
+    let end_date = state
+        .range_end_date
+        .value()
+        .map(naive_date_from_value)
+        .unwrap_or(start_date);
     if end_date < start_date {
         return (RangeStatus::Invalid, None);
     }
@@ -1631,33 +1634,23 @@ fn apply_range(state: &mut State) -> bool {
 }
 
 fn shift_range_inputs(state: &mut State, days: i64) -> bool {
-    let Ok(start_date) = NaiveDate::parse_from_str(state.range_start_date.text.trim(), "%Y-%m-%d")
-    else {
+    let Some(start_date) = state.range_start_date.value().map(naive_date_from_value) else {
         return false;
     };
-    let end_text = state.range_end_date.text.trim();
-    let end_date = if end_text.is_empty() {
-        None
-    } else {
-        match NaiveDate::parse_from_str(end_text, "%Y-%m-%d") {
-            Ok(date) => Some(date),
-            Err(_) => return false,
-        }
-    };
-    let shifted_start = start_date + Duration::days(days);
-    state.range_start_date = TextEdit::new(shifted_start.format("%Y-%m-%d").to_string());
-    state.range_end_date = TextEdit::new(
-        end_date
-            .map(|date| (date + Duration::days(days)).format("%Y-%m-%d").to_string())
-            .unwrap_or_default(),
+    let end_date = state.range_end_date.value().map(naive_date_from_value);
+    state.range_start_date = DateFieldState::new(Some(date_value_from_naive(
+        start_date + Duration::days(days),
+    )));
+    state.range_end_date = DateFieldState::new(
+        end_date.map(|date| date_value_from_naive(date + Duration::days(days))),
     );
     apply_range(state)
 }
 
 fn set_range_today(state: &mut State) -> bool {
-    let today = Local::now().date_naive();
-    state.range_start_date = TextEdit::new(today.format("%Y-%m-%d").to_string());
-    state.range_end_date = TextEdit::new(today.format("%Y-%m-%d").to_string());
+    let today = date_value_from_naive(Local::now().date_naive());
+    state.range_start_date = DateFieldState::new(Some(today));
+    state.range_end_date = DateFieldState::new(Some(today));
     apply_range(state)
 }
 
@@ -1666,17 +1659,6 @@ fn interval_label(label: &'static str, t: AwTheme) -> El {
         .h(31.0)
         .center_y()
         .child(text(label).font(type_::label()).color(t.text))
-}
-
-fn input_shell(child: El, width: f32, t: AwTheme) -> El {
-    el().w(width)
-        .h(31.0)
-        .px(6.0)
-        .center_y()
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218))
-        .child(child)
 }
 
 fn cancel_edit_loading(s: &mut AppState) {
@@ -1722,8 +1704,13 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     root
 }
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
+    // Browser date inputs follow the host browser/system locale rather than
+    // ActivityWatch's user-selected interface language.
+    let browser_locale = cx.locale().unwrap_or("").to_string();
+    let kit = crate::theme::control_kit();
+    let mut control_overlays = Vec::new();
     let id = match &s.route {
         Route::Bucket { id } => id.clone(),
         _ => "unknown".to_string(),
@@ -2082,27 +2069,29 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
     } else {
         range_row = range_row
-            .child(input_shell(
-                text_input(&state.range_start_date, type_::label())
+            .child(
+                DateField::new(&state.range_start_date)
                     .key("range-start-date")
                     .label(crate::i18n::tr(&locale, "ui.timeInterval.startDate"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_start_date),
-                100.0,
-                t,
-            ))
+                    .locale(&browser_locale)
+                    .width(Some(112.0))
+                    .height(31.0)
+                    .text_style(type_::label())
+                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_start_date)
+                    .build(&kit, &mut control_overlays),
+            )
             .child(el().w(4.0))
-            .child(input_shell(
-                text_input(&state.range_end_date, type_::label())
+            .child(
+                DateField::new(&state.range_end_date)
                     .key("range-end-date")
                     .label(crate::i18n::tr(&locale, "ui.timeInterval.endDate"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_end_date),
-                100.0,
-                t,
-            ))
+                    .locale(&browser_locale)
+                    .width(Some(112.0))
+                    .height(31.0)
+                    .text_style(type_::label())
+                    .on_edit(|s: &mut AppState| &mut s.pages.bucket_detail.range_end_date)
+                    .build(&kit, &mut control_overlays),
+            )
             .child(el().w(6.0))
             .child(small_button(
                 "apply-range".into(),
@@ -2350,6 +2339,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     page = page.child(card);
 
+    for overlay in control_overlays {
+        page = page.child(overlay);
+    }
     page.on_mount(|s: &mut AppState, _tx: &mut Tx| {
         let bucket_id = match &s.route {
             Route::Bucket { id } => id.clone(),
@@ -2371,6 +2363,22 @@ mod tests {
             "Start must be a valid datetime.",
             "End must be a valid datetime.",
         )
+    }
+
+    fn set_date(state: &mut DateFieldState, text: &str) {
+        *state = if text.is_empty() {
+            DateFieldState::empty()
+        } else {
+            let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("test date");
+            DateFieldState::new(Some(date_value_from_naive(date)))
+        };
+    }
+
+    fn date_text(state: &DateFieldState) -> String {
+        state
+            .value()
+            .map(|value| naive_date_from_value(value).format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -2405,14 +2413,14 @@ mod tests {
     #[test]
     fn date_range_end_is_inclusive_and_capped() {
         let mut state = State::default();
-        state.range_start_date.replace_text("2024-01-10");
-        state.range_end_date.replace_text("");
+        set_date(&mut state.range_start_date, "2024-01-10");
+        set_date(&mut state.range_end_date, "");
         let (status, range) = parse_range_dates(&state);
         assert_eq!(status, RangeStatus::Valid);
         let (start, end) = range.expect("valid range");
         assert_eq!(end - start, Duration::hours(24));
 
-        state.range_end_date.replace_text("2024-03-01");
+        set_date(&mut state.range_end_date, "2024-03-01");
         let (status, _) = parse_range_dates(&state);
         assert_eq!(status, RangeStatus::TooLong);
     }
@@ -2715,16 +2723,48 @@ mod tests {
     }
 
     #[test]
+    fn bucket_range_uses_native_style_segmented_date_controls() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Bucket {
+            id: "aw-watcher-window_oracle-host".into(),
+        };
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.bucket_detail.last_duration_mode = false;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+            (1100.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        for key in [
+            "range-start-date-month",
+            "range-start-date-day",
+            "range-start-date-year",
+            "range-end-date-month",
+            "range-end-date-day",
+            "range-end-date-year",
+        ] {
+            assert!(
+                rt.find(key).is_some(),
+                "missing segmented control part {key}"
+            );
+        }
+    }
+
+    #[test]
     fn shifting_a_single_day_range_preserves_its_empty_optional_end() {
         let mut state = State::default();
         state.last_duration_mode = false;
-        state.range_start_date.replace_text("2026-10-17");
-        state.range_end_date.replace_text("");
+        set_date(&mut state.range_start_date, "2026-10-17");
+        set_date(&mut state.range_end_date, "");
 
         assert!(shift_range_inputs(&mut state, -7));
 
-        assert_eq!(state.range_start_date.text, "2026-10-10");
-        assert_eq!(state.range_end_date.text, "");
+        assert_eq!(date_text(&state.range_start_date), "2026-10-10");
+        assert_eq!(date_text(&state.range_end_date), "");
         assert_eq!(
             state.range_end.expect("end") - state.range_start.expect("start"),
             Duration::hours(24)
@@ -2736,30 +2776,30 @@ mod tests {
         for days in [-7, -1, 1, 7] {
             let mut empty = State::default();
             assert!(!shift_range_inputs(&mut empty, days));
-            assert_eq!(empty.range_start_date.text, "");
-            assert_eq!(empty.range_end_date.text, "");
+            assert_eq!(date_text(&empty.range_start_date), "");
+            assert_eq!(date_text(&empty.range_end_date), "");
         }
 
         let mut end_only = State::default();
-        end_only.range_end_date.replace_text("2026-10-17");
+        set_date(&mut end_only.range_end_date, "2026-10-17");
         assert!(!shift_range_inputs(&mut end_only, 1));
-        assert_eq!(end_only.range_start_date.text, "");
-        assert_eq!(end_only.range_end_date.text, "2026-10-17");
+        assert_eq!(date_text(&end_only.range_start_date), "");
+        assert_eq!(date_text(&end_only.range_end_date), "2026-10-17");
 
         let mut both = State::default();
-        both.range_start_date.replace_text("2026-10-30");
-        both.range_end_date.replace_text("2026-10-31");
+        set_date(&mut both.range_start_date, "2026-10-30");
+        set_date(&mut both.range_end_date, "2026-10-31");
         assert!(shift_range_inputs(&mut both, 7));
-        assert_eq!(both.range_start_date.text, "2026-11-06");
-        assert_eq!(both.range_end_date.text, "2026-11-07");
+        assert_eq!(date_text(&both.range_start_date), "2026-11-06");
+        assert_eq!(date_text(&both.range_end_date), "2026-11-07");
     }
 
     #[test]
     fn refresh_applies_valid_range_input_but_not_invalid_input() {
         let mut state = State::default();
         state.last_duration_mode = false;
-        state.range_start_date.replace_text("2024-01-10");
-        state.range_end_date.replace_text("2024-01-10");
+        set_date(&mut state.range_start_date, "2024-01-10");
+        set_date(&mut state.range_end_date, "2024-01-10");
         let prior_start = state.range_start;
         assert!(refresh_interval_selection(&mut state));
         assert_ne!(state.range_start, prior_start);
@@ -2770,8 +2810,8 @@ mod tests {
 
         let applied_start = state.range_start;
         let applied_update = state.last_update;
-        state.range_start_date.replace_text("2024-01-12");
-        state.range_end_date.replace_text("2024-01-11");
+        set_date(&mut state.range_start_date, "2024-01-12");
+        set_date(&mut state.range_end_date, "2024-01-11");
         assert!(!refresh_interval_selection(&mut state));
         assert_eq!(state.range_start, applied_start);
         assert_eq!(state.last_update, applied_update);
