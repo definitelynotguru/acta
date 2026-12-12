@@ -339,19 +339,41 @@ fn redact_arguments(arguments: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn enable_with_config(config: &AutostartConfig) -> Result<(), String> {
-    let status = status_with_config(config)?;
+#[derive(Debug, Eq, PartialEq)]
+enum EnableDecision {
+    Write,
+    Noop,
+    Refuse(String),
+}
+
+fn enable_decision(status: &AutostartStatus) -> EnableDecision {
     // The upstream decision table makes an already-enabled own entry a no-op.
     // Besides avoiding needless writes, this prevents a macOS bootstrap refresh
     // from restarting a login item merely because the user clicked Enable twice.
     if status.state == AutostartState::OwnEnabled {
-        return Ok(());
+        return EnableDecision::Noop;
     }
     if matches!(status.state, AutostartState::ExternalManaged { .. }) {
-        return Err(format!(
+        if status.enabled {
+            // An enabled installer/package entry already satisfies the user's
+            // requested state. Upstream's decision table treats Enable as a
+            // no-op here; creating a second owned entry would start the app twice.
+            return EnableDecision::Noop;
+        }
+        return EnableDecision::Refuse(format!(
             "autostart is externally managed ({}); refusing to create a duplicate entry",
             external_source(&status.state)
         ));
+    }
+    EnableDecision::Write
+}
+
+fn enable_with_config(config: &AutostartConfig) -> Result<(), String> {
+    let status = status_with_config(config)?;
+    match enable_decision(&status) {
+        EnableDecision::Noop => return Ok(()),
+        EnableDecision::Refuse(error) => return Err(error),
+        EnableDecision::Write => {}
     }
     platform_enable(config)?;
 
@@ -2526,6 +2548,25 @@ mod tests {
             }
         );
         assert_eq!(status.entry_path, Some(shortcut));
+    }
+
+    #[test]
+    fn enable_decision_noops_for_enabled_own_or_external_entries() {
+        let mut status = AutostartStatus::off(Vec::new());
+        status.enabled = true;
+        status.state = AutostartState::OwnEnabled;
+        assert_eq!(enable_decision(&status), EnableDecision::Noop);
+
+        status.state = AutostartState::ExternalManaged {
+            source: "the installer Startup folder shortcut".into(),
+        };
+        assert_eq!(enable_decision(&status), EnableDecision::Noop);
+
+        status.enabled = false;
+        assert!(matches!(
+            enable_decision(&status),
+            EnableDecision::Refuse(_)
+        ));
     }
 
     #[test]
