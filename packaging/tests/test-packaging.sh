@@ -198,7 +198,24 @@ signature_len = 16 + sig_entries * 16 + sig_store_len
 signature_end = 96 + signature_len
 signature_end += (8 - signature_len % 8) % 8
 assert rpm[signature_end:signature_end + 8] == header_magic
-main_entries, main_store_len = struct.unpack_from(">II", rpm, signature_end + 8)
+
+def assert_region_tag(pos, expected_tag):
+    entries, store_len = struct.unpack_from(">II", rpm, pos + 8)
+    tag, tag_type, offset, count = struct.unpack_from(">IIiI", rpm, pos + 16)
+    assert tag == expected_tag
+    assert tag_type == 7
+    assert count == 16
+    assert offset + 16 == store_len
+    trailer_pos = pos + 16 + entries * 16 + offset
+    trailer_tag, trailer_type, trailer_offset, trailer_count = struct.unpack_from(">IIiI", rpm, trailer_pos)
+    assert trailer_tag == expected_tag
+    assert trailer_type == 7
+    assert -trailer_offset == entries * 16
+    assert trailer_count == 16
+    return entries, store_len
+
+assert_region_tag(96, 62)
+main_entries, main_store_len = assert_region_tag(signature_end, 63)
 main_tags = [
     struct.unpack_from(">I", rpm, signature_end + 16 + index * 16)[0]
     for index in range(main_entries)

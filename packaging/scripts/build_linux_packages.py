@@ -404,12 +404,35 @@ def encode_header_value(tag_type: int, values, store: bytearray) -> tuple[int, i
     return offset, count
 
 
-def rpm_header(items: list[tuple[int, int, object]]) -> bytes:
+def rpm_header(items: list[tuple[int, int, object]], region_tag: int | None = None) -> bytes:
     indexed = []
     store = bytearray()
     for tag, tag_type, values in sorted(items, key=lambda item: item[0]):
         offset, count = encode_header_value(tag_type, values, store)
         indexed.append(struct.pack(">IIII", tag, tag_type, offset, count))
+
+    if region_tag is not None:
+        # RPM v4 headers carry an immutable-region tag as their first index
+        # entry. Its data is a 16-byte trailer at the end of the store whose
+        # negative offset is the byte length of the complete index area. rpm
+        # treats headers without this self-describing region as legacy v3
+        # headers; modern rpmdb versions can read them but refuse to register
+        # them because digest verification no longer has an immutable span.
+        entry_count = len(indexed) + 1
+        region_offset = len(store)
+        trailer = struct.pack(
+            ">IIiI",
+            region_tag,
+            RPM_BIN,
+            -(entry_count * 16),
+            16,
+        )
+        store.extend(trailer)
+        indexed.insert(
+            0,
+            struct.pack(">IIII", region_tag, RPM_BIN, region_offset, 16),
+        )
+
     return (
         RPM_HEADER_MAGIC
         + struct.pack(">II", len(indexed), len(store))
@@ -524,7 +547,7 @@ def build_rpm(entries: list[PackageEntry], output: Path, version: str, arch: str
         ),
     ]
     header_items.append((RPMTAG_PROVIDENAME, RPM_STRING_ARRAY, provides))
-    header = rpm_header(header_items)
+    header = rpm_header(header_items, 63)
 
     signature_items = [
         (RPMSIGTAG_SHA256, RPM_STRING, hashlib.sha256(header).hexdigest()),
@@ -533,7 +556,7 @@ def build_rpm(entries: list[PackageEntry], output: Path, version: str, arch: str
         (RPMSIGTAG_MD5, RPM_BIN, hashlib.md5(header + payload, usedforsecurity=False).digest()),
         (RPMSIGTAG_PAYLOADSIZE, RPM_INT32, [len(payload_uncompressed)]),
     ]
-    signature = rpm_header(signature_items)
+    signature = rpm_header(signature_items, 62)
     signature += b"\0" * ((8 - (len(signature) % 8)) % 8)
 
     name_bytes = package.encode("utf-8")[:65] + b"\0"
