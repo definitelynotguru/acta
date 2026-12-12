@@ -397,21 +397,11 @@ fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
         let text = value_edit.text.clone();
         let value = match original {
             serde_json::Value::Bool(_) => serde_json::Value::Bool(text.trim() == "true"),
-            serde_json::Value::Number(number) => {
-                if number.is_f64() {
-                    text.trim()
-                        .parse::<f64>()
-                        .map(|value| serde_json::json!(value))
-                        .map_err(|_| format!("Invalid number for {key}"))?
-                } else {
-                    text.trim()
-                        .parse::<i64>()
-                        .map(|value| serde_json::json!(value))
-                        .map_err(|_| format!("Invalid number for {key}"))?
-                }
+            serde_json::Value::Number(_) => {
+                crate::pages::event_editor::vue_number_input_value(&text)
             }
             serde_json::Value::String(_) => serde_json::Value::String(text),
-            _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+            other => other.clone(),
         };
         data.insert(key.clone(), value);
     }
@@ -1252,6 +1242,26 @@ mod tests {
         assert_eq!(event.data.get("running"), Some(&serde_json::json!(false)));
         assert_eq!(event.data.get("label"), Some(&serde_json::json!("changed")));
         assert_eq!(event.duration, chrono::Duration::seconds(5));
+    }
+
+    #[test]
+    fn editor_numeric_and_nested_fields_follow_vue_event_editor() {
+        let nested = serde_json::json!({"nested": [1, 2]});
+        let draft = StopwatchEdit {
+            event_id: 3,
+            start: TextEdit::new("2024-01-01T12:00:00+00:00"),
+            end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            data_fields: vec![
+                ("count".into(), TextEdit::new("3.5"), serde_json::json!(1)),
+                ("bad".into(), TextEdit::new("abc"), serde_json::json!(2)),
+                ("nested".into(), TextEdit::new("changed"), nested.clone()),
+            ],
+            error: None,
+        };
+        let event = build_event(&draft).expect("event");
+        assert_eq!(event.data.get("count"), Some(&serde_json::json!(3.5)));
+        assert_eq!(event.data.get("bad"), Some(&serde_json::json!("abc")));
+        assert_eq!(event.data.get("nested"), Some(&nested));
     }
     fn datetime_harness_runtime() -> rune::Runtime<AppState> {
         let mut state = AppState::default();

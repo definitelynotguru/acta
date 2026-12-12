@@ -40,8 +40,8 @@ pub enum Swimlane {
 
 /// Editable copy of one stored event. The text fields mirror the upstream
 /// EventEditor: start/end datetimes plus every scalar data value, with the
-/// original JSON value retained so numbers and booleans round-trip as the
-/// same type rather than becoming strings.
+/// original JSON value retained so booleans round-trip and non-scalar values
+/// upstream cannot edit are preserved byte-for-byte.
 #[derive(Clone)]
 pub struct EditDraft {
     pub bucket_id: String,
@@ -395,7 +395,7 @@ fn parse_edit_datetime(
 fn build_edit_event(
     draft: &EditDraft,
     invalid_datetime: &'static str,
-    invalid_number: &'static str,
+    _invalid_number: &'static str,
 ) -> Result<Event, String> {
     let start = parse_edit_datetime(&draft.start.text, invalid_datetime)?;
     let end = parse_edit_datetime(&draft.end.text, invalid_datetime)?;
@@ -405,25 +405,11 @@ fn build_edit_event(
         let text = value_edit.text.clone();
         let value = match original {
             serde_json::Value::Bool(_) => serde_json::Value::Bool(text.trim() == "true"),
-            serde_json::Value::Number(number) => {
-                if number.is_f64() {
-                    text.trim()
-                        .parse::<f64>()
-                        .map(|value| serde_json::json!(value))
-                        .map_err(|_| {
-                            crate::i18n::interpolate(invalid_number, &[("key", key.as_str())])
-                        })?
-                } else {
-                    text.trim()
-                        .parse::<i64>()
-                        .map(|value| serde_json::json!(value))
-                        .map_err(|_| {
-                            crate::i18n::interpolate(invalid_number, &[("key", key.as_str())])
-                        })?
-                }
+            serde_json::Value::Number(_) => {
+                crate::pages::event_editor::vue_number_input_value(&text)
             }
             serde_json::Value::String(_) => serde_json::Value::String(text),
-            _ => serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+            other => other.clone(),
         };
         data.insert(key.clone(), value);
     }
@@ -3500,6 +3486,27 @@ mod tests {
         let built = build_edit_event(&draft, "invalid", "invalid").expect("reversed draft builds");
         assert_eq!(built.duration, Duration::seconds(-2));
         assert_eq!(friendly_duration(-2.0), "-2s");
+    }
+
+    #[test]
+    fn editor_numeric_and_nested_fields_follow_vue_event_editor() {
+        let nested = serde_json::json!({"nested": [1, 2]});
+        let draft = EditDraft {
+            bucket_id: "bucket".into(),
+            event_id: 3,
+            start: TextEdit::new("2024-01-01T12:00:00+00:00"),
+            end: TextEdit::new("2024-01-01T12:00:05+00:00"),
+            data_fields: vec![
+                ("count".into(), TextEdit::new("3.5"), serde_json::json!(1)),
+                ("bad".into(), TextEdit::new("abc"), serde_json::json!(2)),
+                ("nested".into(), TextEdit::new("changed"), nested.clone()),
+            ],
+            error: None,
+        };
+        let event = build_edit_event(&draft, "invalid", "invalid").expect("event");
+        assert_eq!(event.data.get("count"), Some(&serde_json::json!(3.5)));
+        assert_eq!(event.data.get("bad"), Some(&serde_json::json!("abc")));
+        assert_eq!(event.data.get("nested"), Some(&nested));
     }
 
     #[test]
