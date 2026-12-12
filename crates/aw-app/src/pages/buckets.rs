@@ -16,7 +16,7 @@ use crate::theme::AwTheme;
 
 use util::{compact_relative_time, friendly_time, is_recent, sorted_buckets};
 
-const ROW_H: f32 = 33.0;
+const ROW_H: f32 = 35.8;
 const CARD_PAD: f32 = 8.0;
 
 static DESKTOP: Icon = Icon::svg(
@@ -290,10 +290,10 @@ fn kebab(key: String, menu_id: String, title: String, t: AwTheme) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .px(8.0)
-        .py(3.0)
+        .py(4.0)
         .radius(4.0)
         .hover_fill(rgb_hex(t, 240, 241, 243))
-        .child(icon(&ELLIPSIS_V, 13.0).color(rgb_hex(t, 108, 117, 125)))
+        .child(icon(&ELLIPSIS_V, 14.0).color(rgb_hex(t, 108, 117, 125)))
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             let state = &mut s.pages.buckets;
             state.open_menu = if state.open_menu.as_deref() == Some(menu_id.as_str()) {
@@ -931,10 +931,10 @@ fn run_checks(device: &DeviceGroup) -> Vec<String> {
 
 fn device_header_height(device: &DeviceGroup) -> f32 {
     // Bootstrap line heights are part of upstream's row positions: body 24px,
-    // small 19.2px, `.mb-2` 8px, with this column's 1px gaps.
-    let mut height = 24.0 + 1.0 + 19.2;
+    // `.small` 21px, and `.mb-2` 8px.
+    let mut height = 24.0 + 21.0;
     if !device.device_id.is_empty() && device.hostname != device.device_id {
-        height += 1.0 + 19.2;
+        height += 21.0;
     }
     height + 8.0
 }
@@ -959,7 +959,7 @@ fn device_card(
     };
 
     // Header
-    let mut name_col = col().gap(1.0).child(
+    let mut name_col = col().gap(0.0).child(
         row()
             .center_y()
             .gap(8.0)
@@ -1010,10 +1010,10 @@ fn device_card(
                     .gap(4.0)
                     .child(
                         text(crate::i18n::tr(&locale, "buckets.lastUpdatedInline"))
-                            .font(type_::SMALL)
+                            .font(type_::LABEL)
                             .color(t.text_muted),
                     )
-                    .child(text(friendly_time(updated)).font(type_::SMALL).color(
+                    .child(text(friendly_time(updated)).font(type_::LABEL).color(
                         if is_recent(updated) {
                             t.success
                         } else {
@@ -1025,7 +1025,7 @@ fn device_card(
     } else {
         name_col = name_col.child(
             text(crate::i18n::tr(&locale, "buckets.noEventsYet"))
-                .font(type_::SMALL)
+                .font(type_::LABEL)
                 .color(t.text_muted),
         );
     }
@@ -1067,6 +1067,7 @@ fn device_card(
             t.surface
         })
         .border(1.0, t.border_light)
+        .border_layout()
         .child(header)
         .child(el().h(8.0));
 
@@ -1193,15 +1194,16 @@ fn device_card(
             row()
                 .w_full()
                 .center_y()
-                .mt(6.0)
+                .mt(8.0)
                 .px(8.0)
                 .py(4.0)
                 .gap(5.0)
                 .radius(4.0)
                 .fill(rgb_hex(t, 255, 243, 205))
                 .border(1.0, rgb_hex(t, 255, 238, 186))
+                .border_layout()
                 .child(icon(&EXCLAMATION_TRIANGLE, 12.0).color(rgb_hex(t, 133, 100, 4)))
-                .child(text(msg).font(type_::SMALL).color(rgb_hex(t, 133, 100, 4))),
+                .child(text(msg).font(type_::LABEL).color(rgb_hex(t, 133, 100, 4))),
         );
     }
 
@@ -1229,25 +1231,19 @@ fn bucket_row(s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
         ),
     };
     let updated = text(updated_text.clone())
-        .font(type_::SMALL)
+        .font(type_::LABEL)
         .color(updated_color);
     // Same underline construction as rune-kit's link control, but kept inline
     // because upstream places the timestamp at the far edge inside the anchor:
     // the kit control's trailing slot does not flex to the right edge.
-    let underline_bottom =
-        ((type_::MONO_SMALL.line_height - type_::MONO_SMALL.size) * 0.5 - 1.0).max(0.0);
+    let underline_bottom = ((type_::CODE.line_height - type_::CODE.size) * 0.5 - 1.0).max(0.0);
     let label_wrap = el()
         .key(format!("link-label-{id}"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .a11y_hidden()
-        .child(
-            text(id.clone())
-                .font(type_::MONO_SMALL)
-                .color(t.text)
-                .truncate(),
-        )
+        .child(text(id.clone()).font(type_::CODE).color(t.text).truncate())
         .child(
             el().key(format!("link-underline-{id}"))
                 .pin(Some(0.0), None, Some(0.0), Some(underline_bottom))
@@ -2498,7 +2494,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut page = page_card("page-buckets", t).gap(0.0).child(
         page_title(crate::i18n::tr(&locale, "buckets.title"), t)
             .key("buckets-title")
-            .mb(12.0),
+            .mb(8.0),
     );
 
     // Upstream has no dedicated empty-state copy: with no devices the list is
@@ -2513,7 +2509,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .key("buckets-import-export-title")
             .font(type_::H4)
             .color(t.text)
-            .mt(24.0)
+            // CSS vertical margins collapse here: the card's 16px bottom
+            // margin and h4's 24px top margin overlap rather than add.
+            .mt(8.0)
             .mb(8.0),
     );
 
@@ -2524,6 +2522,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .min_w(0.0)
         .radius(4.0)
         .border(1.0, t.border_light)
+        .border_layout()
         .fill(t.surface)
         .child(
             el().w_full()
@@ -2536,7 +2535,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .py(12.0)
                         .w_full(),
                 )
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light),
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .border_layout(),
         );
     if state.import_success {
         import_card = import_card.child(el().w_full().px(20.0).pt(12.0).child(alert(
@@ -2637,9 +2637,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
     import_card = import_card.child(
-        el().px(20.0).pt(8.0).pb(20.0).child(
+        el().px(20.0).pt(16.0).pb(20.0).child(
             text(crate::i18n::tr(&locale, "buckets.importHelpNew"))
-                .font(type_::SMALL)
+                .font(type_::LABEL)
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -2661,6 +2661,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .min_w(0.0)
         .radius(4.0)
         .border(1.0, t.border_light)
+        .border_layout()
         .fill(t.surface)
         .child(
             el().w_full()
@@ -2673,12 +2674,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .py(12.0)
                         .w_full(),
                 )
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light),
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .border_layout(),
         )
         .child(
             el().px(20.0).pt(20.0).child(
                 text(crate::i18n::tr(&locale, "buckets.exportHelp"))
-                    .font(type_::SMALL)
+                    .font(type_::LABEL)
                     .color(t.text_muted)
                     .w_full()
                     .wrap(),
@@ -2706,10 +2708,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         } else {
                             Cursor::Pointer
                         })
-                        .px(10.0)
-                        .py(5.0)
+                        .px(12.0)
+                        .py(6.0)
                         .radius(4.0)
                         .border(1.0, rgb_hex(t, 108, 117, 125))
+                        .border_layout()
                         .fill(t.surface)
                         .hover_fill(t.surface_muted)
                         .child(
@@ -2719,7 +2722,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 } else {
                                     crate::i18n::tr(&locale, "buckets.exportAllJson")
                                 })
-                                .font(type_::LABEL)
+                                .font(type_::BODY)
                                 .color(rgb_hex(t, 108, 117, 125)),
                             ),
                         )
@@ -2783,6 +2786,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .radius(4.0)
             .fill(t.info)
             .border(1.0, rgb_hex(t, 190, 229, 235))
+            .border_layout()
             .child(
                 row()
                     .gap(4.0)

@@ -111,7 +111,7 @@ fn row_layout(title: impl Into<String>, help: impl Into<String>, control: El, t:
         )
         .child(
             text(help.into())
-                .font(type_::SMALL)
+                .font(type_::LABEL)
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -150,7 +150,7 @@ fn nav_item(
         .cursor(Cursor::Pointer)
         .px(12.0)
         .py(7.0)
-        .w(190.0)
+        .w(220.0)
         .radius(4.0)
         .fill(if active {
             crate::theme::rgb(73, 80, 87)
@@ -188,10 +188,10 @@ fn select_control(
     // Bootstrap selects shrink to their configured upstream widths rather
     // than filling a uniform wide column.
     let width = match sync_key {
-        "locale" => 154.0,
-        "startOfWeek" => 115.0,
+        "locale" => 155.0,
+        "startOfWeek" => 96.0,
         "durationDefault" => 79.0,
-        "landingpage" => 174.0,
+        "landingpage" => 175.0,
         _ => 180.0,
     };
     let mut control = col().w(width).child(
@@ -2310,7 +2310,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
 
     let nav = col()
-        .w(200.0)
+        .w(220.0)
         .gap(2.0)
         .child(nav_item(
             "sg-general",
@@ -2393,18 +2393,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .gap(8.0)
-        .child(text(title).font(crate::theme::awtype::H4).color(t.text));
+        .gap(20.0)
+        .child(
+            text(title)
+                .font(crate::theme::awtype::H4)
+                .color(t.text)
+                .mb(4.0),
+        );
     if !help.is_empty() {
         section = section.child(
             text(help)
-                .font(type_::SMALL)
+                .font(type_::LABEL)
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
         );
     }
-    section = section.child(content.mt(10.0));
+    section = section.child(content);
 
     page_card("page-settings", t)
         .child(page_title(crate::i18n::tr(&locale, "settings.title"), t))

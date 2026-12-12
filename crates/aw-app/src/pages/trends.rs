@@ -484,14 +484,15 @@ fn stat_card(
         .radius(4.0)
         .fill(t.surface)
         .border(1.0, rgb(223, 223, 223))
-        .child(text(title).font(type_::SMALL).color(t.text_muted))
+        .border_layout()
+        .child(text(title).font(type_::LABEL).color(t.text_muted))
         .child(
             text(value)
                 .font(rune::tok::TextStyle::new(24.0, 600.0).lh(28.8))
                 .color(t.text)
                 .mt(4.0),
         )
-        .child(text(detail).font(type_::SMALL).color(detail_color).mt(3.0))
+        .child(text(detail).font(type_::LABEL).color(detail_color).mt(3.0))
 }
 
 fn configured_start_of_week(core: &CoreData) -> u32 {
@@ -628,7 +629,7 @@ fn stacked_barchart(
             shape = shape.rect([x, y, bar_width, h.max(1.0)], *color);
         }
     }
-    let mut root = el().key("trends-barchart").w(width).h(H).mt(8.0);
+    let mut root = el().key("trends-barchart").w(width).h(H);
     root = root.child(
         canvas(shape.view_box(width, H))
             .size(width, H)
@@ -709,33 +710,34 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t
     table = table.child(
         row()
             .w_full()
-            .py(6.0)
+            .py(4.8)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .border_layout()
             .child(
                 text(crate::i18n::tr(locale, "ui.trends.tableCategory"))
-                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
                     .grow(1.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.trends.tableCurrent"))
-                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
-                    .w(120.0)
+                    .w(199.72)
                     .align(Align::End),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.trends.tablePrevious"))
-                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
-                    .w(120.0)
+                    .w(201.05)
                     .align(Align::End),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.trends.tableChange"))
-                    .font(rune::tok::TextStyle::new(14.0, 700.0).lh(21.0))
+                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
                     .color(t.text)
-                    .w(100.0)
+                    .w(183.05)
                     .align(Align::End),
             ),
     );
@@ -743,35 +745,36 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t
         table = table.child(
             row()
                 .w_full()
-                .py(6.0)
+                .py(4.8)
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .border_layout()
                 .child(
                     text(category_path_label(locale, &path))
-                        .font(type_::LABEL)
+                        .font(type_::BODY)
                         .color(t.text)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(
                     text(localized_duration(locale, cur))
-                        .font(type_::LABEL)
+                        .font(type_::BODY)
                         .color(t.text)
-                        .w(120.0)
+                        .w(199.72)
                         .align(Align::End),
                 )
                 .child(
                     text(localized_duration(locale, prev))
-                        .font(type_::LABEL)
+                        .font(type_::BODY)
                         .color(t.text)
-                        .w(120.0)
+                        .w(201.05)
                         .align(Align::End),
                 )
                 .child(
                     text(format_delta(locale, cur, prev))
-                        .font(type_::LABEL)
+                        .font(type_::BODY)
                         .color(delta_class_color(delta, t))
-                        .w(100.0)
+                        .w(183.05)
                         .align(Align::End),
                 ),
         );
@@ -883,7 +886,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         (30, crate::i18n::tr(&locale, "ui.trends.period30d")),
         (90, crate::i18n::tr(&locale, "ui.trends.period90d")),
     ] {
-        period_buttons = period_buttons.child(button_dark_px3(
+        let button = button_dark_px3(
             format!("trends-period-{days_value}"),
             label,
             state.period_days == days_value,
@@ -892,7 +895,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 s.pages.trends.period_days = days_value;
                 refresh_trends(s);
             },
-        ));
+        )
+        .w(match days_value {
+            7 => 75.781,
+            30 => 85.266,
+            _ => 85.406,
+        });
+        // Bootstrap button groups overlap adjacent borders by one pixel.
+        period_buttons = period_buttons.child(if days_value == 7 {
+            button
+        } else {
+            el().ml(-1.0).child(button)
+        });
     }
     let category_label = if state.category_index == 0 {
         crate::i18n::tr(&locale, "common.all").into()
@@ -902,10 +916,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .unwrap_or_else(|| crate::i18n::tr(&locale, "common.all").into())
     };
     let category_control = col()
-        .gap(2.0)
+        .gap(8.0)
         .child(
             text(crate::i18n::tr(&locale, "activity.showCategory"))
-                .font(type_::LABEL)
+                .font(type_::BODY)
                 .color(t.text),
         )
         .child(select_like(
@@ -920,9 +934,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         ));
     let mut header = row()
         .w_full()
-        .items_end()
+        .center_y()
         .gap(8.0)
-        .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t))
+        .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t).mr(8.0))
         .child(period_buttons);
     if hosts.len() > 1 {
         header = header.child(clickable_chip(
@@ -942,7 +956,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             crate::i18n::tr(&locale, "ui.trends.comparing"),
             crate::i18n::tr(&locale, "ui.trends.vs")
         ))
-        .font(type_::SMALL)
+        .font(type_::LABEL)
         .color(t.text_muted)
         .mb(4.0),
     );
@@ -1061,7 +1075,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .items_start()
             .gap(30.0)
-            .mt(16.0)
+            .mt(20.0)
             .child(stat_card(
                 crate::i18n::tr(&locale, "ui.trends.activeTime"),
                 localized_duration(&locale, current.total),
@@ -1110,7 +1124,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         row()
             .w_full()
             .center_y()
-            .mt(24.0)
+            .mt(16.0)
             .gap(16.0)
             .child(
                 text(if state.group_by == TrendGroupBy::Week {
