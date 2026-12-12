@@ -963,21 +963,18 @@ fn data_value_editor(
         original,
         serde_json::Value::String(_) | serde_json::Value::Number(_)
     ) {
-        return el()
-            .w(331.0)
-            .h(31.0)
-            .radius(3.0)
-            .fill(rgb(233, 236, 239))
-            .border(1.0, rgb(206, 212, 218));
+        return crate::pages::event_editor::unsupported_value_input("edit", key, 331.0, t);
     }
 
-    let numeric = matches!(original, serde_json::Value::Number(_));
-    let mut input = text_input(value_edit, type_::body())
-        .key(format!("edit-data-{key}"))
-        .label(format!("{key} value"))
-        .single_line()
-        .read_only(busy)
-        .on_edit(move |s: &mut AppState| {
+    crate::pages::event_editor::scalar_value_input(
+        "edit",
+        key,
+        value_edit,
+        331.0,
+        matches!(original, serde_json::Value::Number(_)),
+        busy,
+        t,
+        move |s: &mut AppState| {
             &mut s
                 .pages
                 .bucket_detail
@@ -986,17 +983,8 @@ fn data_value_editor(
                 .expect("edit draft")
                 .data_fields[field_index]
                 .1
-        });
-    if numeric {
-        input = input.input_mode(rune::InputMode::Decimal);
-    }
-    el().w(331.0)
-        .h(31.0)
-        .center_y()
-        .border(1.0, rgb(206, 212, 218))
-        .radius(3.0)
-        .px(4.0)
-        .child(input)
+        },
+    )
 }
 
 fn editor_modal(
@@ -1129,21 +1117,7 @@ fn editor_modal(
                     .w_full()
                     .center_y()
                     .py(2.0)
-                    .child(
-                        el().w(130.0)
-                            .h(31.0)
-                            .center_y()
-                            .px(4.0)
-                            .radius(3.0)
-                            .fill(rgb(233, 236, 239))
-                            .border(1.0, rgb(206, 212, 218))
-                            .child(
-                                text(key.clone())
-                                    .font(type_::small().mono())
-                                    .color(t.text_muted)
-                                    .truncate(),
-                            ),
-                    )
+                    .child(crate::pages::event_editor::key_input("edit", key, 130.0, t))
                     .child(el().w(4.0))
                     .child(data_value_editor(
                         field_index,

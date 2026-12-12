@@ -533,7 +533,10 @@ fn sw_meta_row(label: &'static str, value: impl Into<String>, mono: bool, t: AwT
         .py(2.0)
         .child(
             text(label)
-                .font(rune::tok::TextStyle::new(13.0, 700.0))
+                .font(rune::tok::TextStyle {
+                    weight: 700.0,
+                    ..type_::body()
+                })
                 .color(t.text)
                 .w(110.0),
         )
@@ -590,35 +593,36 @@ fn sw_data_editor(
                 }
             });
     }
-    el().w(340.0)
-        .border(1.0, t.border)
-        .radius(3.0)
-        .px(4.0)
-        .child(
-            text_input(value_edit, type_::body())
-                .key(format!("stopwatch-edit-data-{key}"))
-                .label(format!("{key} value"))
-                .single_line()
-                .on_edit(move |s: &mut AppState| {
-                    &mut s
-                        .pages
-                        .stopwatch
-                        .edit
-                        .as_mut()
-                        .expect("stopwatch edit draft")
-                        .data_fields[field_index]
-                        .1
-                }),
-        )
-}
-
-fn sw_type_name(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Bool(_) => "boolean",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        _ => "json",
+    if !matches!(
+        original,
+        serde_json::Value::String(_) | serde_json::Value::Number(_)
+    ) {
+        return crate::pages::event_editor::unsupported_value_input(
+            "stopwatch-edit",
+            key,
+            340.0,
+            t,
+        );
     }
+    crate::pages::event_editor::scalar_value_input(
+        "stopwatch-edit",
+        key,
+        value_edit,
+        340.0,
+        matches!(original, serde_json::Value::Number(_)),
+        false,
+        t,
+        move |s: &mut AppState| {
+            &mut s
+                .pages
+                .stopwatch
+                .edit
+                .as_mut()
+                .expect("stopwatch edit draft")
+                .data_fields[field_index]
+                .1
+        },
+    )
 }
 
 fn sw_editor_button(
@@ -714,7 +718,10 @@ fn editor_modal(
             .w_full()
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.key"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .font(rune::tok::TextStyle {
+                        weight: 700.0,
+                        ..type_::body()
+                    })
                     .color(t.text)
                     .w(110.0),
             )
@@ -730,18 +737,14 @@ fn editor_modal(
                 .w_full()
                 .center_y()
                 .py(2.0)
-                .child(
-                    text(key.clone())
-                        .font(type_::body().mono())
-                        .color(t.text_muted)
-                        .w(110.0),
-                )
-                .child(sw_data_editor(field_index, key, value_edit, original, t))
-                .child(
-                    text(format!(" ({})", sw_type_name(original)))
-                        .font(type_::label())
-                        .color(t.text_muted),
-                ),
+                .child(crate::pages::event_editor::key_input(
+                    "stopwatch-edit",
+                    key,
+                    110.0,
+                    t,
+                ))
+                .child(el().w(8.0))
+                .child(sw_data_editor(field_index, key, value_edit, original, t)),
         );
     }
 
@@ -1328,7 +1331,18 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
-            data_fields: Vec::new(),
+            data_fields: vec![
+                (
+                    "title".into(),
+                    TextEdit::new("work"),
+                    serde_json::json!("old"),
+                ),
+                (
+                    "nested".into(),
+                    TextEdit::new("{}"),
+                    serde_json::json!({"x": 1}),
+                ),
+            ],
             error: None,
         });
         let mut rt = rune::Runtime::new(
@@ -1343,6 +1357,10 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("stopwatch-editor-dialog").is_some());
         assert!(rt.find("stopwatch-editor-close").is_some());
+        assert!(rt.find("stopwatch-edit-key-title").is_some());
+        assert!(rt.find("stopwatch-edit-data-title").is_some());
+        assert!(rt.find("stopwatch-edit-unsupported-nested").is_some());
+        assert!(rt.find("stopwatch-edit-data-nested").is_none());
         let dialog = rt
             .elements()
             .into_iter()

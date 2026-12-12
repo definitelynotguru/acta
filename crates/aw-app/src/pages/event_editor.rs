@@ -1,5 +1,70 @@
 //! Shared scalar-edit semantics of upstream `EventEditor.vue`.
 
+use rune::{Color, El, TextEdit, el, text, text_input};
+
+use crate::AppState;
+use crate::theme::{AwTheme, awtype as type_, rgb};
+
+fn disabled_fill() -> Color {
+    rgb(233, 236, 239)
+}
+
+fn input_border() -> Color {
+    rgb(206, 212, 218)
+}
+
+fn input_shell(width: f32, disabled: bool, t: AwTheme) -> El {
+    el().w(width)
+        .h(31.0)
+        .center_y()
+        .radius(3.2)
+        .fill(if disabled { disabled_fill() } else { t.surface })
+        .border(1.0, input_border())
+        .px(8.0)
+        .disabled(disabled)
+}
+
+/// The permanently disabled key input upstream renders in every data row.
+pub(crate) fn key_input(prefix: &str, key: &str, width: f32, t: AwTheme) -> El {
+    input_shell(width, true, t)
+        .key(format!("{prefix}-key-{key}"))
+        .child(
+            text(key.to_string())
+                .font(type_::label())
+                .color(t.text_muted)
+                .truncate(),
+        )
+}
+
+/// Non-scalar values have no upstream editor control: EventEditor renders a
+/// disabled blank input and preserves the original JSON byte-for-byte.
+pub(crate) fn unsupported_value_input(prefix: &str, key: &str, width: f32, t: AwTheme) -> El {
+    input_shell(width, true, t).key(format!("{prefix}-unsupported-{key}"))
+}
+
+/// Small string/number input used by upstream EventEditor data rows.
+pub(crate) fn scalar_value_input(
+    prefix: &str,
+    key: &str,
+    value_edit: &TextEdit,
+    width: f32,
+    numeric: bool,
+    busy: bool,
+    t: AwTheme,
+    on_edit: impl Fn(&mut AppState) -> &mut TextEdit + 'static,
+) -> El {
+    let mut input = text_input(value_edit, type_::label())
+        .key(format!("{prefix}-data-{key}"))
+        .label(format!("{key} value"))
+        .single_line()
+        .color(t.text)
+        .on_edit(on_edit);
+    if numeric {
+        input = input.input_mode(rune::InputMode::Decimal);
+    }
+    input_shell(width, busy, t).child(input)
+}
+
 /// JavaScript `parseFloat`, as used by Vue's `.number` input modifier: it
 /// consumes the longest valid numeric prefix rather than requiring the whole
 /// input to parse.

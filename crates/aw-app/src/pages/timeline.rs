@@ -450,26 +450,6 @@ fn editor_button(
         .on_press(on_press)
 }
 
-fn editor_text_input(
-    key: String,
-    value: &TextEdit,
-    width: f32,
-    t: AwTheme,
-    on_edit: impl Fn(&mut AppState) -> &mut TextEdit + 'static,
-) -> El {
-    el().w(width)
-        .border(1.0, t.border)
-        .radius(3.0)
-        .px(4.0)
-        .child(
-            text_input(value, type_::body())
-                .key(key)
-                .single_line()
-                .color(t.text)
-                .on_edit(on_edit),
-        )
-}
-
 fn timeline_editor_modal(
     draft: &EditDraft,
     busy: bool,
@@ -597,26 +577,36 @@ fn timeline_editor_modal(
             .w_full()
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.key"))
-                    .font(type_::label())
+                    .font(rune::tok::TextStyle {
+                        weight: 700.0,
+                        ..type_::body()
+                    })
                     .color(t.text)
                     .w(130.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.value"))
-                    .font(type_::label())
+                    .font(rune::tok::TextStyle {
+                        weight: 700.0,
+                        ..type_::body()
+                    })
                     .color(t.text),
             ),
     );
     for (field_index, (key, value_edit, original)) in draft.data_fields.iter().enumerate() {
         let value_control = if original.is_boolean() {
             let checked = value_edit.text.trim() == "true";
-            el().key(format!("timeline-edit-bool-{key}"))
+            let mut checkbox = el()
+                .key(format!("timeline-edit-bool-{key}"))
                 .role("checkbox")
                 .label(format!("{key}: {checked}"))
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
+                .focusable(!busy)
+                .disabled(busy)
+                .cursor(if busy {
+                    Cursor::Default
+                } else {
+                    Cursor::Pointer
+                })
                 .size(16.0, 16.0)
                 .radius(3.0)
                 .fill(if checked { t.primary } else { t.surface })
@@ -633,23 +623,36 @@ fn timeline_editor_modal(
                     text("✓").font(type_::label()).color(Color::WHITE)
                 } else {
                     text("").font(type_::label())
-                })
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                    let Some(draft) = s.pages.timeline.edit.as_mut() else {
-                        return;
-                    };
-                    let edit = &mut draft.data_fields[field_index].1;
-                    edit.text = if edit.text.trim() == "true" {
-                        "false".into()
-                    } else {
-                        "true".into()
-                    };
-                })
+                });
+            if !busy {
+                checkbox = checkbox.focus_on_press().press_on_return().on_press(
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        let Some(draft) = s.pages.timeline.edit.as_mut() else {
+                            return;
+                        };
+                        let edit = &mut draft.data_fields[field_index].1;
+                        edit.text = if edit.text.trim() == "true" {
+                            "false".into()
+                        } else {
+                            "true".into()
+                        };
+                    },
+                );
+            }
+            checkbox
+        } else if !matches!(
+            original,
+            serde_json::Value::String(_) | serde_json::Value::Number(_)
+        ) {
+            crate::pages::event_editor::unsupported_value_input("timeline-edit", key, 340.0, t)
         } else {
-            editor_text_input(
-                format!("timeline-edit-data-{key}"),
+            crate::pages::event_editor::scalar_value_input(
+                "timeline-edit",
+                key,
                 value_edit,
                 340.0,
+                matches!(original, serde_json::Value::Number(_)),
+                busy,
                 t,
                 move |s: &mut AppState| {
                     &mut s
@@ -668,12 +671,13 @@ fn timeline_editor_modal(
                 .w_full()
                 .center_y()
                 .py(2.0)
-                .child(
-                    text(key.clone())
-                        .font(type_::body().mono())
-                        .color(t.text_muted)
-                        .w(130.0),
-                )
+                .child(crate::pages::event_editor::key_input(
+                    "timeline-edit",
+                    key,
+                    130.0,
+                    t,
+                ))
+                .child(el().w(4.0))
                 .child(value_control),
         );
     }
@@ -3661,7 +3665,18 @@ mod tests {
             event_id: 12,
             start: TextEdit::new("2024-06-15 13:45"),
             end: TextEdit::new("2024-06-15 14:45"),
-            data_fields: Vec::new(),
+            data_fields: vec![
+                (
+                    "title".into(),
+                    TextEdit::new("work"),
+                    serde_json::json!("old"),
+                ),
+                (
+                    "nested".into(),
+                    TextEdit::new("{}"),
+                    serde_json::json!({"x": 1}),
+                ),
+            ],
             error: None,
         });
         let mut rt = rune::Runtime::new(
@@ -3676,6 +3691,10 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("timeline-editor-dialog").is_some());
         assert!(rt.find("timeline-editor-close").is_some());
+        assert!(rt.find("timeline-edit-key-title").is_some());
+        assert!(rt.find("timeline-edit-data-title").is_some());
+        assert!(rt.find("timeline-edit-unsupported-nested").is_some());
+        assert!(rt.find("timeline-edit-data-nested").is_none());
         let dialog = rt
             .elements()
             .into_iter()
@@ -3691,5 +3710,55 @@ mod tests {
         }
         assert!(rt.find("timeline-editor-dialog").is_none());
         assert!(rt.state.pages.timeline.edit.is_none());
+    }
+
+    #[test]
+    fn editor_data_inputs_disable_while_busy() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Timeline;
+        app.pages.timeline.edit = Some(EditDraft {
+            bucket_id: "aw-watcher-window_host".into(),
+            event_id: 12,
+            start: TextEdit::new("2024-06-15 13:45"),
+            end: TextEdit::new("2024-06-15 14:45"),
+            data_fields: vec![
+                (
+                    "title".into(),
+                    TextEdit::new("work"),
+                    serde_json::json!("old"),
+                ),
+                (
+                    "running".into(),
+                    TextEdit::new("true"),
+                    serde_json::json!(true),
+                ),
+            ],
+            error: None,
+        });
+        app.pages.timeline.edit_busy = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("timeline-editor-close").is_none());
+        let input = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-edit-data-title"))
+            .expect("busy string input");
+        assert!(input.disabled);
+        let checkbox = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-edit-bool-running"))
+            .expect("busy checkbox");
+        assert!(checkbox.disabled);
+        assert!(!checkbox.focusable);
     }
 }
