@@ -408,7 +408,7 @@ fn build_event(draft: &StopwatchEdit) -> Result<Event, String> {
     Ok(Event {
         id: Some(draft.event_id),
         timestamp: start,
-        duration: end - start,
+        duration: crate::pages::event_editor::moment_diff_seconds(start, end),
         data,
     })
 }
@@ -701,9 +701,9 @@ fn editor_modal(
         editor_datetime_action,
     ));
     let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
-        (Ok(start), Ok(end)) => {
-            util::friendly_duration((end - start).num_milliseconds() as f64 / 1000.0)
-        }
+        (Ok(start), Ok(end)) => util::friendly_duration(
+            crate::pages::event_editor::moment_diff_seconds(start, end).num_seconds() as f64,
+        ),
         _ => "?".into(),
     };
     rows = rows.child(sw_meta_row(
@@ -1265,6 +1265,24 @@ mod tests {
         assert_eq!(event.data.get("count"), Some(&serde_json::json!(3.5)));
         assert_eq!(event.data.get("bad"), Some(&serde_json::json!("abc")));
         assert_eq!(event.data.get("nested"), Some(&nested));
+    }
+
+    #[test]
+    fn editor_duration_truncates_fractional_seconds_like_moment_diff() {
+        for (end, expected) in [
+            ("2024-01-01T12:00:05.750+00:00", 5),
+            ("2024-01-01T11:59:55.250+00:00", -5),
+        ] {
+            let draft = StopwatchEdit {
+                event_id: 3,
+                start: TextEdit::new("2024-01-01T12:00:00.500+00:00"),
+                end: TextEdit::new(end),
+                data_fields: Vec::new(),
+                error: None,
+            };
+            let event = build_event(&draft).expect("event");
+            assert_eq!(event.duration, chrono::Duration::seconds(expected));
+        }
     }
     fn datetime_harness_runtime() -> rune::Runtime<AppState> {
         let mut state = AppState::default();

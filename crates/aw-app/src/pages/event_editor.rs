@@ -65,6 +65,16 @@ pub(crate) fn scalar_value_input(
     input_shell(width, busy, t).child(input)
 }
 
+/// `moment(end).diff(start, "seconds")`: exact millisecond difference truncated
+/// toward zero to a whole second, as Moment's unit diff does.
+pub(crate) fn moment_diff_seconds(
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+) -> chrono::Duration {
+    let milliseconds = (end - start).num_milliseconds();
+    chrono::Duration::seconds(milliseconds / 1000)
+}
+
 /// JavaScript `parseFloat`, as used by Vue's `.number` input modifier: it
 /// consumes the longest valid numeric prefix rather than requiring the whole
 /// input to parse.

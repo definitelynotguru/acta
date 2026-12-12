@@ -399,7 +399,7 @@ fn build_edit_event(
 ) -> Result<Event, String> {
     let start = parse_edit_datetime(&draft.start.text, invalid_datetime)?;
     let end = parse_edit_datetime(&draft.end.text, invalid_datetime)?;
-    let duration = end - start;
+    let duration = crate::pages::event_editor::moment_diff_seconds(start, end);
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
         let text = value_edit.text.clone();
@@ -564,7 +564,8 @@ fn timeline_editor_modal(
                 )
                 .child(
                     text(friendly_duration(
-                        (end - start).num_milliseconds() as f64 / 1000.0,
+                        crate::pages::event_editor::moment_diff_seconds(start, end).num_seconds()
+                            as f64,
                     ))
                     .font(type_::body())
                     .color(t.text_muted),
@@ -3515,6 +3516,25 @@ mod tests {
         assert_eq!(event.data.get("count"), Some(&serde_json::json!(3.5)));
         assert_eq!(event.data.get("bad"), Some(&serde_json::json!("abc")));
         assert_eq!(event.data.get("nested"), Some(&nested));
+    }
+
+    #[test]
+    fn editor_duration_truncates_fractional_seconds_like_moment_diff() {
+        for (end, expected) in [
+            ("2024-01-01T12:00:05.750+00:00", 5),
+            ("2024-01-01T11:59:55.250+00:00", -5),
+        ] {
+            let draft = EditDraft {
+                bucket_id: "bucket".into(),
+                event_id: 3,
+                start: TextEdit::new("2024-01-01T12:00:00.500+00:00"),
+                end: TextEdit::new(end),
+                data_fields: Vec::new(),
+                error: None,
+            };
+            let event = build_edit_event(&draft, "invalid", "invalid").expect("event");
+            assert_eq!(event.duration, Duration::seconds(expected));
+        }
     }
 
     #[test]

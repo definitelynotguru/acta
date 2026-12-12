@@ -1078,7 +1078,8 @@ fn editor_modal(
 
         let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
             (Ok(start), Ok(end)) => {
-                let seconds = (end - start).num_milliseconds() as f64 / 1000.0;
+                let seconds = crate::pages::event_editor::moment_diff_seconds(start, end)
+                    .num_seconds() as f64;
                 util::friendly_duration(seconds)
             }
             _ => "?".to_string(),
@@ -1333,7 +1334,7 @@ fn build_event(
     // setter simply writes the resulting (possibly negative) duration and the
     // server response is the authority. Keep that behavior rather than adding
     // a client-side rejection upstream does not have.
-    let duration = end - start;
+    let duration = crate::pages::event_editor::moment_diff_seconds(start, end);
     let mut data = serde_json::Map::new();
     for (key, value_edit, original) in &draft.data_fields {
         let text = value_edit.text.clone();
@@ -2407,6 +2408,25 @@ mod tests {
             serde_json::Value::String(String::new())
         );
         assert_eq!(vue_number_input_value("Infinity"), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn editor_duration_truncates_fractional_seconds_like_moment_diff() {
+        for (end, expected) in [
+            ("2024-01-01T12:00:05.750+00:00", 5),
+            ("2024-01-01T11:59:55.250+00:00", -5),
+        ] {
+            let draft = EditDraft {
+                event_id: 3,
+                start: TextEdit::new("2024-01-01T12:00:00.500+00:00"),
+                end: TextEdit::new(end),
+                data_fields: Vec::new(),
+                error: None,
+                ready: true,
+            };
+            let event = build_event(&draft, "invalid start", "invalid end").expect("event");
+            assert_eq!(event.duration, chrono::Duration::seconds(expected));
+        }
     }
 
     #[test]
