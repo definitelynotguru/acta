@@ -3643,75 +3643,12 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                     }
                 },
             ));
-        let mut out = col().w_full().child(buttons).child(danger_row).child(
+        let out = col().w_full().child(buttons).child(danger_row).child(
             text(crate::i18n::tr(locale, "activityView.unsavedChangesNote"))
                 .font(META_SMALL)
                 .color(t.text_muted)
                 .mt(4.0),
         );
-        if state.confirm_remove {
-            let view_remove = view_for_restore.clone();
-            out = out.child(
-                col()
-                    .w_full()
-                    .label(crate::i18n::tr(locale, "activityView.removeViewTitle"))
-                    .mt(8.0)
-                    .radius(4.0)
-                    .border(1.0, rgb(245, 194, 199))
-                    .fill(rgb(248, 215, 218))
-                    .px(10.0)
-                    .py(8.0)
-                    .gap(7.0)
-                    .child(
-                        text(format!(
-                            "{} \"{}\"?",
-                            crate::i18n::tr(locale, "activityView.removeViewConfirm"),
-                            view.name
-                        ))
-                        .font(type_::body())
-                        .color(rgb(114, 28, 36)),
-                    )
-                    .child(
-                        text(format!(
-                            "{} {} {}",
-                            crate::i18n::tr(locale, "activityView.removeViewHint"),
-                            crate::i18n::tr(locale, "activityView.restoreDefaults"),
-                            crate::i18n::tr(locale, "activityView.removeViewRestoreHint")
-                        ))
-                        .font(META_SMALL)
-                        .color(rgb(114, 28, 36)),
-                    )
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(action_button(
-                                format!("confirm-remove-{}", view.id),
-                                crate::i18n::tr(locale, "activityView.removeViewOk"),
-                                rgb(220, 53, 69),
-                                Color::WHITE,
-                                rgb(220, 53, 69),
-                                move |s: &mut AppState, _tx: &mut Tx| {
-                                    mark_views_dirty(s);
-                                    views::remove_view(&mut s.pages.activity.views, &view_remove);
-                                    s.pages.activity.confirm_remove = false;
-                                    if let Route::Activity { view_id, .. } = &mut s.route {
-                                        *view_id = Some("default".into());
-                                    }
-                                },
-                            ))
-                            .child(action_button(
-                                format!("cancel-remove-{}", view.id),
-                                "Cancel",
-                                t.surface,
-                                t.text,
-                                t.border,
-                                |s: &mut AppState, _tx: &mut Tx| {
-                                    s.pages.activity.confirm_remove = false
-                                },
-                            )),
-                    ),
-            );
-        }
         out
     } else {
         row().w_full().mt(10.0).child(spacer()).child(action_button(
@@ -3734,6 +3671,140 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
     }
 }
 
+/// Centered BootstrapVue remove-view confirmation modal. Removal mutates the
+/// unsaved view store exactly like upstream; the user still has to save or
+/// cancel the edit session for that mutation to persist or be discarded.
+pub fn remove_view_modal(view: &View, locale: &str, t: AwTheme) -> El {
+    let view_remove = view.id.clone();
+    let body = col()
+        .px(16.0)
+        .py(16.0)
+        .gap(16.0)
+        .child(
+            text(format!(
+                "{} \"{}\"?",
+                crate::i18n::tr(locale, "activityView.removeViewConfirm"),
+                if view.name.is_empty() {
+                    &view.id
+                } else {
+                    &view.name
+                }
+            ))
+            .font(type_::body())
+            .color(t.text)
+            .wrap()
+            .w_full(),
+        )
+        .child(
+            text(format!(
+                "{} {} {}",
+                crate::i18n::tr(locale, "activityView.removeViewHint"),
+                crate::i18n::tr(locale, "activityView.restoreDefaults"),
+                crate::i18n::tr(locale, "activityView.removeViewRestoreHint")
+            ))
+            .font(type_::body())
+            .color(t.text)
+            .wrap()
+            .w_full(),
+        );
+    let buttons = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .child(
+            action_button(
+                "remove-view-cancel",
+                crate::i18n::tr(locale, "activityView.cancel"),
+                t.surface,
+                t.text,
+                t.border,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.activity.confirm_remove = false;
+                },
+            )
+            .autofocus(),
+        )
+        .child(action_button(
+            "remove-view-confirm",
+            crate::i18n::tr(locale, "activityView.removeViewOk"),
+            rgb(220, 53, 69),
+            Color::WHITE,
+            rgb(220, 53, 69),
+            move |s: &mut AppState, _tx: &mut Tx| {
+                mark_views_dirty(s);
+                views::remove_view(&mut s.pages.activity.views, &view_remove);
+                s.pages.activity.confirm_remove = false;
+                if let Route::Activity { view_id, .. } = &mut s.route {
+                    *view_id = Some("default".into());
+                }
+            },
+        ));
+    let dialog = col()
+        .key("remove-view-dialog")
+        .role("dialog")
+        .label(crate::i18n::tr(locale, "activityView.removeViewTitle"))
+        .modal(true, |s: &mut AppState| {
+            s.pages.activity.confirm_remove = false;
+        })
+        .w_full()
+        .max_w(500.0)
+        .radius(6.0)
+        .fill(t.surface)
+        .border(1.0, t.border_light)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(
+                    text(crate::i18n::tr(locale, "activityView.removeViewTitle"))
+                        .font(type_::h5())
+                        .color(t.text),
+                )
+                .child(
+                    text("×")
+                        .font(type_::body())
+                        .color(t.text_muted)
+                        .key("remove-view-close")
+                        .role("button")
+                        .label("Close")
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            s.pages.activity.confirm_remove = false;
+                        }),
+                ),
+        )
+        .child(body)
+        .child(hairline(t.border_light).w_full())
+        .child(buttons);
+
+    el().key("remove-view-modal")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.45,
+        })
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .px(8.0)
+                .justify_center()
+                .items_center()
+                .child(dialog),
+        )
+}
+
 pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
     let mut panel = col()
         .role("dialog")
@@ -3744,7 +3815,8 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
             }
         })
         .key("new-view-panel")
-        .w(430.0)
+        .w_full()
+        .max_w(500.0)
         .fill(t.surface)
         .mb(14.0)
         .radius(4.0)
@@ -3873,7 +3945,8 @@ pub fn custom_vis_panel(
             s.pages.activity.custom_vis_pending_element = None;
         })
         .key("custom-vis-panel")
-        .w(460.0)
+        .w_full()
+        .max_w(500.0)
         .fill(t.surface)
         .mt(12.0)
         .radius(4.0)

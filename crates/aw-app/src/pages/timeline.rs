@@ -778,7 +778,8 @@ fn timeline_editor_modal(
                 s.pages.timeline.edit_datetime_picker = None;
             }
         })
-        .w(560.0)
+        .w_full()
+        .max_w(500.0)
         .radius(6.0)
         .fill(t.surface)
         .border(1.0, t.border_light)
@@ -807,8 +808,15 @@ fn timeline_editor_modal(
             b: 0.0,
             a: 0.45,
         })
-        .center()
-        .child(dialog);
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .px(8.0)
+                .justify_center()
+                .items_center()
+                .child(dialog),
+        );
     if let Some(picker) = picker {
         scrim = scrim.child(event_editor_datetime::datetime_popup(
             "timeline-edit",
@@ -3645,6 +3653,12 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.016);
         assert!(rt.find("timeline-editor-dialog").is_some());
+        let dialog = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-editor-dialog"))
+            .expect("event editor dialog");
+        assert_eq!(dialog.rect[2], 500.0);
         assert!(rt.find("timeline-edit-datetime-popup").is_none());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);

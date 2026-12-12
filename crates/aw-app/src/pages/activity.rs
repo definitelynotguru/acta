@@ -1737,7 +1737,7 @@ fn activity_diagnostic(
 pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     let locale = crate::effective_locale(s);
     let state = &s.pages.activity;
-    if !state.new_view_open && !state.custom_vis_open {
+    if !state.new_view_open && !state.custom_vis_open && !state.confirm_remove {
         return None;
     }
     let mut root = col()
@@ -1748,6 +1748,17 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
             "new-view-modal",
             vis::new_view_panel(state, &locale, t),
         ));
+    }
+    if state.confirm_remove {
+        let requested_view_id = match &s.route {
+            Route::Activity { view_id, .. } => view_id.clone(),
+            _ => None,
+        };
+        if let views::ViewResolution::Found(index) =
+            views::resolve_view(&state.views, requested_view_id.as_deref())
+        {
+            root = root.child(vis::remove_view_modal(&state.views[index], &locale, t));
+        }
     }
     if state.custom_vis_open {
         if let Some(core) = core_or_empty(s) {
@@ -3666,6 +3677,45 @@ mod tests {
         assert!(!invalid_period_date("not-a-date", "day"));
     }
     #[test]
+    fn remove_view_uses_window_modal() {
+        let mut app = AppState::new("http://server".into());
+        app.route = Route::Activity {
+            host: "host".into(),
+            period_length: None,
+            date: None,
+            view_id: None,
+        };
+        app.pages.activity.editing = true;
+        app.pages.activity.confirm_remove = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("remove-view-dialog").is_some());
+        assert!(rt.find("confirm-remove-default").is_none());
+        let modal = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("remove-view-dialog"))
+            .expect("remove view modal");
+        assert_eq!(modal.rect[2], 500.0);
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("remove-view-dialog").is_none());
+        assert!(!rt.state.pages.activity.confirm_remove);
+    }
+
+    #[test]
     fn new_view_modal_uses_upstream_top_margin() {
         let mut app = AppState::new("http://server".into());
         app.route = Route::Activity {
@@ -3690,5 +3740,6 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("new-view-panel"))
             .expect("new view modal");
         assert_eq!(modal.rect[1], 28.0);
+        assert_eq!(modal.rect[2], 500.0);
     }
 }

@@ -1193,7 +1193,8 @@ fn editor_modal(
         })
         .role("dialog")
         .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-        .w(500.0)
+        .w_full()
+        .max_w(500.0)
         .radius(6.0)
         .fill(t.surface)
         .border(1.0, rgb(204, 204, 204))
@@ -1334,8 +1335,15 @@ fn editor_modal(
             b: 0.0,
             a: 0.5,
         })
-        .center()
-        .child(dialog);
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .px(8.0)
+                .justify_center()
+                .items_center()
+                .child(dialog),
+        );
     if let Some(picker) = picker {
         scrim = scrim.child(event_editor_datetime::datetime_popup(
             "edit",
@@ -2715,7 +2723,7 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.016);
         assert!(rt.find("editor-dialog").is_some());
-        assert!(rt.find("event-edit-datetime-popup").is_none());
+        assert!(rt.find("edit-datetime-popup").is_none());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);
         rt.pointer_up(20.0, 20.0);
