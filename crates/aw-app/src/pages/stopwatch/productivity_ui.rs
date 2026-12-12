@@ -1,3 +1,4 @@
+use crate::number_input::shape_number_text;
 use crate::theme::awtype as type_;
 use std::rc::Rc;
 
@@ -234,6 +235,25 @@ pub fn input(
         .on_edit(access)
 }
 
+pub fn number_input<F>(
+    key: impl Into<String>,
+    edit: &TextEdit,
+    placeholder: impl Into<String>,
+    width: f32,
+    t: AwTheme,
+    access: F,
+) -> El
+where
+    F: for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + Clone + 'static,
+{
+    let change_access = access.clone();
+    input(key, edit, placeholder, width, t, access).on_input_change(move |s: &mut AppState, _| {
+        let edit = change_access(s);
+        let shaped = shape_number_text(&edit.text);
+        edit.amend_text(shaped);
+    })
+}
+
 pub fn input_fill(
     key: impl Into<String>,
     edit: &TextEdit,
@@ -265,6 +285,24 @@ pub fn input_fill(
         .border(1.0, t.border)
         .radius(4.0)
         .on_edit(access)
+}
+
+pub fn number_input_fill<F>(
+    key: impl Into<String>,
+    edit: &TextEdit,
+    placeholder: impl Into<String>,
+    t: AwTheme,
+    access: F,
+) -> El
+where
+    F: for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + Clone + 'static,
+{
+    let change_access = access.clone();
+    input_fill(key, edit, placeholder, t, access).on_input_change(move |s: &mut AppState, _| {
+        let edit = change_access(s);
+        let shaped = shape_number_text(&edit.text);
+        edit.amend_text(shaped);
+    })
 }
 
 pub fn save_text_file(tx: &mut Tx, filename: &str, extension: &str, contents: String) {

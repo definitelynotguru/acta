@@ -917,7 +917,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .label(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
                 .single_line()
                 .color(t.text)
-                .on_edit(|s: &mut AppState| &mut s.pages.graph.max_depth_edit),
+                .on_edit(|s: &mut AppState| &mut s.pages.graph.max_depth_edit)
+                .on_input_change(|s: &mut AppState, _| {
+                    let shaped =
+                        crate::number_input::shape_number_text(&s.pages.graph.max_depth_edit.text);
+                    s.pages.graph.max_depth_edit.amend_text(shaped);
+                }),
             t,
         ))
         .child(

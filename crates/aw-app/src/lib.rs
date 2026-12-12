@@ -12,6 +12,7 @@ mod json_order;
 pub mod lifecycle;
 pub mod model;
 pub mod module_alert;
+mod number_input;
 pub mod pages;
 pub mod privacy;
 mod process;

@@ -235,8 +235,9 @@ pub(crate) fn scalar_value_input(
     numeric: bool,
     busy: bool,
     t: AwTheme,
-    on_edit: impl Fn(&mut AppState) -> &mut TextEdit + 'static,
+    on_edit: impl Fn(&mut AppState) -> &mut TextEdit + Clone + 'static,
 ) -> El {
+    let change_access = on_edit.clone();
     let mut input = text_input(value_edit, type_::label())
         .key(format!("{prefix}-data-{key}"))
         .label(format!("{key} value"))
@@ -244,7 +245,13 @@ pub(crate) fn scalar_value_input(
         .color(t.text)
         .on_edit(on_edit);
     if numeric {
-        input = input.input_mode(rune::InputMode::Decimal);
+        input = input.input_mode(rune::InputMode::Decimal).on_input_change(
+            move |s: &mut AppState, _| {
+                let edit = change_access(s);
+                let shaped = crate::number_input::shape_number_text(&edit.text);
+                edit.amend_text(shaped);
+            },
+        );
     }
     input_shell(width, busy, t).child(input)
 }

@@ -1466,6 +1466,7 @@ fn modal_input_group_text_field_inner(
     edit: &rune::TextEdit,
     access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
     on_enter: Option<fn(&mut AppState)>,
+    numeric: bool,
     t: AwTheme,
 ) -> El {
     let key = key.into();
@@ -1476,6 +1477,13 @@ fn modal_input_group_text_field_inner(
         .label(label.clone())
         .single_line()
         .on_edit(rune::edit_access(access));
+    if numeric {
+        input = input.on_input_change(move |s: &mut AppState, _| {
+            let edit = access(s);
+            let shaped = crate::number_input::shape_number_text(&edit.text);
+            edit.amend_text(shaped);
+        });
+    }
     if let Some(placeholder) = placeholder {
         input = input.placeholder(placeholder, t.text_muted);
     }
@@ -1524,7 +1532,9 @@ fn modal_input_group_text_field(
     on_enter: Option<fn(&mut AppState)>,
     t: AwTheme,
 ) -> El {
-    modal_input_group_text_field_inner(key, label, None, None, false, edit, access, on_enter, t)
+    modal_input_group_text_field_inner(
+        key, label, None, None, false, edit, access, on_enter, false, t,
+    )
 }
 
 /// Shared upstream `CategoryEditModal`. The editor state itself is already
@@ -1739,6 +1749,7 @@ pub(crate) fn category_edit_modal(
                     &editor.edit_priority,
                     |s: &mut AppState| &mut s.pages.category_builder.editor.edit_priority,
                     Some(submit),
+                    true,
                     t,
                 )
             });
@@ -2208,6 +2219,7 @@ pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
                 &editor.create_set_name,
                 |s: &mut AppState| &mut s.pages.category_builder.editor.create_set_name,
                 Some(submit_create_category_set),
+                false,
                 t,
             ));
         let buttons = modal_action_row(vec![

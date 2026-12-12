@@ -314,6 +314,36 @@ fn input_frame(key: String, width: f32, t: AwTheme, inner: El) -> El {
 /// asynchronous settings reloads; once dirty, a field keeps its in-progress
 /// text and caret without server refreshes overwriting it.
 #[allow(clippy::too_many_arguments)]
+fn settings_text_mut<'a>(st: &'a mut State, key: &str) -> &'a mut TextEdit {
+    match key {
+        "startOfDay" => &mut st.in_start_of_day,
+        "timelineGroupGranularity" => &mut st.in_granularity,
+        "minTotal" => &mut st.in_min_total,
+        "minShare" => &mut st.in_min_share,
+        "textSize" => &mut st.in_text_size,
+        "contentWidth" => &mut st.in_content_width,
+        "always_active_pattern" => &mut st.in_active_pattern,
+        "requestTimeout" => &mut st.in_request_timeout,
+        _ => &mut st.in_privacy,
+    }
+}
+
+fn numeric_setting_key(key: &str) -> bool {
+    matches!(
+        key,
+        "timelineGroupGranularity" | "minTotal" | "minShare" | "requestTimeout"
+    )
+}
+
+fn shape_numeric_setting(s: &mut AppState, key: &str) {
+    let st = &mut s.pages.settings;
+    let shaped = {
+        let edit = settings_text_mut(st, key);
+        crate::number_input::shape_number_text(&edit.text)
+    };
+    settings_text_mut(st, key).amend_text(shaped);
+}
+
 fn text_setting(
     dom_key: &'static str,
     width: f32,
@@ -333,19 +363,13 @@ fn text_setting(
             .single_line()
             .on_edit(rune::edit_access(move |s: &mut AppState| {
                 commit_text(s, dom_key);
-                let st = &mut s.pages.settings;
-                match dom_key {
-                    "startOfDay" => &mut st.in_start_of_day,
-                    "timelineGroupGranularity" => &mut st.in_granularity,
-                    "minTotal" => &mut st.in_min_total,
-                    "minShare" => &mut st.in_min_share,
-                    "textSize" => &mut st.in_text_size,
-                    "contentWidth" => &mut st.in_content_width,
-                    "always_active_pattern" => &mut st.in_active_pattern,
-                    "requestTimeout" => &mut st.in_request_timeout,
-                    _ => &mut st.in_privacy,
+                settings_text_mut(&mut s.pages.settings, dom_key)
+            }))
+            .on_input_change(move |s: &mut AppState, _| {
+                if numeric_setting_key(dom_key) {
+                    shape_numeric_setting(s, dom_key);
                 }
-            })),
+            }),
     )
     .on_mount({
         let server_value = server_value.clone();
@@ -1268,7 +1292,10 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 st.layout_saved = false;
                 st.layout_status.clear();
                 &mut st.in_text_size
-            })),
+            }))
+            .on_input_change(|s: &mut AppState, _| {
+                shape_numeric_setting(s, "textSize");
+            }),
     );
     let width_editor = if st.layout_automatic_width {
         input_frame(
@@ -1306,7 +1333,10 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                     st.layout_saved = false;
                     st.layout_status.clear();
                     &mut st.in_content_width
-                })),
+                }))
+                .on_input_change(|s: &mut AppState, _| {
+                    shape_numeric_setting(s, "contentWidth");
+                }),
         )
     };
     let automatic = st.layout_automatic_width;

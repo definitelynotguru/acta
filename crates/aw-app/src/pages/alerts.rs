@@ -15,7 +15,7 @@ use crate::theme::AwTheme;
 mod productivity_ui;
 use crate::pages::query::controls::AW_TRASH;
 use crate::pages::settings::categories::toggle_switch;
-use productivity_ui::{alert, button, hairline_el, input, select_menu};
+use productivity_ui::{alert, button, hairline_el, input, number_input, select_menu};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AlertGoal {
@@ -662,7 +662,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .px(12.0)))
             .child(row().w_full().center_y()
                 .child(text(crate::i18n::tr(&locale, "ui.alerts.goal")).font(type_::body()).color(t.text).w(183.328))
-                .child(input("alert-goal", &state.goal, "", 824.094, t, |s: &mut AppState| &mut s.pages.alerts.goal))
+                .child(number_input("alert-goal", &state.goal, "", 824.094, t, |s: &mut AppState| &mut s.pages.alerts.goal))
                 .child(el().w(83.578).h(38.0).center().border(1.0, t.border).border_layout().fill(t.surface_muted).child(text(crate::i18n::tr(&locale, "ui.alerts.minutes")).font(type_::body()).color(t.text_muted))))
             .child(row().child(button("alert-add", if saving {
                         crate::i18n::tr(&locale, "ui.alerts.saving").to_string()

@@ -15,9 +15,9 @@ use crate::theme::{AwTheme, rgb};
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, billing_duration, download_button, help_text, input, input_fill,
-    save_text_file_localized, select_menu_fill_md, small_heading, sync_button, table_header,
-    table_row,
+    alert, billing_duration, download_button, help_text, input, input_fill, number_input,
+    number_input_fill, save_text_file_localized, select_menu_fill_md, small_heading, sync_button,
+    table_header, table_row,
 };
 
 #[derive(Clone)]
@@ -713,7 +713,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .child(text("$").font(type_::body()).color(t.text_muted)),
                                 )
                                 .child(
-                                    input_fill(
+                                    number_input_fill(
                                         "billing-rate",
                                         &state.default_rate,
                                         "0.00",
@@ -820,7 +820,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "0.00".into()
             };
             let rate_cell: El = if let Some(edit) = state.rate_overrides.get(&row_data.key) {
-                input(
+                number_input(
                     input_key,
                     edit,
                     placeholder,
@@ -904,6 +904,19 @@ mod tests {
     use crate::model::Load;
     use chrono::{TimeZone, Utc};
     use rune::TextEdit;
+
+    #[test]
+    fn number_text_shaping_keeps_numeric_partials_and_drops_invalid_characters() {
+        use crate::number_input::shape_number_text;
+        assert_eq!(shape_number_text("abc"), "");
+        assert_eq!(shape_number_text("12x-"), "12");
+        assert_eq!(shape_number_text("-.5"), "-.5");
+        assert_eq!(shape_number_text("1e-"), "1e-");
+        assert_eq!(shape_number_text("1e+2"), "1e+2");
+        assert_eq!(shape_number_text("--1"), "-1");
+        assert_eq!(shape_number_text("1.2.3"), "1.23");
+        assert_eq!(shape_number_text("e12"), "12");
+    }
 
     #[test]
     fn query_categories_use_active_sets_and_upstream_rule_cleanup() {
@@ -1155,6 +1168,30 @@ mod tests {
             texts.contains(&"$20.00"),
             "the JSON category key rate override drives the row amount: {texts:?}"
         );
+    }
+
+    #[test]
+    fn billing_rate_input_rejects_nonnumeric_characters_like_browser_number_input() {
+        let mut app = billing_app();
+        app.route = crate::Route::Billing;
+        app.pages.billing.default_rate = TextEdit::new("12");
+        app.pages.billing.default_rate.focused = true;
+        app.pages.billing.default_rate.set_caret(2);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| crate::view(s, cx),
+            (1280.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        for ch in ["x", ".", "5", "e", "-", "2"] {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Text(ch.into()),
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state.pages.billing.default_rate.text, "12.5e-2");
     }
 
     #[test]
