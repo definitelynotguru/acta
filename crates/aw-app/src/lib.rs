@@ -158,10 +158,12 @@ impl AppState {
         {
             self.pages.settings.builder_open = true;
             self.pages.settings.builder_mounted = true;
+            self.pages.settings.builder_scroll_pending = true;
         }
         if leaving_settings {
             self.pages.settings.builder_open = false;
             self.pages.settings.builder_mounted = false;
+            self.pages.settings.builder_scroll_pending = false;
         }
         if let Some(bucket_id) = bucket_navigation {
             crate::pages::bucket_detail::prefetch(self, &bucket_id);

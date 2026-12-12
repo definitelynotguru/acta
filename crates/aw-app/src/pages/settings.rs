@@ -60,6 +60,9 @@ pub struct State {
     /// Once opened the embedded builder stays mounted even if the collapse is
     /// closed again, matching upstream's builderMounted flag.
     pub builder_mounted: bool,
+    /// Deep-linked `?builder=open` scrolls the freshly mounted builder section
+    /// into view once, like upstream's scrollIntoView in mounted().
+    pub builder_scroll_pending: bool,
     /// Lazily discovered upstream sync controller. Keeping it in page state
     /// preserves the running child process when users leave and re-enter
     /// Settings; `OnceLock` also lets the immutable view bind its live labels.
@@ -92,6 +95,7 @@ impl Default for State {
             supporter_status: String::new(),
             builder_open: false,
             builder_mounted: false,
+            builder_scroll_pending: false,
             sync: OnceLock::new(),
         }
     }
@@ -1569,7 +1573,13 @@ fn builder_section(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     )
                     .expanded(st.builder_open),
                 ),
-        );
+        )
+        .on_mount(|s: &mut AppState, tx: &mut Tx| {
+            if s.pages.settings.builder_scroll_pending {
+                s.pages.settings.builder_scroll_pending = false;
+                tx.scroll_into_view_in("main-scroll", "settings-builder-section");
+            }
+        });
     if st.builder_open && st.builder_mounted {
         section = section.child(
             el().mt(8.0)
@@ -2684,5 +2694,42 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("settings-builder-toggle"))
             .expect("builder toggle");
         assert_eq!(toggle.expanded, Some(true));
+    }
+
+    #[test]
+    fn builder_deep_link_scrolls_builder_section_into_view_once_mounted() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        };
+        app.pages.settings.builder_open = true;
+        app.pages.settings.builder_mounted = true;
+        app.pages.settings.builder_scroll_pending = true;
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1000.0, 200.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let settled_y = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-builder-section"))
+            .expect("builder section")
+            .rect[1];
+        assert!(!rt.state.pages.settings.builder_scroll_pending);
+        assert!(
+            settled_y < 200.0,
+            "builder section stayed offscreen at {settled_y}"
+        );
     }
 }
