@@ -1,6 +1,6 @@
 # Rune framework findings index
 
-Acta now pins Rune revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`, which includes upstream fixes for all four filed issues. Before filing upstream issues, each finding had been checked against Rune `dev` at `e4a1b8386a5bda1302828b79844c6eaeba7a280b` because Rune was moving quickly.
+Acta now pins Rune revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`, which includes upstream fixes for the first four filed issues. Before filing upstream issues, each finding had been checked against current Rune `dev` because Rune was moving quickly.
 
 This directory separates verified framework limitations from Acta implementation gaps. Reproductions under `repros/` target the original pinned revision `76271df103869e47017b6a0a32879c745e18b0ff` and are historical evidence for the original findings.
 
@@ -43,6 +43,14 @@ Filed as [anomalyco/rune#6479](https://github.com/anomalyco/rune/issues/6479).
 Evidence: current Rune `dev` has `El::native_view` for macOS, iOS, Windows, and the web, but Linux still uses an unbacked stub. `NativeView::is_supported()` excludes Linux, and `window_handle()` returns `HandleError::Unavailable` there.
 
 Status: fixed upstream and adopted in Acta for X11. Linux `NativeView` now backs the slot and Acta attaches WebKitGTK through wry on X11. Rune upstream still explicitly documents that GTK/WebKitGTK cannot attach to Rune-owned Wayland subsurfaces in v1 because GTK opens its own `wl_display`; Acta keeps the external-link fallback there.
+
+### 5. Windows toast objects can outlive the scoped WinRT apartment
+
+Filed as [anomalyco/rune#6599](https://github.com/anomalyco/rune/issues/6599).
+
+Evidence: Windows runtime validation observed an intermittent `0xc0000005` crash inside rune-notify's `XmlDocument` activation path. Source inspection at current `dev` showed that `post()` scopes `RoInitialize`/`RoUninitialize` to the call while successful `ToastNotification` objects and `Activated` handlers remain in the long-lived `POSTED` tracker. On a worker thread that was not already initialized, the apartment can therefore close and later recreate underneath retained toast objects.
+
+Status: open upstream. Acta has a local candidate workaround in `3b283df`: every thread that can post retains one process-lifetime WinRT reference before calling rune-notify. Windows runtime validation is stress-testing that candidate; it is not yet counted as a proven upstream fix.
 
 ## Superseded original findings
 
