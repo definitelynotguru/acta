@@ -83,23 +83,26 @@ pub fn is_recent(ts: DateTime<Utc>) -> bool {
 }
 
 /// Upstream `friendlyduration` / `seconds_to_duration`: `1h 2m 3s` style.
-pub fn friendly_duration(seconds: f64) -> String {
+pub fn friendly_duration(seconds: f64, locale: &str) -> String {
     let hrs = (seconds / 3600.0).floor() as i64;
     let min = ((seconds / 60.0) % 60.0).floor() as i64;
     let sec = (seconds % 60.0).floor() as i64;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
     let mut parts = Vec::new();
     if hrs > 0 {
-        parts.push(format!("{hrs}h"));
-        parts.push(format!("{min}m"));
+        parts.push(format!("{hrs}{hour_unit}"));
+        parts.push(format!("{min}{minute_unit}"));
     } else if min > 0 {
-        parts.push(format!("{min}m"));
+        parts.push(format!("{min}{minute_unit}"));
     }
-    parts.push(format!("{sec}s"));
+    parts.push(format!("{sec}{second_unit}"));
     parts.join(" ")
 }
 
-pub fn event_friendly_duration(event: &Event) -> String {
-    friendly_duration(event_seconds(event))
+pub fn event_friendly_duration(event: &Event, locale: &str) -> String {
+    friendly_duration(event_seconds(event), locale)
 }
 
 // ---------- Server actions (blocking, run inside Latest workers) ----------

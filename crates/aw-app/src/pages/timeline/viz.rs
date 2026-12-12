@@ -491,18 +491,21 @@ pub fn event_end(event: &Event) -> DateTime<Utc> {
 
 /// Exact `seconds_to_duration` behavior from upstream: every component is floored,
 /// rather than rounding fractional totals up to the next second.
-pub fn friendly_duration(seconds: f64) -> String {
+pub fn friendly_duration(seconds: f64, locale: &str) -> String {
     let hours = (seconds / 3600.0).floor() as i64;
     let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
     let secs = (seconds % 60.0).floor() as i64;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
     let mut parts = Vec::new();
     if hours > 0 {
-        parts.push(format!("{hours}h"));
-        parts.push(format!("{minutes}m"));
+        parts.push(format!("{hours}{hour_unit}"));
+        parts.push(format!("{minutes}{minute_unit}"));
     } else if minutes > 0 {
-        parts.push(format!("{minutes}m"));
+        parts.push(format!("{minutes}{minute_unit}"));
     }
-    parts.push(format!("{secs}s"));
+    parts.push(format!("{secs}{second_unit}"));
     parts.join(" ")
 }
 

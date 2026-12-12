@@ -580,6 +580,7 @@ fn timeline_editor_modal(
                         text(friendly_duration(
                             crate::pages::event_editor::moment_diff_seconds(start, end)
                                 .num_seconds() as f64,
+                            locale,
                         ))
                         .font(type_::body())
                         .color(t.text_muted),
@@ -1641,7 +1642,7 @@ fn finish_event_group(
         .sum();
     let count = members.len();
     let count_text = count.to_string();
-    let duration_text = friendly_duration(total_duration);
+    let duration_text = friendly_duration(total_duration, locale);
     let visible_duration = Duration::microseconds(
         (last_end - first.event.timestamp)
             .num_microseconds()
@@ -2263,7 +2264,7 @@ fn timeline_canvas(
                     event.category.join(" > "),
                     format_datetime(event.event.timestamp),
                     format_datetime(event_end(&event.event)),
-                    friendly_duration(event_seconds(&event.event)),
+                    friendly_duration(event_seconds(&event.event), locale),
                     event.bucket_id
                 )
             } else {
@@ -2281,7 +2282,9 @@ fn timeline_canvas(
                 totals.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 let rows = totals
                     .iter()
-                    .map(|(title, seconds)| format!("{title}: {}", friendly_duration(*seconds)))
+                    .map(|(title, seconds)| {
+                        format!("{title}: {}", friendly_duration(*seconds, locale))
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
                 format!(
@@ -2814,7 +2817,7 @@ fn event_list(
             } else {
                 ""
             },
-            friendly_duration(event_seconds(&row_event.event))
+            friendly_duration(event_seconds(&row_event.event), locale)
         );
         let mut title_cell = row().grow(1.0).center_y();
         if !row_event.title.is_empty() {
@@ -3844,7 +3847,14 @@ mod tests {
         draft.end.replace_text("2024-06-15T13:59:58+00:00");
         let built = build_edit_event(&draft, "invalid", "invalid").expect("reversed draft builds");
         assert_eq!(built.duration, Duration::seconds(-2));
-        assert_eq!(friendly_duration(-2.0), "-2s");
+        assert_eq!(friendly_duration(-2.0, "en"), "-2s");
+    }
+
+    #[test]
+    fn friendly_duration_uses_upstream_localized_units() {
+        assert_eq!(friendly_duration(3723.0, "en"), "1h 2m 3s");
+        assert_eq!(friendly_duration(3723.0, "de"), "1Std. 2Min. 3Sek.");
+        assert_eq!(friendly_duration(3723.0, "ja"), "1時間 2分 3秒");
     }
 
     #[test]

@@ -278,9 +278,10 @@ fn event_short_datetime(value: &Value, locale: &str) -> String {
         })
 }
 
-fn event_duration(value: &Value) -> String {
+fn event_duration(value: &Value, locale: &str) -> String {
     crate::pages::buckets::util::friendly_duration(
         value.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+        locale,
     )
 }
 
@@ -315,7 +316,7 @@ fn timeline_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
         .map(|(event, start, duration, title, color)| {
             (
                 title.clone(),
-                search_timeline_tooltip(event),
+                search_timeline_tooltip(event, locale),
                 ((start - min) / span) as f32,
                 (*duration / span) as f32,
                 *color,
@@ -389,6 +390,7 @@ fn summary_events_view(
             "search-summary-chart",
             entries,
             crate::i18n::tr(locale, "visualizations.noData"),
+            locale,
             t,
         ))
 }
@@ -458,7 +460,11 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
                 icon_chip(&AW_CALENDAR, friendly_event_time(event_timestamp(event)), t)
                     .help(event_timestamp(event)),
             )
-            .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
+            .child(icon_chip(
+                &AW_CLOCK,
+                event_friendly_duration(event, locale),
+                t,
+            ));
         if let Some(data) = event.get("data").and_then(Value::as_object) {
             for (key, value) in crate::json_order::upstream_json_entries(data) {
                 let rendered = render_event_data_value(value);
@@ -602,7 +608,7 @@ fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
                         .w(150.0),
                 )
                 .child(
-                    text(event_duration(event))
+                    text(event_duration(event, locale))
                         .font(type_::body())
                         .color(t.text)
                         .role("cell")

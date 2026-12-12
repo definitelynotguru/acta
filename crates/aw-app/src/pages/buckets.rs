@@ -2145,7 +2145,8 @@ fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwThem
                     crate::i18n::tr(locale, "ui.bucketValidate.sameData"),
                     &[(
                         "duration",
-                        util::friendly_duration(analysis.overlap_same_data_ms / 1000.0).as_str(),
+                        util::friendly_duration(analysis.overlap_same_data_ms / 1000.0, locale)
+                            .as_str(),
                     )],
                 ),
                 t,
@@ -2188,7 +2189,7 @@ fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwThem
                 crate::i18n::tr(locale, "ui.bucketValidate.overlaps"),
                 &[("count", overlap_count.to_string().as_str())],
             ),
-            util::friendly_duration(overlap_seconds)
+            util::friendly_duration(overlap_seconds, locale)
         ),
         overlap_details,
         t,

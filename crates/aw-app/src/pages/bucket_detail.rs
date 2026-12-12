@@ -844,7 +844,7 @@ fn event_row(
     );
     chips = chips.child(field_chip(
         &event_editor_datetime::CLOCK,
-        util::event_friendly_duration(event),
+        util::event_friendly_duration(event, locale),
         t,
     ));
     for (key, value) in crate::json_order::upstream_json_entries(&event.data) {
@@ -1205,7 +1205,7 @@ fn editor_modal(
             (Ok(start), Ok(end)) => {
                 let seconds = crate::pages::event_editor::moment_diff_seconds(start, end)
                     .num_seconds() as f64;
-                util::friendly_duration(seconds)
+                util::friendly_duration(seconds, locale)
             }
             _ => "?".to_string(),
         };

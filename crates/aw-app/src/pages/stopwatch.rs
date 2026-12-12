@@ -564,7 +564,7 @@ fn time_text(
         format!(
             "{} {} ({} {})",
             crate::i18n::tr(locale, "ui.stopwatchEntry.runningFor"),
-            util::friendly_duration(duration),
+            util::friendly_duration(duration, locale),
             crate::i18n::tr(locale, "ui.stopwatchEntry.started"),
             started.format("%H:%M")
         )
@@ -573,7 +573,7 @@ fn time_text(
             "{} {} ({})",
             crate::i18n::tr(locale, "ui.stopwatchEntry.started"),
             util::friendly_time(timestamp),
-            util::friendly_duration(duration_secs)
+            util::friendly_duration(duration_secs, locale)
         )
     }
 }
@@ -1167,6 +1167,7 @@ fn editor_modal(
         let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
             (Ok(start), Ok(end)) => util::friendly_duration(
                 crate::pages::event_editor::moment_diff_seconds(start, end).num_seconds() as f64,
+                locale,
             ),
             _ => "?".into(),
         };

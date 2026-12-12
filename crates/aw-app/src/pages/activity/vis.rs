@@ -1230,7 +1230,7 @@ fn local_datetime(ts: DateTime<Utc>) -> String {
 
 /// Plain-text equivalent of upstream `buildTooltip`; Rune's native help rows
 /// cannot contain the original HTML table or linkified URL.
-fn timeline_tooltip(bucket_type: &str, event: &Event) -> String {
+fn timeline_tooltip(bucket_type: &str, event: &Event, locale: &str) -> String {
     let start = event.timestamp;
     let stop = event.timestamp + event.duration;
     let same_day =
@@ -1243,7 +1243,10 @@ fn timeline_tooltip(bucket_type: &str, event: &Event) -> String {
     let mut rows = vec![
         format!("Start: {start_text}"),
         format!("Stop: {stop_text}"),
-        format!("Duration: {}", friendly_duration(event_seconds(event))),
+        format!(
+            "Duration: {}",
+            friendly_duration(event_seconds(event), locale)
+        ),
     ];
     match bucket_type {
         "currentwindow" => {
@@ -1286,14 +1289,14 @@ fn timeline_tooltip(bucket_type: &str, event: &Event) -> String {
     rows.join("\n")
 }
 
-fn sunburst_help(event: &Event, title: &str) -> String {
+fn sunburst_help(event: &Event, title: &str, locale: &str) -> String {
     let start = event.timestamp.with_timezone(&Local);
     format!(
         "{}\n{}\n{}\n{}\n{}",
         start.format("%Y-%m-%d"),
         title,
         start.format("%H:%M:%S"),
-        friendly_duration(event_seconds(event)),
+        friendly_duration(event_seconds(event), locale),
         data_string(event, "title").unwrap_or("")
     )
 }
@@ -1714,7 +1717,7 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         chart = chart.child(
             el().key(format!("sunburst-hit-{index}"))
                 .label(arc.title.clone())
-                .help(sunburst_help(&arc.event, &arc.title))
+                .help(sunburst_help(&arc.event, &arc.title, data.locale))
                 .cursor(Cursor::Pointer)
                 .absolute(center[0] - width / 2.0, center[1] - height / 2.0)
                 .size(width, height),
@@ -2110,7 +2113,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
                 } else {
                     title
                 })
-                .help(timeline_tooltip(&lane.bucket_type, event))
+                .help(timeline_tooltip(&lane.bucket_type, event, data.locale))
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()

@@ -630,8 +630,8 @@ pub fn friendly_event_time(timestamp: &str) -> String {
         .unwrap_or_else(|_| timestamp.into())
 }
 
-pub fn event_friendly_duration(event: &Value) -> String {
-    crate::pages::buckets::util::friendly_duration(value_duration(event))
+pub fn event_friendly_duration(event: &Value, locale: &str) -> String {
+    crate::pages::buckets::util::friendly_duration(value_duration(event), locale)
 }
 
 /// Upstream `getTitleAttr` for the synthetic `{type: "search"}` bucket used by
@@ -653,7 +653,7 @@ pub fn search_timeline_title(event: &Value) -> String {
 
 /// Plain-text form of the upstream search-bucket timeline tooltip: start,
 /// stop, duration and the compact event data JSON.
-pub fn search_timeline_tooltip(event: &Value) -> String {
+pub fn search_timeline_tooltip(event: &Value, locale: &str) -> String {
     let timestamp = event.get("timestamp").and_then(Value::as_str).unwrap_or("");
     let duration = value_duration(event);
     let (start, stop) = chrono::DateTime::parse_from_rfc3339(timestamp)
@@ -679,7 +679,7 @@ pub fn search_timeline_tooltip(event: &Value) -> String {
         .unwrap_or_else(|| "{}".into());
     format!(
         "Start: {start}\nStop: {stop}\nDuration: {}\nData: {data}",
-        crate::pages::buckets::util::friendly_duration(duration)
+        crate::pages::buckets::util::friendly_duration(duration, locale)
     )
 }
 
@@ -848,13 +848,17 @@ fn event_list(
                 .child(wrapping_icon_chip(&AW_CALENDAR, when, t).help(timestamp))
                 .child(wrapping_icon_chip(
                     &AW_CLOCK,
-                    event_friendly_duration(event),
+                    event_friendly_duration(event, locale),
                     t,
                 ));
         } else {
             row_el = row_el
                 .child(icon_chip(&AW_CALENDAR, when, t).help(timestamp))
-                .child(icon_chip(&AW_CLOCK, event_friendly_duration(event), t));
+                .child(icon_chip(
+                    &AW_CLOCK,
+                    event_friendly_duration(event, locale),
+                    t,
+                ));
         }
         if let Some(data) = event.get("data").and_then(Value::as_object) {
             for (key, value) in crate::json_order::upstream_json_entries(data) {
@@ -1778,6 +1782,7 @@ fn summary_view(
             "query-summary-chart",
             entries,
             crate::i18n::tr(locale, "visualizations.noData"),
+            locale,
             t,
         ))
 }
@@ -1813,7 +1818,7 @@ fn timeline_view(events: &[Value], locale: &str, t: AwTheme) -> El {
         .map(|(event, start, duration, title, color)| {
             (
                 title.clone(),
-                search_timeline_tooltip(event),
+                search_timeline_tooltip(event, locale),
                 ((start - min) / span) as f32,
                 (*duration / span) as f32,
                 *color,

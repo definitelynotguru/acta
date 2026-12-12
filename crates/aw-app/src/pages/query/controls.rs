@@ -468,23 +468,30 @@ fn timeline_chart_impl(
 /// Bootstrap/D3-style horizontal summary bars used by the query result views.
 /// `entries` is `(label, seconds, color)` in input order, matching upstream's
 /// `aw-summary` behavior for already-summed query events.
-pub fn summary_chart(key: impl Into<String>, entries: Vec<(String, f64, Color)>, t: AwTheme) -> El {
-    summary_chart_impl(key, entries, "No data", t)
+pub fn summary_chart(
+    key: impl Into<String>,
+    entries: Vec<(String, f64, Color)>,
+    locale: &str,
+    t: AwTheme,
+) -> El {
+    summary_chart_impl(key, entries, "No data", locale, t)
 }
 
 pub fn localized_summary_chart(
     key: impl Into<String>,
     entries: Vec<(String, f64, Color)>,
     no_data_label: &'static str,
+    locale: &str,
     t: AwTheme,
 ) -> El {
-    summary_chart_impl(key, entries, no_data_label, t)
+    summary_chart_impl(key, entries, no_data_label, locale, t)
 }
 
 fn summary_chart_impl(
     key: impl Into<String>,
     entries: Vec<(String, f64, Color)>,
     no_data_label: &'static str,
+    locale: &str,
     t: AwTheme,
 ) -> El {
     let key = key.into();
@@ -517,7 +524,7 @@ fn summary_chart_impl(
         };
         let tooltip = format!(
             "{label}\n{}",
-            crate::pages::buckets::util::friendly_duration(duration)
+            crate::pages::buckets::util::friendly_duration(duration, locale)
         );
         let frac = (duration / longest).clamp(0.0, 1.0) as f32;
         let ink = contrasting_ink(color, t);
@@ -542,9 +549,11 @@ fn summary_chart_impl(
                                 .color(ink),
                         )
                         .child(
-                            text(crate::pages::buckets::util::friendly_duration(duration))
-                                .font(TextStyle::new(14.0, 400.0))
-                                .color(ink),
+                            text(crate::pages::buckets::util::friendly_duration(
+                                duration, locale,
+                            ))
+                            .font(TextStyle::new(14.0, 400.0))
+                            .color(ink),
                         ),
                 ),
         );
