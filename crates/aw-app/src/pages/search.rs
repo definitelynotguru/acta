@@ -21,7 +21,8 @@ use crate::pages::query::controls::{
 use crate::pages::query::{
     date_value, event_friendly_duration, friendly_event_time, naive_date, parse_date_field,
     query_color_from_string, querystr_to_array, render_event_data_value, search_timeline_title,
-    search_timeline_tooltip, summary_event_color, summary_event_data_text,
+    search_timeline_tooltip, selectable_timeline_events, summary_event_color,
+    summary_event_data_text,
 };
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
@@ -306,8 +307,8 @@ fn event_duration(value: &Value, locale: &str) -> String {
 }
 
 fn timeline_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
-    let mut parsed = events
-        .iter()
+    let mut parsed = selectable_timeline_events(events)
+        .into_iter()
         .filter_map(|event| {
             let timestamp = event.get("timestamp").and_then(Value::as_str)?;
             let start = chrono::DateTime::parse_from_rfc3339(timestamp)
@@ -332,7 +333,6 @@ fn timeline_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
     let span = (max - min).max(1.0);
     let entries = parsed
         .iter()
-        .take(300)
         .map(|(event, start, duration, title, color)| {
             (
                 title.clone(),

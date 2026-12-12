@@ -3,7 +3,7 @@ pub mod controls;
 use std::cell::{Cell, RefCell};
 
 use crate::theme::awtype as type_;
-use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
 use rune::{
     Cursor, Cx, El, Icon, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
@@ -637,6 +637,23 @@ pub fn event_friendly_duration(event: &Value, locale: &str) -> String {
 
 /// Upstream `getTitleAttr` for the synthetic `{type: "search"}` bucket used by
 /// `aw-selectable-eventview`: prefer a string `title`, then a sole string data value.
+pub(crate) fn selectable_timeline_events(events: &[Value]) -> Vec<&Value> {
+    // VisTimeline indexes every supplied event, dropping only its default
+    // one-second-or-shorter rows and invalid timestamps. Query/Search do not
+    // apply Report's separate 500-event slice.
+    events
+        .iter()
+        .filter(|event| {
+            event
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
+                .is_some()
+                && value_duration(event) > 1.0
+        })
+        .collect()
+}
+
 pub fn search_timeline_title(event: &Value) -> String {
     if let Some(title) = data_string(event, "title") {
         return title.into();
@@ -1789,8 +1806,8 @@ fn summary_view(
 }
 
 fn timeline_view(events: &[Value], locale: &str, t: AwTheme) -> El {
-    let mut parsed = events
-        .iter()
+    let mut parsed = selectable_timeline_events(events)
+        .into_iter()
         .filter_map(|event| {
             let timestamp = event.get("timestamp").and_then(Value::as_str)?;
             let start = chrono::DateTime::parse_from_rfc3339(timestamp)
@@ -1815,7 +1832,6 @@ fn timeline_view(events: &[Value], locale: &str, t: AwTheme) -> El {
     let span = (max - min).max(1.0);
     let entries = parsed
         .iter()
-        .take(300)
         .map(|(event, start, duration, title, color)| {
             (
                 title.clone(),
@@ -3033,6 +3049,23 @@ mod tests {
             query_color_from_string("messenger.com"),
             query_hex_color("#748FC9").unwrap()
         );
+    }
+
+    #[test]
+    fn selectable_timeline_filters_short_events_without_truncating_results() {
+        let base = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let events = (0..302)
+            .map(|index| {
+                json!({
+                    "timestamp": (base + chrono::Duration::seconds(index)).to_rfc3339(),
+                    "duration": if index == 0 { 1.0 } else { 1.1 },
+                    "data": {"title": format!("event {index}")},
+                })
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(selectable_timeline_events(&events).len(), 301);
+        assert!(selectable_timeline_events(&events[1..]).len() == 301);
     }
 
     #[test]
