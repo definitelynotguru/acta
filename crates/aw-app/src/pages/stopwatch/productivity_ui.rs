@@ -511,6 +511,38 @@ pub fn multiselect_click(
     additive: bool,
     range: bool,
 ) {
+    let enabled = vec![true; options.len()];
+    multiselect_click_with_enabled(options, &enabled, selected, anchor, value, additive, range);
+}
+
+fn extend_multiselect_range(
+    options: &[String],
+    enabled: &[bool],
+    selected: &mut Vec<String>,
+    start: usize,
+    end: usize,
+) {
+    selected.clear();
+    selected.extend((start..=end).filter_map(|index| {
+        enabled
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+            .then(|| options[index].clone())
+    }));
+}
+
+/// [`multiselect_click`] with the native option enabledness. Disabled options
+/// are skipped inside Shift ranges exactly as Chrome's `<select multiple>` does.
+pub fn multiselect_click_with_enabled(
+    options: &[String],
+    enabled: &[bool],
+    selected: &mut Vec<String>,
+    anchor: &mut Option<String>,
+    value: &str,
+    additive: bool,
+    range: bool,
+) {
     let Some(index) = options.iter().position(|option| option == value) else {
         return;
     };
@@ -532,8 +564,7 @@ pub fn multiselect_click(
         } else {
             (index, anchor_index)
         };
-        selected.clear();
-        selected.extend(options[start..=end].iter().cloned());
+        extend_multiselect_range(options, enabled, selected, start, end);
     } else if additive {
         if let Some(position) = selected.iter().position(|item| item == value) {
             selected.remove(position);
@@ -561,6 +592,29 @@ pub fn multiselect_drag(
     pointer_y: f32,
     row_height: f32,
 ) {
+    let enabled = vec![true; options.len()];
+    multiselect_drag_with_enabled(
+        options,
+        enabled.as_slice(),
+        selected,
+        anchor,
+        start_value,
+        pointer_y,
+        row_height,
+    );
+}
+
+/// [`multiselect_drag`] with native option enabledness. Disabled rows inside
+/// the dragged range are left unselected rather than being included.
+pub fn multiselect_drag_with_enabled(
+    options: &[String],
+    enabled: &[bool],
+    selected: &mut Vec<String>,
+    anchor: &mut Option<String>,
+    start_value: &str,
+    pointer_y: f32,
+    row_height: f32,
+) {
     let Some(start) = options.iter().position(|option| option == start_value) else {
         return;
     };
@@ -575,8 +629,7 @@ pub fn multiselect_drag(
     } else {
         (target, start)
     };
-    selected.clear();
-    selected.extend(options[first..=last].iter().cloned());
+    extend_multiselect_range(options, enabled, selected, first, last);
     *anchor = Some(start_value.to_string());
 }
 
@@ -649,4 +702,74 @@ pub fn hairline_el(t: AwTheme) -> El {
 
 pub fn spacer_el() -> El {
     spacer()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostOption {
+    pub value: String,
+    pub label: String,
+    pub disabled: bool,
+}
+
+pub(crate) fn bucket_host(bucket: &aw_models::Bucket) -> String {
+    if !bucket.hostname.is_empty() {
+        return bucket.hostname.clone();
+    }
+    bucket
+        .data
+        .get("hostname")
+        .and_then(|hostname| hostname.as_str())
+        .filter(|hostname| !hostname.is_empty())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+/// Exact `getWorkReportHostOptions` behavior: options are hosts with any
+/// `currentwindow` bucket in the store's ascending bucket-id order. Hosts
+/// without both a desktop window bucket and an AFK bucket stay visible but
+/// disabled with upstream's explanatory suffix.
+pub fn work_report_host_options(core: &crate::model::CoreData) -> Vec<HostOption> {
+    let mut ids = core.buckets.keys().collect::<Vec<_>>();
+    ids.sort();
+    let mut window_hosts = Vec::new();
+    for id in &ids {
+        let bucket = &core.buckets[*id];
+        if bucket._type != "currentwindow" {
+            continue;
+        }
+        let host = bucket_host(bucket);
+        if !window_hosts.contains(&host) {
+            window_hosts.push(host);
+        }
+    }
+
+    window_hosts
+        .into_iter()
+        .map(|host| {
+            let mut window = false;
+            let mut afk = false;
+            for id in &ids {
+                let bucket = &core.buckets[*id];
+                if bucket_host(bucket) != host {
+                    continue;
+                }
+                if bucket._type == "currentwindow" && !bucket.id.starts_with("aw-watcher-android") {
+                    window = true;
+                }
+                if bucket._type == "afkstatus" {
+                    afk = true;
+                }
+            }
+            let disabled = !(window && afk);
+            HostOption {
+                label: if disabled {
+                    format!("{host} (requires aw-watcher-afk)")
+                } else {
+                    host.clone()
+                },
+                value: host,
+                disabled,
+            }
+        })
+        .collect()
 }

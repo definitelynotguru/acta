@@ -12,8 +12,8 @@ use crate::theme::{AwTheme, rgb};
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, download_button, help_text, localized_duration, save_text_file_localized,
-    select_menu_fill, select_menu_fill_md, small_heading, sync_button, table_header, table_row,
+    download_button, help_text, localized_duration, save_text_file_localized, select_menu_fill,
+    select_menu_fill_md, small_heading, sync_button, table_header, table_row,
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -51,7 +51,6 @@ pub struct State {
     break_slider_width: f32,
     pub date_range: usize,
     rows: Vec<DayRow>,
-    error: String,
     loading: bool,
     export_categories: Vec<Vec<String>>,
     export_break_minutes: i64,
@@ -71,7 +70,6 @@ impl Default for State {
             break_slider_width: 202.0,
             date_range: 0,
             rows: Vec::new(),
-            error: String::new(),
             loading: false,
             export_categories: vec![vec!["Work".into()]],
             export_break_minutes: 5,
@@ -85,7 +83,7 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
     let mut window = None;
     let mut afk = None;
     for bucket in core.buckets.values() {
-        if bucket.hostname == host {
+        if productivity_ui::bucket_host(bucket) == host {
             if bucket._type == "currentwindow"
                 && !bucket.id.starts_with("aw-watcher-android")
                 && window.is_none()
@@ -370,9 +368,10 @@ pub(crate) fn ensure_hosts_initialized(s: &mut AppState) -> bool {
         return false;
     }
     let supported = s.core_ready().map(|core| {
-        core.hostnames()
+        productivity_ui::work_report_host_options(core)
             .into_iter()
-            .filter(|host| host_buckets(core, host).is_some())
+            .filter(|option| !option.disabled)
+            .map(|option| option.value)
             .collect::<Vec<_>>()
     });
     let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) else {
@@ -391,11 +390,33 @@ fn calculate(s: &mut AppState) {
         return;
     }
     ensure_hosts_initialized(s);
+    let partial_hosts = s.core_ready().and_then(|core| {
+        let mut supported = Vec::new();
+        let mut unsupported = Vec::new();
+        for host in &s.pages.work_report.selected_hosts {
+            if host_buckets(core, host).is_some() {
+                supported.push(host.clone());
+            } else {
+                unsupported.push(host.clone());
+            }
+        }
+        (!unsupported.is_empty() && !supported.is_empty()).then_some((unsupported, supported))
+    });
+    if let Some((unsupported, supported)) = partial_hosts {
+        let locale = crate::effective_locale(s);
+        crate::browser_alert(crate::i18n::interpolate(
+            crate::i18n::tr(&locale, "ui.workReport.skippingHosts"),
+            &[
+                ("unsupported", &unsupported.join(", ")),
+                ("supported", &supported.join(", ")),
+            ],
+        ));
+        s.pages.work_report.selected_hosts = supported;
+    }
     match prepare_calculation(s) {
         Ok(input) => {
             let key = input.key.clone();
             let state = &mut s.pages.work_report;
-            state.error.clear();
             state.loading = true;
             state
                 .loader
@@ -407,7 +428,7 @@ fn calculate(s: &mut AppState) {
             // Report queries are read-only, so cancellation cannot roll back a mutation.
             state.loader.cancel();
             state.loading = false;
-            state.error = error;
+            crate::browser_alert(error);
         }
     }
 }
@@ -433,25 +454,20 @@ pub(crate) fn apply_result(
             state.export_break_minutes = output.break_minutes;
             state.export_date_range = output.date_range;
             state.rows = output.rows;
-            state.error.clear();
         }
-        Err(_error) => state.error = crate::i18n::tr(&locale, "ui.workReport.loadError").into(),
+        Err(_error) => {
+            crate::browser_alert(crate::i18n::tr(&locale, "ui.workReport.loadError"));
+        }
     }
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.work_report;
-    let hosts = s
+    let host_options = s
         .core_ready()
-        .map(|core| {
-            core.hostnames()
-                .into_iter()
-                .filter(|host| host_buckets(core, host).is_some())
-                .collect::<Vec<_>>()
-        })
+        .map(productivity_ui::work_report_host_options)
         .unwrap_or_default();
-    let host_options: Vec<String> = hosts.clone();
     let mut categories: Vec<Vec<String>> = vec![
         vec!["Work".into()],
         vec!["Comms".into()],
@@ -496,7 +512,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .collect();
     let category_values = addable_categories.clone();
     let rows = state.rows.clone();
-    let error = state.error.clone();
     let loading = state.loading;
     let total_duration_for_export = rows.iter().map(|day| day.duration).sum::<f64>();
     let total_sessions_for_export: usize = rows.iter().map(|day| day.sessions).sum();
@@ -549,11 +564,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         ))
                         .child({
                             let mut list = col().w_full();
-                            for (index, host) in host_options.iter().enumerate() {
-                                let row_options = host_options.clone();
-                                let host_name = host.clone();
+                            let host_values = host_options
+                                .iter()
+                                .map(|option| option.value.clone())
+                                .collect::<Vec<_>>();
+                            let host_enabled = host_options
+                                .iter()
+                                .map(|option| !option.disabled)
+                                .collect::<Vec<_>>();
+                            for (index, option) in host_options.iter().enumerate() {
+                                let row_options = host_values.clone();
+                                let host_name = option.value.clone();
+                                let host_label = option.label.clone();
+                                let disabled = option.disabled;
                                 let selected = state.selected_hosts.iter().any(|h| h == &host_name);
                                 let drag_options = row_options.clone();
+                                let drag_enabled = host_enabled.clone();
+                                let click_enabled = host_enabled.clone();
                                 let drag_host = host_name.clone();
                                 list = list.child(
                                     el().key(format!("work-host-{index}"))
@@ -563,7 +590,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .center_y()
                                         .role("button")
                                         .label(format!("Toggle host {host_name}"))
-                                        .focusable(true)
+                                        .focusable(!disabled)
                                         .focus_on_press()
                                         .press_on_return()
                                         .press_on_down()
@@ -572,12 +599,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         } else {
                                             t.surface
                                         })
-                                        .cursor(rune::Cursor::Pointer)
-                                        .child(text(host).font(type_::body()).color(t.text))
+                                        .cursor(if disabled {
+                                            rune::Cursor::Default
+                                        } else {
+                                            rune::Cursor::Pointer
+                                        })
+                                        .child(
+                                            text(host_label).font(type_::body()).color(
+                                                if disabled { t.text_muted } else { t.text },
+                                            ),
+                                        )
                                         .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                                            if disabled {
+                                                return;
+                                            }
                                             let state = &mut s.pages.work_report;
-                                            productivity_ui::multiselect_click(
+                                            productivity_ui::multiselect_click_with_enabled(
                                                 &row_options,
+                                                &click_enabled,
                                                 &mut state.selected_hosts,
                                                 &mut state.host_selection_anchor,
                                                 &host_name,
@@ -587,12 +626,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         })
                                         .on_drag(
                                             move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
-                                                if drag.cancelled() || tx.mods().cmd || tx.mods().shift {
+                                                if disabled
+                                                    || drag.cancelled()
+                                                    || tx.mods().cmd
+                                                    || tx.mods().shift
+                                                {
                                                     return;
                                                 }
                                                 let state = &mut s.pages.work_report;
-                                                productivity_ui::multiselect_drag(
+                                                productivity_ui::multiselect_drag_with_enabled(
                                                     &drag_options,
+                                                    &drag_enabled,
                                                     &mut state.selected_hosts,
                                                     &mut state.host_selection_anchor,
                                                     &drag_host,
@@ -873,9 +917,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(12.0),
         );
     }
-    if !error.is_empty() {
-        page = page.child(alert("danger", error, t));
-    }
     if !rows.is_empty() && !loading {
         page = page
             .child(
@@ -942,7 +983,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             t,
         ));
     }
-    let supported_hosts = hosts.clone();
+    let supported_hosts = host_options
+        .iter()
+        .filter(|option| !option.disabled)
+        .map(|option| option.value.clone())
+        .collect::<Vec<_>>();
     page.on_mount(move |s: &mut AppState, _tx: &mut rune::Tx| {
         let state = &mut s.pages.work_report;
         if !state.hosts_initialized && !supported_hosts.is_empty() {
@@ -1058,6 +1103,86 @@ mod tests {
         assert!(app.pages.work_report.rows.is_empty());
     }
 
+    fn bucket(id: &str, kind: &str, hostname: &str) -> aw_models::Bucket {
+        aw_models::Bucket {
+            bid: None,
+            id: id.into(),
+            _type: kind.into(),
+            client: "test".into(),
+            hostname: hostname.into(),
+            created: None,
+            data: serde_json::Map::new(),
+            metadata: aw_models::BucketMetadata::default(),
+            events: None,
+            last_updated: None,
+        }
+    }
+
+    #[test]
+    fn query_failure_uses_blocking_load_alert_and_keeps_prior_rows() {
+        let (mut app, key) = app_with_pending_request();
+        apply_result(
+            &mut app,
+            key.clone(),
+            Ok(output(vec![DayRow {
+                date: "2026-12-10".into(),
+                duration: 3600.0,
+                sessions: 1,
+                avg_session: 3600.0,
+            }])),
+        );
+        let rows_before = app.pages.work_report.rows.clone();
+        let _ = crate::take_browser_alerts();
+
+        apply_result(&mut app, key, Err("network".into()));
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Error loading data. See console for details."]
+        );
+        assert_eq!(app.pages.work_report.rows.len(), rows_before.len());
+        assert_eq!(app.pages.work_report.rows[0].date, rows_before[0].date);
+        assert_eq!(
+            app.pages.work_report.rows[0].duration,
+            rows_before[0].duration
+        );
+    }
+
+    #[test]
+    fn host_options_follow_upstream_bucket_order_and_disable_incomplete_hosts() {
+        let mut core = crate::fixtures::core_fixture();
+        core.buckets.clear();
+        for (id, kind, host) in [
+            ("00-afk", "afkstatus", "zed"),
+            ("00-window", "currentwindow", "zed"),
+            ("01-window", "currentwindow", "middle"),
+            ("zz-afk", "afkstatus", "alpha"),
+            ("zz-window", "currentwindow", "alpha"),
+        ] {
+            core.buckets.insert(id.into(), bucket(id, kind, host));
+        }
+
+        let options = super::productivity_ui::work_report_host_options(&core);
+        let rows = options
+            .iter()
+            .map(|option| {
+                (
+                    option.value.as_str(),
+                    option.label.as_str(),
+                    option.disabled,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("zed", "zed", false),
+                ("middle", "middle (requires aw-watcher-afk)", true),
+                ("alpha", "alpha", false),
+            ]
+        );
+    }
+
     #[test]
     fn host_multiselect_clicks_match_browser_modifier_semantics() {
         let options = || {
@@ -1124,6 +1249,63 @@ mod tests {
         assert_eq!(names(&selected), ["b"]);
         click(&mut selected, &mut anchor, "a", false, true);
         assert_eq!(names(&selected), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn host_multiselect_ranges_skip_disabled_options_like_the_browser() {
+        let options = || {
+            ["a", "b", "c", "d"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let enabled = [true, true, false, true];
+        fn names(selected: &[String]) -> Vec<&str> {
+            selected.iter().map(String::as_str).collect()
+        }
+
+        let mut selected = Vec::new();
+        let mut anchor = None;
+        super::productivity_ui::multiselect_click_with_enabled(
+            &options(),
+            &enabled,
+            &mut selected,
+            &mut anchor,
+            "a",
+            false,
+            false,
+        );
+        super::productivity_ui::multiselect_click_with_enabled(
+            &options(),
+            &enabled,
+            &mut selected,
+            &mut anchor,
+            "d",
+            false,
+            true,
+        );
+        assert_eq!(names(&selected), ["a", "b", "d"]);
+
+        super::productivity_ui::multiselect_drag_with_enabled(
+            &options(),
+            &enabled,
+            &mut selected,
+            &mut anchor,
+            "a",
+            24.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["a", "b"]);
+        super::productivity_ui::multiselect_drag_with_enabled(
+            &options(),
+            &enabled,
+            &mut selected,
+            &mut anchor,
+            "a",
+            72.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["a", "b", "d"]);
     }
 
     #[test]
@@ -1240,6 +1422,10 @@ mod tests {
                 );
             }
         }
+        core.buckets.insert(
+            "aw-watcher-window_host-u".into(),
+            bucket("aw-watcher-window_host-u", "currentwindow", "host-u"),
+        );
         core
     }
 
@@ -1299,6 +1485,83 @@ mod tests {
         rt.pointer_up(x, y0);
         rt.frame(0.016);
         assert_eq!(selected(&rt), ["host-a"]);
+
+        let disabled_row = rect(&rt, "work-host-3");
+        let disabled_y = disabled_row[1] + disabled_row[3] / 2.0;
+        rt.pointer_move(x, disabled_y);
+        rt.pointer_down(x, disabled_y);
+        rt.frame(0.016);
+        rt.pointer_up(x, disabled_y);
+        rt.frame(0.016);
+        assert_eq!(
+            selected(&rt),
+            ["host-a"],
+            "disabled incomplete hosts are not selectable"
+        );
+        assert!(
+            rt.elements().iter().any(|element| {
+                element.text.as_deref() == Some("host-u (requires aw-watcher-afk)")
+            }),
+            "disabled host uses upstream explanatory label"
+        );
+
+        rt.pointer_move(x, y0);
+        rt.pointer_down(x, y0);
+        rt.frame(0.016);
+        rt.pointer_move(x, disabled_y);
+        rt.frame(0.016);
+        rt.pointer_up(x, disabled_y);
+        rt.frame(0.016);
+        assert_eq!(
+            selected(&rt),
+            ["host-a", "host-b", "host-c"],
+            "dragged ranges skip the disabled host like Chrome"
+        );
+    }
+
+    #[test]
+    fn calculate_alerts_and_trims_partially_unsupported_hosts_like_upstream() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(multi_host_core());
+        app.pages.work_report.hosts_initialized = true;
+        app.pages.work_report.selected_hosts = vec!["host-a".into(), "host-u".into()];
+        let _ = crate::take_browser_alerts();
+
+        super::calculate(&mut app);
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Skipping hosts without aw-watcher-afk buckets: host-u. Work Report will use: host-a"]
+        );
+        assert_eq!(app.pages.work_report.selected_hosts, ["host-a"]);
+        app.pages.work_report.loader.cancel();
+    }
+
+    #[test]
+    fn calculate_uses_blocking_alerts_not_inline_errors_for_validation() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(multi_host_core());
+        app.pages.work_report.hosts_initialized = true;
+        app.pages.work_report.selected_hosts = vec!["host-u".into()];
+        let _ = crate::take_browser_alerts();
+
+        super::calculate(&mut app);
+
+        assert_eq!(
+            crate::take_browser_alerts(),
+            [
+                "The selected hosts are missing aw-watcher-afk buckets and can't be included in Work Report: host-u"
+            ]
+        );
+        assert!(!app.pages.work_report.loading);
+
+        app.pages.work_report.selected_hosts.clear();
+        let _ = crate::take_browser_alerts();
+        super::calculate(&mut app);
+        assert_eq!(
+            crate::take_browser_alerts(),
+            ["Please select at least one host."]
+        );
     }
 
     #[test]

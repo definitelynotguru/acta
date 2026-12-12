@@ -82,7 +82,7 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
     let mut window = None;
     let mut afk = None;
     for bucket in core.buckets.values() {
-        if bucket.hostname == host {
+        if productivity_ui::bucket_host(bucket) == host {
             if bucket._type == "currentwindow"
                 && !bucket.id.starts_with("aw-watcher-android")
                 && window.is_none()
@@ -173,9 +173,10 @@ pub(crate) fn ensure_hosts_initialized(s: &mut AppState) -> bool {
         return false;
     }
     let supported = s.core_ready().map(|core| {
-        core.hostnames()
+        productivity_ui::work_report_host_options(core)
             .into_iter()
-            .filter(|host| host_buckets(core, host).is_some())
+            .filter(|option| !option.disabled)
+            .map(|option| option.value)
             .collect::<Vec<_>>()
     });
     let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) else {
@@ -386,16 +387,10 @@ fn effective_rate(state: &State, category: &str, default_rate: f64) -> f64 {
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.billing;
-    let hosts = s
+    let host_options = s
         .core_ready()
-        .map(|core| {
-            core.hostnames()
-                .into_iter()
-                .filter(|host| host_buckets(core, host).is_some())
-                .collect::<Vec<_>>()
-        })
+        .map(productivity_ui::work_report_host_options)
         .unwrap_or_default();
-    let host_options: Vec<String> = hosts.clone();
     let rows = state.rows.borrow().clone();
     let error = state.error.borrow().clone();
     let loading = *state.loading.borrow();
@@ -462,11 +457,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         ))
                         .child({
                             let mut list = col().w_full();
-                            for (index, host) in host_options.iter().enumerate() {
-                                let row_options = host_options.clone();
-                                let host_name = host.clone();
+                            let host_values = host_options
+                                .iter()
+                                .map(|option| option.value.clone())
+                                .collect::<Vec<_>>();
+                            let host_enabled = host_options
+                                .iter()
+                                .map(|option| !option.disabled)
+                                .collect::<Vec<_>>();
+                            for (index, option) in host_options.iter().enumerate() {
+                                let row_options = host_values.clone();
+                                let host_name = option.value.clone();
+                                let host_label = option.label.clone();
+                                let disabled = option.disabled;
                                 let selected = state.selected_hosts.iter().any(|h| h == &host_name);
                                 let drag_options = row_options.clone();
+                                let drag_enabled = host_enabled.clone();
+                                let click_enabled = host_enabled.clone();
                                 let drag_host = host_name.clone();
                                 list = list.child(
                                     el().key(format!("billing-host-{index}"))
@@ -476,7 +483,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .center_y()
                                         .role("button")
                                         .label(format!("Toggle host {host_name}"))
-                                        .focusable(true)
+                                        .focusable(!disabled)
                                         .focus_on_press()
                                         .press_on_return()
                                         .press_on_down()
@@ -485,13 +492,25 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         } else {
                                             t.surface
                                         })
-                                        .cursor(rune::Cursor::Pointer)
-                                        .child(text(host).font(type_::body()).color(t.text))
+                                        .cursor(if disabled {
+                                            rune::Cursor::Default
+                                        } else {
+                                            rune::Cursor::Pointer
+                                        })
+                                        .child(
+                                            text(host_label).font(type_::body()).color(
+                                                if disabled { t.text_muted } else { t.text },
+                                            ),
+                                        )
                                         .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                                            if disabled {
+                                                return;
+                                            }
                                             {
                                                 let state = &mut s.pages.billing;
-                                                productivity_ui::multiselect_click(
+                                                productivity_ui::multiselect_click_with_enabled(
                                                     &row_options,
+                                                    &click_enabled,
                                                     &mut state.selected_hosts,
                                                     &mut state.host_selection_anchor,
                                                     &host_name,
@@ -503,13 +522,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         })
                                         .on_drag(
                                             move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
-                                                if drag.cancelled() || tx.mods().cmd || tx.mods().shift {
+                                                if disabled
+                                                    || drag.cancelled()
+                                                    || tx.mods().cmd
+                                                    || tx.mods().shift
+                                                {
                                                     return;
                                                 }
                                                 {
                                                     let state = &mut s.pages.billing;
-                                                    productivity_ui::multiselect_drag(
+                                                    productivity_ui::multiselect_drag_with_enabled(
                                                         &drag_options,
+                                                        &drag_enabled,
                                                         &mut state.selected_hosts,
                                                         &mut state.host_selection_anchor,
                                                         &drag_host,
@@ -754,7 +778,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             t,
         ));
     }
-    let supported_hosts = hosts.clone();
+    let supported_hosts = host_options
+        .iter()
+        .filter(|option| !option.disabled)
+        .map(|option| option.value.clone())
+        .collect::<Vec<_>>();
     page.on_mount(move |s: &mut AppState, _tx: &mut rune::Tx| {
         let state = &mut s.pages.billing;
         if !state.hosts_initialized && !supported_hosts.is_empty() {

@@ -70,6 +70,27 @@ pub(crate) fn category_navigation_guard_needed(from: &Route, to: &Route, dirty: 
     dirty && from != to && matches!(from, Route::Settings { .. } | Route::CategoryBuilder)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BROWSER_ALERTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Present the native-modal equivalent of upstream's blocking browser
+/// `alert(message)`. Desktop Rune forwards this to the platform dialog; in
+/// headless tests the dialog is unsupported but the message is still captured
+/// so interaction tests can assert exactly when upstream would have alerted.
+pub(crate) fn browser_alert(message: impl Into<String>) {
+    let message = message.into();
+    #[cfg(test)]
+    BROWSER_ALERTS.with(|alerts| alerts.borrow_mut().push(message.clone()));
+    let _ = rune::MessageDialog::info(message).show();
+}
+
+#[cfg(test)]
+pub(crate) fn take_browser_alerts() -> Vec<String> {
+    BROWSER_ALERTS.with(|alerts| std::mem::take(&mut *alerts.borrow_mut()))
+}
+
 fn confirm_unsaved_category_leave() -> bool {
     rune::MessageDialog::warning(
         "Your categories have unsaved changes, are you sure you want to leave?",
