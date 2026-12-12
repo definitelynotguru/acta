@@ -68,6 +68,42 @@ fn write_pretty(value: &Value, out: &mut String, depth: usize) {
     }
 }
 
+fn write_compact(value: &Value, out: &mut String) {
+    match value {
+        Value::Array(values) if !values.is_empty() => {
+            out.push('[');
+            for (index, item) in values.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_compact(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(object) if !object.is_empty() => {
+            out.push('{');
+            for (index, (key, item)) in upstream_json_entries(object).into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()));
+                out.push(':');
+                write_compact(item, out);
+            }
+            out.push('}');
+        }
+        scalar => out.push_str(&serde_json::to_string(scalar).unwrap_or_default()),
+    }
+}
+
+/// Serialize like JavaScript's `JSON.stringify(value)`, including the
+/// browser's integer-index object-key ordering at every object depth.
+pub(crate) fn upstream_json_value_compact(value: &Value) -> String {
+    let mut out = String::new();
+    write_compact(value, &mut out);
+    out
+}
+
 /// Pretty-print like JavaScript's `JSON.stringify(value, null, 2)`, including
 /// the browser's integer-index object-key ordering at every object depth.
 pub(crate) fn upstream_json_value_pretty(value: &Value) -> String {

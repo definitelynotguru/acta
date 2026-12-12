@@ -165,6 +165,12 @@ pub struct State {
     pub range_end_date: DateFieldState,
     pub range_start: Option<DateTime<Utc>>,
     pub range_end: Option<DateTime<Utc>>,
+    /// Visible bucket-timeline viewport. `None` means vis-timeline's initial
+    /// fit-to-items window; interaction stores an explicit user viewport.
+    pub timeline_view_start: Option<DateTime<Utc>>,
+    pub timeline_view_end: Option<DateTime<Utc>>,
+    /// Window captured at pointer-down for vis-timeline-style drag panning.
+    pub timeline_drag_origin: Option<(DateTime<Utc>, DateTime<Utc>)>,
     /// Last time the interval control emitted a range, matching
     /// InputTimeInterval's `lastUpdate` display.
     pub last_update: Option<DateTime<Utc>>,
@@ -203,6 +209,9 @@ impl Default for State {
             range_end_date: DateFieldState::empty(),
             range_start: Some(start),
             range_end: Some(end),
+            timeline_view_start: None,
+            timeline_view_end: None,
+            timeline_drag_origin: None,
             last_update: Some(end),
         }
     }
@@ -246,6 +255,9 @@ impl State {
         self.range_events_key = None;
         self.fallback_events_key = None;
         self.range_events_failed = false;
+        self.timeline_view_start = None;
+        self.timeline_view_end = None;
+        self.timeline_drag_origin = None;
     }
 }
 
@@ -351,6 +363,9 @@ pub(crate) fn apply_range_answer(state: &mut State, answer: BucketRangeAnswer) -
             }
         }
     }
+    state.timeline_view_start = None;
+    state.timeline_view_end = None;
+    state.timeline_drag_origin = None;
     state.range_events_key = Some(key);
     true
 }
@@ -648,6 +663,113 @@ fn axis_ticks(start: DateTime<Utc>, end: DateTime<Utc>, step_ms: i64) -> Vec<Dat
     ticks
 }
 
+fn bucket_timeline_pan(
+    view_start: DateTime<Utc>,
+    view_end: DateTime<Utc>,
+    seconds: f64,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    // BucketDetail installs no queried-interval min/max bounds, so upstream
+    // panning is a pure translation even outside the loaded event extent.
+    let shift = Duration::milliseconds((seconds * 1000.0).round() as i64);
+    (view_start + shift, view_end + shift)
+}
+
+fn bucket_timeline_zoom(
+    view_start: DateTime<Utc>,
+    view_end: DateTime<Utc>,
+    factor: f64,
+    pointer_fraction: f64,
+) -> (DateTime<Utc>, DateTime<Utc>) {
+    // The upstream source labels zoomMin "10min" but writes `1000 * 60`;
+    // vis-timeline enforces the written one-minute value. zoomMax is about
+    // three months.
+    let min_seconds = 60.0;
+    let max_seconds = 24.0 * 31.0 * 3.0 * 3600.0;
+    let old_seconds = (view_end - view_start).num_milliseconds().max(1) as f64 / 1000.0;
+    let new_seconds = (old_seconds * factor).clamp(min_seconds, max_seconds);
+    let anchor_seconds =
+        view_start.timestamp_millis() as f64 / 1000.0 + old_seconds * pointer_fraction;
+    let new_start_ms = ((anchor_seconds - new_seconds * pointer_fraction) * 1000.0).round() as i64;
+    let new_end_ms = new_start_ms + (new_seconds * 1000.0).round() as i64;
+    match (
+        DateTime::<Utc>::from_timestamp_millis(new_start_ms),
+        DateTime::<Utc>::from_timestamp_millis(new_end_ms),
+    ) {
+        (Some(start), Some(end)) => (start, end),
+        _ => (view_start, view_end),
+    }
+}
+
+fn bucket_timeline_tooltip(locale: &str, bucket_type: &str, event: &Event) -> String {
+    let start = event.timestamp.with_timezone(&Local);
+    let stop = (event.timestamp + event.duration).with_timezone(&Local);
+    let same_day = start.date_naive() == stop.date_naive();
+    let (start_text, stop_text) = if same_day {
+        (
+            start.format("%H:%M:%S").to_string(),
+            stop.format("%H:%M:%S").to_string(),
+        )
+    } else {
+        (
+            start.format("%Y-%m-%d %H:%M:%S").to_string(),
+            stop.format("%Y-%m-%d %H:%M:%S").to_string(),
+        )
+    };
+    let mut rows = vec![
+        format!("Start: {start_text}"),
+        format!("Stop: {stop_text}"),
+        format!("Duration: {}", util::event_friendly_duration(event, locale)),
+    ];
+    let data = &event.data;
+    match bucket_type {
+        "currentwindow" => {
+            rows.push(format!(
+                "App: {}",
+                data.get("app").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+            rows.push(format!(
+                "Title: {}",
+                data.get("title").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+        }
+        "web.tab.current" => {
+            rows.push(format!(
+                "Title: {}",
+                data.get("title").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+            rows.push(format!(
+                "URL: {}",
+                data.get("url").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+        }
+        kind if kind.starts_with("app.editor") => {
+            let file = data.get("file").and_then(|v| v.as_str()).unwrap_or("");
+            rows.push(format!(
+                "Filename: {}",
+                file.rsplit('/').next().unwrap_or("")
+            ));
+            rows.push(format!("Path: {file}"));
+            rows.push(format!(
+                "Language: {}",
+                data.get("language").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+        }
+        kind if kind.starts_with("general.stopwatch") => {
+            rows.push(format!(
+                "Label: {}",
+                data.get("label").and_then(|v| v.as_str()).unwrap_or("")
+            ));
+        }
+        _ => rows.push(format!(
+            "Data: {}",
+            crate::json_order::upstream_json_value_compact(&serde_json::Value::Object(
+                data.clone()
+            ))
+        )),
+    }
+    rows.join("\n")
+}
+
 fn timeline_source_events(events: &[Event]) -> Vec<&Event> {
     // vis-timeline's default `filterShortEvents` drops events of one second
     // or less before indexing/fitting the chart.
@@ -668,6 +790,9 @@ fn timeline(
     range: (DateTime<Utc>, DateTime<Utc>),
     bucket_type: &str,
     settings: &serde_json::Value,
+    view_start: Option<DateTime<Utc>>,
+    view_end: Option<DateTime<Utc>>,
+    locale: &str,
     t: AwTheme,
 ) -> El {
     // The desktop shell's 1124px border box reserves one border pixel and
@@ -687,7 +812,7 @@ fn timeline(
 
     // vis-timeline fits the axis to the items with a small margin; fall back
     // to the selected range when there is nothing to draw.
-    let (fit_start, fit_end) = if source_events.is_empty() {
+    let (base_start, base_end) = if source_events.is_empty() {
         range
     } else {
         let min_start = source_events.iter().map(|e| e.timestamp).min().unwrap();
@@ -703,6 +828,8 @@ fn timeline(
             max_end + Duration::milliseconds((pad * 1000.0) as i64),
         )
     };
+    let fit_start = view_start.unwrap_or(base_start);
+    let fit_end = view_end.unwrap_or(base_end);
     let span = (fit_end - fit_start).num_milliseconds().max(1) as f64 / 1000.0;
     let x_for = |ts: DateTime<Utc>| {
         (((ts - fit_start).num_milliseconds() as f64 / 1000.0) / span) as f32 * W
@@ -717,6 +844,7 @@ fn timeline(
         w: f32,
         y: f32,
         label: String,
+        event: Event,
     }
     let mut placed: Vec<&Event> = Vec::new();
     for event in sorted {
@@ -792,6 +920,7 @@ fn timeline(
             w,
             y: bar_y,
             label,
+            event: event.clone(),
         });
     }
 
@@ -806,6 +935,9 @@ fn timeline(
         .key("bucket-timeline")
         .w_full()
         .h(height)
+        .focusable(true)
+        .focus_on_press()
+        .label("Timeline visualization")
         .fill(t.surface)
         .border(1.0, rgb(191, 191, 191));
     overlay = overlay.child(
@@ -814,10 +946,10 @@ fn timeline(
             .absolute(0.0, 0.0),
     );
 
-    for bar in bars {
+    for bar in &bars {
         if !bar.label.is_empty() {
             overlay = overlay.child(
-                text(bar.label)
+                text(bar.label.clone())
                     .font(type_::small())
                     .color(t.text)
                     .absolute(bar.x0 + 4.0, bar.y + 5.0)
@@ -825,6 +957,38 @@ fn timeline(
                     .truncate(),
             );
         }
+    }
+
+    // Independent hit targets open EventEditor for the authoritative event,
+    // as vis-timeline's tap-select handler does. Native `help` carries the
+    // same start/stop/duration/type-specific data in plain-text form.
+    for (index, bar) in bars.iter().enumerate() {
+        let press_event = bar.event.clone();
+        let help = bucket_timeline_tooltip(locale, bucket_type, &bar.event);
+        overlay = overlay.child(
+            el().key(format!("bucket-timeline-hit-{index}"))
+                .role("button")
+                .label(if bar.label.is_empty() {
+                    "event"
+                } else {
+                    &bar.label
+                })
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .absolute(bar.x0, bar.y)
+                .size(bar.w, BAR_H)
+                .help(help)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    let Some(event_id) = press_event.id else {
+                        return;
+                    };
+                    if let Route::Bucket { id } = s.route.clone() {
+                        load_event_draft(s, &id, event_id);
+                    }
+                }),
+        );
     }
 
     // Minor tick labels. Hour and minute scales use HH:mm in vis-timeline.
@@ -871,6 +1035,62 @@ fn timeline(
     }
 
     overlay
+        .on_wheel(move |s: &mut AppState, ev, _| {
+            let state = &mut s.pages.bucket_detail;
+            let current_start = state.timeline_view_start.unwrap_or(base_start);
+            let current_end = state.timeline_view_end.unwrap_or(base_end);
+            if ev.dx.abs() > ev.dy.abs() {
+                let window_seconds =
+                    (current_end - current_start).num_milliseconds().max(1) as f64 / 1000.0;
+                let (start, end) = bucket_timeline_pan(
+                    current_start,
+                    current_end,
+                    ev.dx as f64 / 120.0 * window_seconds / 20.0,
+                );
+                state.timeline_view_start = Some(start);
+                state.timeline_view_end = Some(end);
+            } else {
+                // vis-timeline's default zoomFriction of 5 scales one discrete
+                // wheel step by 1/(1+1/5) in and 1+1/5 out.
+                let factor = if ev.dy < 0.0 { 5.0 / 6.0 } else { 1.2 };
+                let fraction = (ev.x / W.max(1.0)).clamp(0.0, 1.0) as f64;
+                let (start, end) =
+                    bucket_timeline_zoom(current_start, current_end, factor, fraction);
+                state.timeline_view_start = Some(start);
+                state.timeline_view_end = Some(end);
+            }
+            true
+        })
+        .on_drag(
+            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| {
+                let state = &mut s.pages.bucket_detail;
+                match drag.phase {
+                    rune::Phase::Down => {
+                        let start = state.timeline_view_start.unwrap_or(base_start);
+                        let end = state.timeline_view_end.unwrap_or(base_end);
+                        state.timeline_drag_origin = Some((start, end));
+                    }
+                    rune::Phase::Move => {
+                        if let Some((origin_start, origin_end)) = state.timeline_drag_origin {
+                            let window_seconds =
+                                (origin_end - origin_start).num_milliseconds().max(1) as f64
+                                    / 1000.0;
+                            // Dragging content right moves the visible time
+                            // window left, matching vis-timeline panning.
+                            let seconds = -drag.dx as f64 / W.max(1.0) as f64 * window_seconds;
+                            let (start, end) =
+                                bucket_timeline_pan(origin_start, origin_end, seconds);
+                            state.timeline_view_start = Some(start);
+                            state.timeline_view_end = Some(end);
+                            tx.instant();
+                        }
+                    }
+                    rune::Phase::Up => {
+                        state.timeline_drag_origin = None;
+                    }
+                }
+            },
+        )
 }
 
 fn event_row(
@@ -2312,6 +2532,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         selection,
         &bucket._type,
         &core.settings,
+        state.timeline_view_start,
+        state.timeline_view_end,
+        &locale,
         t,
     )));
 
@@ -2451,6 +2674,19 @@ mod tests {
             .value()
             .map(|value| naive_date_from_value(value).format("%Y-%m-%d").to_string())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn bucket_timeline_pan_is_unbounded_and_zoom_uses_vis_limits() {
+        let start = "2026-01-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let end = "2026-01-01T04:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let (pan_start, pan_end) = bucket_timeline_pan(start, end, 7200.0);
+        assert_eq!(pan_start, start + Duration::hours(2));
+        assert_eq!(pan_end, end + Duration::hours(2));
+
+        let (zoom_start, zoom_end) = bucket_timeline_zoom(start, end, 0.5, 0.25);
+        assert_eq!(zoom_end - zoom_start, Duration::hours(2));
+        assert_eq!(zoom_start, start + Duration::minutes(30));
     }
 
     #[test]
@@ -3095,6 +3331,44 @@ mod tests {
             "No bucket named \"aw-watcher-window_host\" was found."
         );
     }
+    #[test]
+    fn bucket_timeline_bar_opens_authoritative_event_editor() {
+        let bucket_id = "aw-watcher-window_oracle-host";
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Bucket {
+            id: bucket_id.into(),
+        };
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        let selection = current_selection(&app.pages.bucket_detail);
+        let mut data = serde_json::Map::new();
+        data.insert("app".into(), serde_json::json!("Code"));
+        data.insert("title".into(), serde_json::json!("main.rs"));
+        let mut event = Event::new(
+            Utc::now() - Duration::minutes(2),
+            Duration::minutes(2),
+            data,
+        );
+        event.id = Some(42);
+        app.pages.bucket_detail.loaded_for = Some(bucket_id.into());
+        app.pages.bucket_detail.range_events = vec![event];
+        app.pages.bucket_detail.range_events_key = Some(range_key(bucket_id, selection));
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1124.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("bucket-timeline-hit-0").is_some());
+
+        rt.click("bucket-timeline-hit-0");
+        rt.frame(0.032);
+        assert!(rt.state.pages.bucket_detail.edit_loading);
+    }
+
     #[test]
     fn editor_loading_modal_is_responsive_bootstrap_dialog() {
         let mut app = AppState::new("http://server".into());
