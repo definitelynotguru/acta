@@ -8,7 +8,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::theme::awtype as type_;
-use rune::{Color, Cursor, El, Key, Latest, TextEdit, Tx, col, el, row, spacer, text, text_input};
+use rune::{
+    Color, Cursor, El, Icon, Key, Latest, TextEdit, Tx, col, el, icon, row, spacer, text,
+    text_input,
+};
 use rune_kit::{
     ButtonMetrics, ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectState,
 };
@@ -1447,13 +1450,10 @@ pub(crate) fn category_edit_modal(
     }
     body = body
         .child(crate::shell::divider(t).key(format!("{key_prefix}-remove-divider")))
-        .child(word_button(
+        .child(danger_modal_button(
             format!("{key_prefix}-remove-created"),
+            format!("{key_prefix}-remove-icon"),
             tr("ui.categoryEditor.remove"),
-            rgb(220, 53, 69),
-            rgb(220, 53, 69),
-            rgb(255, 255, 255),
-            rgb(200, 35, 51),
             move |s: &mut AppState, _tx: &mut Tx| remove(s),
         ));
 
@@ -2396,6 +2396,46 @@ pub(crate) fn outline_button(
         t.surface_muted,
         on_press,
     )
+}
+
+static TRASH_ICON: Icon = Icon::svg(
+    "trash",
+    r#"<svg viewBox="0 0 448 512"><path d="M432 32c8.8 0 16 7.2 16 16v32c0 8.8-7.2 16-16 16h-416c-8.8 0-16-7.2-16-16v-32c0-8.8 7.2-16 16-16h120l9.4-18.7c3.6-7.3 13.1-13.3 21.3-13.3h0.1 114.3 0c8.2 0 17.8 6 21.5 13.3l9.4 18.7h120zM53.2 467l-21.2-339h384l-21.2 339c-1.6 24.8-23 45-47.9 45h-245.8c-24.9 0-46.3-20.2-47.9-45z" fill="currentColor"/></svg>"#,
+);
+
+fn danger_modal_button(
+    key: String,
+    icon_key: String,
+    label: impl Into<String>,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(38.0)
+        .px(12.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, rgb(220, 53, 69))
+        .fill(rgb(220, 53, 69))
+        .hover_fill(rgb(200, 35, 51))
+        .child(
+            row()
+                .center_y()
+                .gap(4.0)
+                .child(
+                    icon(&TRASH_ICON, 14.0)
+                        .key(icon_key)
+                        .color(rgb(255, 255, 255)),
+                )
+                .child(text(label).font(type_::body()).color(rgb(255, 255, 255))),
+        )
+        .on_press(on_press)
 }
 
 fn secondary_modal_button(
@@ -4105,6 +4145,23 @@ mod tests {
         assert!(color.starts_with('#'));
         assert_eq!(color.len(), 7);
         assert!(color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn settings_category_remove_button_matches_bootstrap_default_size() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-category-remove-created"))
+            .expect("remove button");
+        assert_eq!(button.rect[3], 38.0);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|element| element.key.as_deref() == Some("settings-category-remove-icon"))
+        );
     }
 
     #[test]
