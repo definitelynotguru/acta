@@ -355,6 +355,26 @@ pub(crate) fn apply_range_answer(state: &mut State, answer: BucketRangeAnswer) -
     true
 }
 
+fn events_for_display(
+    source_events: Vec<Event>,
+    exact_events_available: bool,
+    selection: (DateTime<Utc>, DateTime<Utc>),
+) -> Vec<Event> {
+    if exact_events_available {
+        // Bucket.vue passes the server range response straight into EventList.
+        // Refiltering would hide edge/zero-duration events and confirmed edits
+        // whose timestamps moved outside the original interval.
+        return source_events;
+    }
+    source_events
+        .into_iter()
+        .filter(|e| {
+            let end = e.timestamp + e.duration;
+            end > selection.0 && e.timestamp < selection.1
+        })
+        .collect()
+}
+
 fn load_range_events(s: &mut AppState, bucket_id: &str) {
     request_range_events(s, bucket_id, false);
 }
@@ -377,6 +397,14 @@ fn request_detail_snapshot(s: &mut AppState, bucket_id: &str) {
 /// Triggered from the buckets page when navigating into a bucket and from this
 /// page's mount handler.
 pub fn prefetch(s: &mut AppState, bucket_id: &str) {
+    // Bucket.vue refreshes the bucket list before declaring a missing cached
+    // bucket "not found"; creation in another client can otherwise make a real
+    // bucket look absent forever.
+    if s.core_ready()
+        .is_some_and(|core| !core.buckets.contains_key(bucket_id))
+    {
+        s.force_refresh = true;
+    }
     let server_url = s.server_url.clone();
     s.pages.bucket_detail.load_for(&server_url, bucket_id);
     request_detail_snapshot(s, bucket_id);
@@ -1645,6 +1673,14 @@ fn emit_last_duration(state: &mut State) {
     state.last_update = Some(end);
 }
 
+fn enter_range_mode(state: &mut State) -> bool {
+    state.last_duration_mode = false;
+    // InputTimeInterval's radio `@change` calls valueChanged immediately. In
+    // range mode a complete valid date input therefore emits at once, without
+    // waiting for Apply/Refresh.
+    apply_range(state)
+}
+
 fn refresh_interval_selection(state: &mut State) -> bool {
     if state.last_duration_mode {
         emit_last_duration(state);
@@ -1962,10 +1998,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             !state.last_duration_mode,
                             t,
                             |s, _tx| {
-                                // Upstream starts range mode with empty date inputs; it does not
-                                // invent a 24h range. The prior emitted range remains active
-                                // until Apply or a shift control produces a valid one.
-                                s.pages.bucket_detail.last_duration_mode = false;
+                                let emitted = enter_range_mode(&mut s.pages.bucket_detail);
+                                if emitted && let Route::Bucket { id } = s.route.clone() {
+                                    load_range_events(s, &id);
+                                }
                             },
                         )
                         .w(175.171875)
@@ -2221,14 +2257,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         // the previous core-day approximation rather than blanking.
         day_events.clone()
     };
-    let in_range: Vec<Event> = source_events
-        .iter()
-        .filter(|e| {
-            let end = e.timestamp + e.duration;
-            end > selection.0 && e.timestamp < selection.1
-        })
-        .cloned()
-        .collect();
+    let in_range = events_for_display(source_events, exact_events_available, selection);
     // Upstream gates the recent-events fallback solely on the bucket metadata's
     // last-event timestamp (`this.bucket.metadata && this.bucket.metadata.end`).
     let has_data = bucket.metadata.end.is_some();
@@ -2564,6 +2593,43 @@ mod tests {
             serde_json::Value::String(String::new())
         );
         assert_eq!(vue_number_input_value("Infinity"), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn opening_a_bucket_missing_from_the_core_cache_refreshes_bucket_metadata() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        prefetch(&mut app, "newly-created-bucket");
+        assert!(app.force_refresh);
+    }
+
+    #[test]
+    fn exact_server_rows_are_not_filtered_a_second_time() {
+        let start = "2026-12-01T00:00:00Z"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        let end = start + chrono::Duration::hours(1);
+        let edge = aw_models::Event::new(start, chrono::Duration::zero(), serde_json::Map::new());
+        assert_eq!(
+            events_for_display(vec![edge.clone()], true, (start, end)),
+            vec![edge]
+        );
+    }
+
+    #[test]
+    fn entering_date_mode_immediately_emits_valid_existing_dates() {
+        let mut state = State::default();
+        state.range_start_date = DateFieldState::new(Some(date_value_from_naive(
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+        )));
+        state.range_end_date = DateFieldState::new(Some(date_value_from_naive(
+            NaiveDate::from_ymd_opt(2026, 12, 2).unwrap(),
+        )));
+        let start_before = state.range_start;
+        assert!(enter_range_mode(&mut state));
+        assert!(!state.last_duration_mode);
+        assert_ne!(state.range_start, start_before);
+        assert!(state.last_update.is_some());
     }
 
     #[test]

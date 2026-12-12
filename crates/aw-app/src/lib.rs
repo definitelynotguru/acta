@@ -171,6 +171,8 @@ impl AppState {
             matches!(route, Route::AISummary) && !matches!(self.route, Route::AISummary);
         let entering_timespiral =
             matches!(route, Route::Timespiral) && !matches!(self.route, Route::Timespiral);
+        let entering_bucket_detail =
+            matches!(route, Route::Bucket { .. }) && !matches!(self.route, Route::Bucket { .. });
         self.route = route;
         if entering_search {
             // Search.vue's data() is recreated when its route component mounts.
@@ -190,6 +192,12 @@ impl AppState {
             // TimespiralView mounts with empty events/error and fetches the
             // trailing week again rather than reusing the prior visit's data.
             self.pages.timespiral = Default::default();
+        }
+        if entering_bucket_detail {
+            // Bucket.vue/InputTimeInterval mount with a fresh default last-hour
+            // selection. Directly switching bucket ids keeps the control state,
+            // but leaving the route and mounting it again recreates it.
+            self.pages.bucket_detail = Default::default();
         }
         if !matches!(self.route, Route::Activity { .. }) {
             let mut surfaces = self.pages.activity.custom_vis_surfaces.borrow_mut();
@@ -1574,6 +1582,22 @@ mod tests {
         state.set_route(Route::AISummary);
         assert!(state.pages.ai_summary.api_key.text.is_empty());
         assert!(state.pages.ai_summary.response.borrow().is_empty());
+    }
+
+    #[test]
+    fn reentering_bucket_detail_recreates_interval_controls_with_fresh_last_hour() {
+        let mut app = AppState::new("http://server".into());
+        app.set_route_with_confirmation(crate::routes::Route::Bucket { id: "b".into() }, || true);
+        app.pages.bucket_detail.last_duration_mode = false;
+        app.pages.bucket_detail.duration_hours = 24.0;
+        app.pages.bucket_detail.range_end = Some(chrono::Utc::now() - chrono::Duration::hours(5));
+        app.set_route_with_confirmation(crate::routes::Route::Home, || true);
+        let before = chrono::Utc::now();
+        app.set_route_with_confirmation(crate::routes::Route::Bucket { id: "b".into() }, || true);
+        assert!(app.pages.bucket_detail.last_duration_mode);
+        assert_eq!(app.pages.bucket_detail.duration_hours, 1.0);
+        let end = app.pages.bucket_detail.range_end.expect("fresh range end");
+        assert!(end >= before - chrono::Duration::seconds(2));
     }
 
     #[test]

@@ -28,7 +28,9 @@ pub(crate) enum SummaryGeneration {
 }
 
 pub struct State {
-    pub host_index: usize,
+    /// Upstream `selectedHost`: a hostname identity, not a dropdown position.
+    /// Empty means the first desktop host once buckets have loaded.
+    pub hostname: String,
     pub date_range: usize,
     pub provider: usize,
     pub api_key: TextEdit,
@@ -82,7 +84,7 @@ impl Default for State {
         );
         let prompt = TextEdit::new(DEFAULT_PROMPT);
         Self {
-            host_index: 0,
+            hostname: String::new(),
             date_range: 0,
             provider,
             api_key: TextEdit::default(),
@@ -892,13 +894,17 @@ fn invocation_categories(settings: &serde_json::Value) -> serde_json::Value {
     json!(crate::api::classes_for_query_from_settings(settings))
 }
 
+fn effective_host(hosts: &[String], state: &State) -> String {
+    if !state.hostname.is_empty() && hosts.iter().any(|host| host == &state.hostname) {
+        state.hostname.clone()
+    } else {
+        hosts.first().cloned().unwrap_or_default()
+    }
+}
+
 pub(crate) fn invocation_fingerprint(state: &State, core: &crate::model::CoreData) -> u64 {
-    let hosts = core.hostnames();
-    let host = hosts
-        .get(state.host_index)
-        .or_else(|| hosts.first())
-        .cloned()
-        .unwrap_or_default();
+    let hosts = desktop_hostnames(core);
+    let host = effective_host(&hosts, state);
     let (browser_bucket_ids, browser_fallback_used) = browser_buckets(core, &host);
     let days = [7, 30, 90][state.date_range.min(2)];
     let invocation = json!({
@@ -977,15 +983,8 @@ fn generate(s: &mut AppState) {
         return;
     }
     invalidate(&mut s.pages.ai_summary);
-    let hosts = s
-        .core_ready()
-        .map(|core| core.hostnames())
-        .unwrap_or_default();
-    let host = hosts
-        .get(s.pages.ai_summary.host_index)
-        .or_else(|| hosts.first())
-        .cloned()
-        .unwrap_or_default();
+    let hosts = s.core_ready().map(desktop_hostnames).unwrap_or_default();
+    let host = effective_host(&hosts, &s.pages.ai_summary);
     if host.is_empty() {
         s.pages.ai_summary.loader.cancel();
         s.pages.ai_summary.loading.replace(false);
@@ -1087,8 +1086,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let has_key = !state.api_key.text.trim().is_empty() && !hosts.is_empty();
     let host_options: Vec<(String, String)> = hosts
         .iter()
-        .enumerate()
-        .map(|(index, host)| (index.to_string(), host.clone()))
+        .map(|host| (host.clone(), host.clone()))
         .collect();
 
     let mut page = page_card("page-ai_summary", t)
@@ -1116,21 +1114,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(
                             select_menu(
                                 "ai-host-select",
-                                hosts
-                                    .get(state.host_index)
-                                    .or_else(|| hosts.first())
-                                    .cloned()
-                                    .unwrap_or_else(|| "none".into()),
+                                if hosts.is_empty() {
+                                    "none".to_string()
+                                } else {
+                                    effective_host(&hosts, state)
+                                },
                                 343.33334,
                                 host_options,
-                                state.host_index.to_string(),
+                                effective_host(&hosts, state),
                                 t,
                                 |s: &mut AppState, picked, _tx| {
-                                    if let Some(index) =
-                                        picked.and_then(|id| id.parse::<usize>().ok())
-                                    {
+                                    if let Some(host) = picked {
                                         let state = &mut s.pages.ai_summary;
-                                        state.host_index = index;
+                                        state.hostname = host.to_string();
                                         invalidate(state);
                                         state.data_visible = false;
                                         state.copied = false;
@@ -1775,6 +1771,25 @@ mod tests {
         assert!(rt.find("ai-error-close").is_some());
         rt.click("ai-error-close");
         assert!(rt.state.pages.ai_summary.error.borrow().is_empty());
+    }
+
+    #[test]
+    fn selected_host_is_a_desktop_hostname_not_a_dropdown_position() {
+        let mut state = super::State::default();
+        state.hostname = "host-c".into();
+        assert_eq!(
+            super::effective_host(&["host-b".into(), "host-c".into()], &state),
+            "host-c"
+        );
+        assert_eq!(
+            super::effective_host(&["host-a".into(), "host-b".into(), "host-c".into()], &state),
+            "host-c"
+        );
+        state.hostname.clear();
+        assert_eq!(
+            super::effective_host(&["host-b".into(), "host-c".into()], &state),
+            "host-b"
+        );
     }
 
     #[test]

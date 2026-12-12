@@ -216,43 +216,62 @@ pub fn execute_search(s: &mut AppState) {
             let window_query =
                 canonical_window_search_query(&bid_window, &bid_afk, filter_afk, &pattern);
             let window_query = querystr_to_array(&window_query).join("\n");
-            let mut errors = Vec::new();
-            let window_result = match crate::api::query(&server_url, &window_query, periods.clone())
-            {
-                Ok(mut result) => result
-                    .first_mut()
-                    .and_then(Value::as_array_mut)
-                    .map(|events| strip_search_category(std::mem::take(events)))
-                    .unwrap_or_default(),
-                Err(err) => {
-                    errors.push(crate::i18n::interpolate(
-                        window_error,
-                        &[("error", err.as_str())],
-                    ));
-                    Vec::new()
-                }
+            // Search.vue starts the window and browser canonical requests with
+            // Promise.all. Run them concurrently instead of making browser
+            // results wait for a slow window query.
+            let window_worker = {
+                let server_url = server_url.clone();
+                let window_query = window_query.clone();
+                let periods = periods.clone();
+                let window_error = window_error.clone();
+                std::thread::spawn(move || {
+                    let mut errors = Vec::new();
+                    let result = match crate::api::query(&server_url, &window_query, periods) {
+                        Ok(mut result) => result
+                            .first_mut()
+                            .and_then(Value::as_array_mut)
+                            .map(|events| strip_search_category(std::mem::take(events)))
+                            .unwrap_or_default(),
+                        Err(err) => {
+                            errors.push(crate::i18n::interpolate(
+                                window_error,
+                                &[("error", err.as_str())],
+                            ));
+                            Vec::new()
+                        }
+                    };
+                    (result, errors)
+                })
             };
             let browser_query = browser_search_query(&browser_buckets, &pattern).join("\n");
             let browser_result = if browser_query.is_empty() {
-                Vec::new()
+                (Vec::new(), Vec::new())
             } else {
                 match crate::api::query(&server_url, &browser_query, periods) {
-                    Ok(mut result) => result
-                        .first_mut()
-                        .and_then(Value::as_array_mut)
-                        .map(|events| dedup_browser_events(std::mem::take(events)))
-                        .unwrap_or_default(),
-                    Err(err) => {
-                        errors.push(crate::i18n::interpolate(
+                    Ok(mut result) => (
+                        result
+                            .first_mut()
+                            .and_then(Value::as_array_mut)
+                            .map(|events| dedup_browser_events(std::mem::take(events)))
+                            .unwrap_or_default(),
+                        Vec::new(),
+                    ),
+                    Err(err) => (
+                        Vec::new(),
+                        vec![crate::i18n::interpolate(
                             browser_error,
                             &[("error", err.as_str())],
-                        ));
-                        Vec::new()
-                    }
+                        )],
+                    ),
                 }
             };
+            let (window_result, window_errors) = window_worker
+                .join()
+                .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+            let mut errors = window_errors;
+            let (mut browser_result, browser_errors) = browser_result;
+            errors.extend(browser_errors);
             let mut window_result = window_result;
-            let mut browser_result = browser_result;
             sort_desc_timestamp(&mut window_result);
             sort_desc_timestamp(&mut browser_result);
             (window_result, browser_result, errors.join("; "))
