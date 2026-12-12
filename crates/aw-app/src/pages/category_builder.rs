@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
-use rune::{Cursor, Cx, El, Key, Latest, TextEdit, Tx, col, el, row, spacer, text, text_input};
+use rune::{Cursor, Cx, El, Latest, TextEdit, Tx, col, el, row, spacer, text};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
@@ -17,9 +17,11 @@ use crate::canonical_queries::{
 use crate::model::{buckets_afk, buckets_android, buckets_window, data_string, event_seconds};
 use crate::pages::query::{date_value, naive_date};
 use crate::pages::settings::categories::{
-    CatEdit, CategoryDraft, CategoryUpdateError, EditorState, PALETTE, apply_category_update,
-    effective, load_editor_state, next_class_id, regex_is_broad, save_classes, swatch_color,
-    toggle_switch, valid_rule_regex, write_setting,
+    CatEdit, CategoryDraft, CategoryUpdateError, EditorState, apply_category_update,
+    category_edit_modal, category_path_key, effective, load_editor_state, modal_frame,
+    modal_text_field, next_class_id, outline_button, primary_modal_button, regex_is_broad,
+    save_classes, sorted_category_select_entries, valid_nonempty_rule_regex, word_button,
+    write_setting,
 };
 use crate::shell::{page_card, page_title};
 use crate::theme::{AwTheme, rgb};
@@ -40,14 +42,6 @@ pub struct State {
     pub append_category: Option<String>,
     /// Word currently being edited in the New rule modal.
     pub creating_word: Option<String>,
-    /// Parent path chosen in the modal. Upstream's `None` option is the empty
-    /// array, which is concatenated before the leaf name on submit.
-    pub create_parent: Vec<String>,
-    /// Whether the color field is inherited upstream-style. When false, the
-    /// color picker is visible and an edited color is submitted explicitly.
-    pub create_inherit_color: bool,
-    pub create_parent_select_state: SelectState,
-    pub create_rule_type_select_state: SelectState,
     pub show_options: bool,
     /// Upstream QueryOptions state. Dates are local date-picker values, then
     /// parsed as date-only JavaScript strings (UTC midnight) when queried.
@@ -88,10 +82,6 @@ impl Default for State {
             append_draft: TextEdit::default(),
             append_category: None,
             creating_word: None,
-            create_parent: Vec::new(),
-            create_inherit_color: true,
-            create_parent_select_state: SelectState::default(),
-            create_rule_type_select_state: SelectState::default(),
             show_options: false,
             hostname: String::new(),
             host_select_state: SelectState::default(),
@@ -154,34 +144,6 @@ fn lodash_escape_regexp(text: &str) -> String {
 /// whitespace is a valid regex there. `valid_rule_regex` alone treats empty as
 /// the category editor's valid `none` shorthand, so modal drafts need this
 /// stricter form.
-fn valid_nonempty_rule_regex(pattern: &str) -> bool {
-    !pattern.is_empty() && valid_rule_regex(pattern)
-}
-
-fn category_path_key(name: &[String]) -> String {
-    // Upstream compares category values as deep arrays. JSON encoding keeps
-    // segment boundaries exact even when a segment contains the control
-    // separator used by the tree editor's internal `CatEdit::key` shorthand.
-    serde_json::to_string(name).unwrap_or_default()
-}
-
-fn sorted_category_select_entries(
-    mut classes: Vec<crate::pages::settings::categories::CatEdit>,
-) -> Vec<crate::pages::settings::categories::CatEdit> {
-    // upstream `allCategoriesSelect` first `uniqBy`s JSON-encoded paths, then
-    // `_.sortBy(entries, 'text')` using the `A > B` display path.
-    let mut seen = std::collections::HashSet::new();
-    classes.retain(|cat| seen.insert(serde_json::to_string(&cat.name).unwrap_or_default()));
-    classes.sort_by(|a, b| {
-        let a = a.name.join(" > ").encode_utf16().collect::<Vec<_>>();
-        let b = b.name.join(" > ").encode_utf16().collect::<Vec<_>>();
-        // JavaScript string comparison orders UTF-16 code units, not Unicode
-        // scalar values; this matters across the BMP boundary.
-        a.cmp(&b)
-    });
-    classes
-}
-
 fn effective_classes(s: &AppState) -> Vec<crate::pages::settings::categories::CatEdit> {
     // Upstream CategoryBuilder always works with the category store's merged
     // active sets after `load()`, including synthesized parent rows. The legacy
@@ -625,20 +587,22 @@ fn open_create_rule_modal(s: &mut AppState, word: &str) {
     state.editor.edit_inherit_score = true;
     state.editor.edit_score = TextEdit::new("");
     state.editor.status.clear();
-    state.create_parent.clear();
-    state.create_inherit_color = true;
+    state.editor.edit_parent.clear();
+    state.editor.edit_inherit_color = true;
     state.creating_word = Some(word.to_string());
 }
 
 fn create_rule_draft(state: &State) -> CategoryDraft {
     let mut name = state
-        .create_parent
+        .editor
+        .edit_parent
         .iter()
         .filter(|part| !part.is_empty())
         .cloned()
         .collect::<Vec<_>>();
     name.push(state.editor.edit_name.text.clone());
-    let explicit_color = !state.create_inherit_color && !state.editor.edit_color.text.is_empty();
+    let explicit_color =
+        !state.editor.edit_inherit_color && !state.editor.edit_color.text.is_empty();
     let explicit_score = !state.editor.edit_inherit_score
         && !(state.editor.edit_score.text.is_empty() && state.editor.edit_score.is_pristine());
     CategoryDraft {
@@ -762,51 +726,6 @@ fn grouped_event_rows(events: &[aw_models::Event]) -> Vec<(String, f64)> {
     rows
 }
 
-fn word_button(
-    key: String,
-    label: impl Into<String>,
-    fill: rune::Color,
-    border: rune::Color,
-    text_color: rune::Color,
-    hover_fill: rune::Color,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let label = label.into();
-    el().key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(31.0)
-        .px(8.0)
-        .center()
-        .radius(4.0)
-        .border(1.0, border)
-        .fill(fill)
-        .hover_fill(hover_fill)
-        .child(text(label).font(type_::label()).color(text_color))
-        .on_press(on_press)
-}
-
-fn outline_button(
-    key: String,
-    label: impl Into<String>,
-    t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    word_button(
-        key,
-        label,
-        t.surface,
-        rgb(52, 58, 64),
-        rgb(52, 58, 64),
-        t.surface_muted,
-        on_press,
-    )
-}
-
 fn link_button(
     key: String,
     label: impl Into<String>,
@@ -843,37 +762,6 @@ fn disabled_outline_button(key: String, label: impl Into<String>, t: AwTheme) ->
 /// Bootstrap modal OK button. When validation fails upstream sets
 /// `ok-disabled`, leaving the primary colour in place but removing focus and
 /// activation; mirror that rather than relying only on a handler-side guard.
-fn primary_modal_button(
-    key: String,
-    label: impl Into<String>,
-    t: AwTheme,
-    enabled: bool,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let label = label.into();
-    let button = el()
-        .key(key)
-        .role("button")
-        .label(label.clone())
-        .h(31.0)
-        .px(8.0)
-        .center()
-        .radius(4.0)
-        .border(1.0, t.primary)
-        .fill(t.primary)
-        .child(text(label).font(type_::label()).color(rgb(255, 255, 255)));
-    if enabled {
-        button
-            .focusable(true)
-            .focus_on_press()
-            .press_on_return()
-            .cursor(Cursor::Pointer)
-            .hover_fill(t.primary)
-            .on_press(on_press)
-    } else {
-        button.disabled(true)
-    }
-}
 
 fn submit_append_rule(s: &mut AppState) {
     let pattern = s.pages.category_builder.append_draft.text.clone();
@@ -913,97 +801,6 @@ fn close_create_modal(s: &mut AppState) {
 
 fn close_append_modal(s: &mut AppState) {
     s.pages.category_builder.append_open = None;
-}
-
-fn modal_frame(
-    title: &'static str,
-    t: AwTheme,
-    body: El,
-    buttons: El,
-    on_close: fn(&mut AppState),
-) -> El {
-    el().key("category-builder-modal-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(rune::Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.45,
-        })
-        .center()
-        .child(
-            col()
-                .key("category-builder-modal")
-                .modal(true, on_close)
-                .w(500.0)
-                .radius(6.0)
-                .fill(t.surface)
-                .border(1.0, t.border)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .justify_between()
-                        .px(16.0)
-                        .py(12.0)
-                        .child(text(title).font(type_::h5()).color(t.text))
-                        .child(
-                            el().key("category-builder-modal-close")
-                                .role("button")
-                                .label("Close")
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .cursor(Cursor::Pointer)
-                                .child(text("×").font(type_::h5()).color(t.text_muted))
-                                .on_press(move |s: &mut AppState, _tx: &mut Tx| on_close(s)),
-                        ),
-                )
-                .child(crate::shell::divider(t))
-                .child(body)
-                .child(crate::shell::divider(t))
-                .child(buttons),
-        )
-}
-
-fn modal_text_field(
-    key: &'static str,
-    label: &'static str,
-    edit: &rune::TextEdit,
-    access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
-    on_enter: Option<fn(&mut AppState)>,
-    t: AwTheme,
-) -> El {
-    let mut input = text_input(edit, type_::body())
-        .color(t.text)
-        .key(format!("{key}-input"))
-        .label(label)
-        .single_line()
-        .on_edit(rune::edit_access(access));
-    if let Some(on_enter) = on_enter {
-        input = input.on_input_key(move |s: &mut AppState, ev, _tx| {
-            if ev.key == Key::Enter {
-                on_enter(s);
-                true
-            } else {
-                false
-            }
-        });
-    }
-    col()
-        .w_full()
-        .gap(4.0)
-        .child(text(label).font(type_::label()).color(t.text))
-        .child(
-            el().key(key)
-                .w_full()
-                .radius(4.0)
-                .border(1.0, t.border)
-                .fill(t.surface)
-                .px(8.0)
-                .py(4.0)
-                .child(input),
-        )
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -1603,343 +1400,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     if st.creating_word.is_some() {
-        let editor = &st.editor;
-        let modal_classes = editor.visible_classes(s);
-        let mut parent_options = vec![SelectOption::new("[]", tr("ui.categoryEditor.none"))];
-        for cat in sorted_category_select_entries(modal_classes) {
-            parent_options.push(SelectOption::new(
-                category_path_key(&cat.name),
-                cat.name.join(" > "),
-            ));
-        }
-        let parent_key = category_path_key(&st.create_parent);
-        let parent_select = Select::options("category-builder-create-parent", parent_options)
-            .current(Some(parent_key.as_str()))
-            .label(tr("ui.categoryEditor.parent"))
-            .appearance(SelectAppearance::Field)
-            .control_size(ControlSize::Large)
-            .width(430.0)
-            .open_state(&st.create_parent_select_state, |s: &mut AppState| {
-                &mut s.pages.category_builder.create_parent_select_state
-            })
-            .on_choose(|s: &mut AppState, id, _tx| {
-                if let Ok(path) = serde_json::from_str::<Vec<String>>(id) {
-                    s.pages.category_builder.create_parent = path;
-                }
-            })
-            .build(&kit, &mut overlays);
-
-        let rule_type = if editor.edit_rule_none {
-            "none"
-        } else {
-            "regex"
-        };
-        let rule_type_options = [
-            SelectOption::new("none", tr("ui.categoryEditor.none")),
-            SelectOption::new("regex", tr("ui.categoryEditor.regularExpression")),
-        ];
-        let rule_type_select =
-            Select::options("category-builder-create-rule-type", &rule_type_options)
-                .current(Some(rule_type))
-                .label(tr("ui.categoryEditor.type"))
-                .appearance(SelectAppearance::Field)
-                .control_size(ControlSize::Large)
-                .width(430.0)
-                .open_state(&st.create_rule_type_select_state, |s: &mut AppState| {
-                    &mut s.pages.category_builder.create_rule_type_select_state
-                })
-                .on_choose(|s: &mut AppState, id, _tx| {
-                    s.pages.category_builder.editor.edit_rule_none = id == "none";
-                })
-                .build(&kit, &mut overlays);
-
-        let mut body = col()
-            .w_full()
-            .gap(10.0)
-            .px(16.0)
-            .py(14.0)
-            .child(modal_text_field(
-                "category-builder-name",
-                tr("ui.categoryEditor.name"),
-                &editor.edit_name,
-                |s: &mut AppState| &mut s.pages.category_builder.editor.edit_name,
-                Some(submit_create_rule),
-                t,
-            ))
-            .child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        text(tr("ui.categoryEditor.parent"))
-                            .font(type_::label())
-                            .color(t.text),
-                    )
-                    .child(parent_select),
-            )
-            .child(crate::shell::divider(t))
-            .child(
-                text(tr("ui.categoryEditor.rule"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text),
-            )
-            .child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        text(tr("ui.categoryEditor.type"))
-                            .font(type_::label())
-                            .color(t.text),
-                    )
-                    .child(rule_type_select),
-            );
-
-        if !editor.edit_rule_none {
-            body = body.child(modal_text_field(
-                "category-builder-regex",
-                tr("ui.categoryEditor.pattern"),
-                &editor.edit_regex,
-                |s: &mut AppState| &mut s.pages.category_builder.editor.edit_regex,
-                Some(submit_create_rule),
-                t,
-            ));
-            let pattern = editor.edit_regex.text.clone();
-            let pattern_valid = valid_nonempty_rule_regex(&pattern);
-            let mut validation = row().w_full().center_y().child(
-                row()
-                    .center_y()
-                    .gap(8.0)
-                    .child(toggle_switch(
-                        "category-builder-ignore-case",
-                        editor.edit_ignore_case,
-                        t,
-                        |s: &mut AppState, _tx: &mut Tx| {
-                            let editor = &mut s.pages.category_builder.editor;
-                            editor.edit_ignore_case = !editor.edit_ignore_case;
-                        },
-                    ))
-                    .child(
-                        text(tr("ui.categoryEditor.caseInsensitive"))
-                            .font(type_::label())
-                            .color(t.text),
-                    ),
-            );
-            validation = validation.child(spacer());
-            if !pattern_valid {
-                validation = validation.child(
-                    text(tr("settings.activePattern.invalid"))
-                        .font(type_::small())
-                        .color(t.danger),
-                );
-            } else if regex_is_broad(&pattern) {
-                validation = validation.child(
-                    text(tr("settings.activePattern.tooBroad"))
-                        .font(type_::small())
-                        .color(t.warning),
-                );
-            }
-            body = body.child(validation);
-
-            body = body.child(
-                text(tr("ui.categoryEditor.matchFields"))
-                    .font(type_::small())
-                    .color(t.text_muted),
-            );
-            let mut fields = row().w_full().center_y().gap(12.0);
-            for field in ["app", "title"] {
-                let selected = editor.edit_match_fields.iter().any(|key| key == field);
-                let field = field.to_string();
-                fields = fields.child(
-                    row()
-                        .key(format!("category-builder-match-field-{field}"))
-                        .center_y()
-                        .gap(4.0)
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            text(if selected { "☑" } else { "☐" })
-                                .font(type_::body())
-                                .color(t.text),
-                        )
-                        .child(text(field.clone()).font(type_::body()).color(t.text))
-                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                            let fields = &mut s.pages.category_builder.editor.edit_match_fields;
-                            if let Some(index) = fields.iter().position(|key| key == &field) {
-                                fields.remove(index);
-                            } else {
-                                fields.push(field.clone());
-                            }
-                        }),
-                );
-            }
-            body = body
-                .child(fields)
-                .child(
-                    text(tr("ui.categoryEditor.matchFieldsHelp"))
-                        .font(type_::small())
-                        .color(t.text_muted)
-                        .w_full()
-                        .wrap(),
-                )
-                .child(modal_text_field(
-                    "category-builder-priority",
-                    tr("settings.categorization.priority"),
-                    &editor.edit_priority,
-                    |s: &mut AppState| &mut s.pages.category_builder.editor.edit_priority,
-                    Some(submit_create_rule),
-                    t,
-                ))
-                .child(
-                    text(tr("settings.categorization.priorityDefault"))
-                        .font(type_::small())
-                        .color(t.text_muted),
-                );
-            if crate::pages::settings::categories::priority_from_input(&editor.edit_priority.text)
-                .is_none()
-            {
-                body = body.child(
-                    text(tr("settings.categorization.priorityInteger"))
-                        .font(type_::small())
-                        .color(t.danger),
-                );
-            }
-        }
-
-        body = body
-            .child(crate::shell::divider(t))
-            .child(
-                text(tr("ui.categoryEditor.color"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(8.0)
-                    .child(toggle_switch(
-                        "category-builder-inherit-color",
-                        st.create_inherit_color,
-                        t,
-                        |s: &mut AppState, _tx: &mut Tx| {
-                            let state = &mut s.pages.category_builder;
-                            state.create_inherit_color = !state.create_inherit_color;
-                        },
-                    ))
-                    .child(
-                        text(tr("ui.categoryEditor.inheritColor"))
-                            .font(type_::label())
-                            .color(t.text),
-                    ),
-            );
-        if !st.create_inherit_color {
-            let mut palette_row = row().center_y().gap(5.0);
-            for hex in PALETTE {
-                let hex = *hex;
-                let selected = editor.edit_color.text == hex;
-                palette_row = palette_row.child(
-                    el().key(format!("category-builder-swatch-{hex}"))
-                        .size(18.0, 18.0)
-                        .radius(4.0)
-                        .fill(swatch_color(hex))
-                        .border(
-                            if selected { 2.0 } else { 1.0 },
-                            if selected { t.text } else { t.border },
-                        )
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.category_builder.editor.edit_color = TextEdit::new(hex);
-                        }),
-                );
-            }
-            body = body.child(palette_row).child(modal_text_field(
-                "category-builder-color",
-                tr("ui.categoryEditor.color"),
-                &editor.edit_color,
-                |s: &mut AppState| &mut s.pages.category_builder.editor.edit_color,
-                Some(submit_create_rule),
-                t,
-            ));
-        }
-
-        body = body
-            .child(crate::shell::divider(t))
-            .child(
-                text(tr("ui.categoryEditor.productivityScore"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(8.0)
-                    .child(toggle_switch(
-                        "category-builder-inherit-score",
-                        editor.edit_inherit_score,
-                        t,
-                        |s: &mut AppState, _tx: &mut Tx| {
-                            let editor = &mut s.pages.category_builder.editor;
-                            editor.edit_inherit_score = !editor.edit_inherit_score;
-                        },
-                    ))
-                    .child(
-                        text(tr("ui.categoryEditor.inheritScore"))
-                            .font(type_::label())
-                            .color(t.text),
-                    ),
-            );
-        if !editor.edit_inherit_score {
-            body = body.child(modal_text_field(
-                "category-builder-score",
-                tr("ui.categoryEditor.score"),
-                &editor.edit_score,
-                |s: &mut AppState| &mut s.pages.category_builder.editor.edit_score,
-                Some(submit_create_rule),
-                t,
-            ));
-        }
-
-        if !editor.status.is_empty() {
-            body = body.child(
-                text(editor.status.clone())
-                    .font(type_::small())
-                    .color(t.danger),
-            );
-        }
-        body = body.child(crate::shell::divider(t)).child(word_button(
-            "category-builder-remove-created".into(),
-            tr("ui.categoryEditor.remove"),
-            rgb(220, 53, 69),
-            rgb(220, 53, 69),
-            rgb(255, 255, 255),
-            rgb(200, 35, 51),
-            |s: &mut AppState, _tx: &mut Tx| cancel_create_rule(s),
-        ));
-
-        let buttons = row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .px(16.0)
-            .py(12.0)
-            .child(outline_button(
-                "category-builder-cancel".into(),
-                "Cancel",
-                t,
-                |s: &mut AppState, _tx: &mut Tx| cancel_create_rule(s),
-            ))
-            .child(primary_modal_button(
-                "category-builder-save".into(),
-                "OK",
-                t,
-                create_rule_can_submit(st),
-                |s: &mut AppState, _tx: &mut Tx| submit_create_rule(s),
-            ));
-        page = page.child(modal_frame(
-            tr("ui.categoryEditor.editTitle"),
+        page = page.child(category_edit_modal(
+            s,
             t,
-            body,
-            buttons,
-            close_create_modal,
+            &kit,
+            &mut overlays,
+            "category-builder",
+            submit_create_rule,
+            cancel_create_rule,
+            cancel_create_rule,
+            create_rule_can_submit(st),
         ));
     }
 
@@ -2048,6 +1518,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 |s: &mut AppState, _tx: &mut Tx| submit_append_rule(s),
             ));
         page = page.child(modal_frame(
+            "category-builder",
             tr("ui.categoryBuilder.appendRule"),
             t,
             body,
@@ -2507,13 +1978,13 @@ mod tests {
         let mut app = AppState::new("http://server".into());
         open_create_rule_modal(&mut app, "unsafe+word");
         let state = &mut app.pages.category_builder;
-        state.create_parent = vec!["Work".into(), "Programming".into()];
+        state.editor.edit_parent = vec!["Work".into(), "Programming".into()];
         state.editor.edit_name.replace_text("Child");
         state.editor.edit_regex.replace_text("code|vim");
         state.editor.edit_ignore_case = true;
         state.editor.edit_match_fields = vec!["title".into(), "app".into(), "title".into()];
         state.editor.edit_priority.replace_text("7");
-        state.create_inherit_color = false;
+        state.editor.edit_inherit_color = false;
         state.editor.edit_color.replace_text("#123456");
         state.editor.edit_inherit_score = false;
         state.editor.edit_score.replace_text("8");
@@ -2538,14 +2009,14 @@ mod tests {
             json!([{"name":["Work"],"rule":{"type":"regex","regex":"office"}}]),
         );
         open_create_rule_modal(&mut app, "child");
-        app.pages.category_builder.create_parent = vec!["Work".into()];
+        app.pages.category_builder.editor.edit_parent = vec!["Work".into()];
         app.pages.category_builder.editor.edit_match_fields = vec!["title".into()];
         app.pages
             .category_builder
             .editor
             .edit_priority
             .replace_text("3");
-        app.pages.category_builder.create_inherit_color = false;
+        app.pages.category_builder.editor.edit_inherit_color = false;
         app.pages
             .category_builder
             .editor
@@ -2736,7 +2207,10 @@ mod tests {
         }
         assert!(rt.find("category-builder-modal").is_some());
         assert!(rt.state.pages.category_builder.creating_word.is_some());
-        assert_eq!(rt.state.pages.category_builder.create_parent, vec!["child"]);
+        assert_eq!(
+            rt.state.pages.category_builder.editor.edit_parent,
+            vec!["child"]
+        );
     }
 
     #[test]
