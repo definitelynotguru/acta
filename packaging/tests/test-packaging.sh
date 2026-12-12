@@ -318,6 +318,7 @@ assert_file "$WIN/assets/activitywatch.png"
 assert_file "$WIN/assets/activitywatch.ico"
 assert_file "$WIN/licenses/LICENSE.txt"
 assert_file "$AW_DIST_DIR/windows/activitywatch-setup.iss"
+assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" '#define MyAppName "Acta"'
 assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "aw-app.exe"
 assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "WebView2RuntimeInstalled"
 assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "MicrosoftEdgeWebview2Setup.exe"

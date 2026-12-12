@@ -1,12 +1,12 @@
 ; Inno Setup script for the local Rust+Rune ActivityWatch package.
 ; Adapted from upstream scripts/package/activitywatch-setup.iss. It intentionally
-; uses the upstream AppId/installer identity because this port is a replacement,
+; uses the upstream AppId for upgrade continuity while user-facing branding is Acta;
 ; not a side-by-side product. Build locally with AW_VERSION set; no signing or
 ; publishing is performed by the packaging scripts.
 
-#define MyAppName "ActivityWatch"
+#define MyAppName "Acta"
 #define MyAppVersion GetEnv('AW_VERSION')
-#define MyAppPublisher "ActivityWatch Contributors"
+#define MyAppPublisher "Acta Contributors"
 #define MyAppURL "https://activitywatch.net/"
 #define MyAppExeName "aw-app.exe"
 ; package-windows.sh renders this token to an absolute native path before compilation.

@@ -1751,18 +1751,29 @@ fn windows_startup_shortcut(config: &AutostartConfig) -> Option<PathBuf> {
         roots.push(PathBuf::from(programdata));
     }
     for root in roots {
-        let path = root
+        let directory = root
             .join("Microsoft")
             .join("Windows")
             .join("Start Menu")
             .join("Programs")
-            .join("Startup")
-            .join("ActivityWatch.lnk");
-        let Ok(bytes) = fs::read(&path) else {
+            .join("Startup");
+        let Ok(entries) = fs::read_dir(directory) else {
             continue;
         };
-        if windows_shortcut_targets_activitywatch(&bytes) {
-            return Some(path);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path
+                .extension()
+                .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("lnk"))
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if windows_shortcut_targets_activitywatch(&bytes) {
+                return Some(path);
+            }
         }
     }
     None
