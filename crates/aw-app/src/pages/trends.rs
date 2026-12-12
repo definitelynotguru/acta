@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike, Utc};
-use rune::{Align, Color, Cx, El, Latest, LineCap, Shape, canvas, col, el, row, spacer, text};
+use rune::{
+    Align, Color, Cursor, Cx, El, Icon, Latest, LineCap, Shape, Tx, canvas, col, el, icon, row,
+    spacer, text,
+};
 
 use crate::AppState;
 use crate::model::{CoreData, Load};
@@ -18,6 +21,29 @@ pub enum TrendGroupBy {
     Day,
     Week,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrendSortKey {
+    Category,
+    Current,
+    Previous,
+    Delta,
+    #[default]
+    AbsDelta,
+}
+
+static SORT_NONE: Icon = Icon::svg(
+    "sort-none",
+    r#"<svg viewBox="0 0 101 101"><path fill="black" opacity=".3" d="M51 1l25 23 24 22H1l25-22zM51 101l25-23 24-22H1l25 22z"/></svg>"#,
+);
+static SORT_ASC: Icon = Icon::svg(
+    "sort-asc",
+    r#"<svg viewBox="0 0 101 101"><path fill="black" d="M51 1l25 23 24 22H1l25-22z"/><path fill="black" opacity=".3" d="M51 101l25-23 24-22H1l25 22z"/></svg>"#,
+);
+static SORT_DESC: Icon = Icon::svg(
+    "sort-desc",
+    r#"<svg viewBox="0 0 101 101"><path fill="black" opacity=".3" d="M51 1l25 23 24 22H1l25-22z"/><path fill="black" d="M51 101l25-23 24-22H1l25 22z"/></svg>"#,
+);
 
 #[derive(Clone)]
 pub struct TrendsData {
@@ -35,6 +61,8 @@ pub struct State {
     pub host_menu_open: bool,
     pub category_menu_open: bool,
     pub chart_width: f32,
+    pub sort_key: TrendSortKey,
+    pub sort_desc: bool,
     /// Server-query snapshot keyed by host/period/category/date. Unlike the day-scoped
     /// CoreData cache this spans both the current and previous comparison windows.
     pub data: Option<TrendsData>,
@@ -52,6 +80,8 @@ impl Default for State {
             host_menu_open: false,
             category_menu_open: false,
             chart_width: 0.0,
+            sort_key: TrendSortKey::AbsDelta,
+            sort_desc: true,
             data: None,
             error: None,
             loader: Latest::default(),
@@ -674,7 +704,69 @@ fn stacked_barchart(
     root
 }
 
-fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t: AwTheme) -> El {
+fn sort_header(
+    sort: TrendSortKey,
+    key: &'static str,
+    label: String,
+    width: Option<f32>,
+    align_end: bool,
+    state: &State,
+    t: AwTheme,
+) -> El {
+    let glyph = if state.sort_key != sort {
+        &SORT_NONE
+    } else if state.sort_desc {
+        &SORT_DESC
+    } else {
+        &SORT_ASC
+    };
+    let mut content = row().w_full().center_y().gap(4.0);
+    if align_end {
+        content = content.justify_end();
+    }
+    content = content.child(
+        text(label.clone())
+            .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
+            .color(t.text),
+    );
+    if !align_end {
+        content = content.child(spacer());
+    }
+    content = content.child(icon(glyph, 10.4));
+
+    let mut cell = el()
+        .key(format!("trends-sort-{key}"))
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer);
+    if let Some(width) = width {
+        cell = cell.w(width);
+    } else {
+        cell = cell.grow(1.0);
+    }
+    cell.child(content)
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            let state = &mut s.pages.trends;
+            if state.sort_key == sort {
+                state.sort_desc = !state.sort_desc;
+            } else {
+                state.sort_key = sort;
+                // BootstrapVue starts a newly selected sortable column ascending.
+                state.sort_desc = false;
+            }
+        })
+}
+
+fn trends_table(
+    state: &State,
+    current: &PeriodBucket,
+    previous: &PeriodBucket,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     let mut keys = current
         .by_category
         .keys()
@@ -704,7 +796,20 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t
             current_seconds - previous_seconds,
         ));
     }
-    rows.sort_by(|a, b| b.4.abs().total_cmp(&a.4.abs()));
+    rows.sort_by(|a, b| {
+        let order = match state.sort_key {
+            TrendSortKey::Category => a.0.join(" ").cmp(&b.0.join(" ")),
+            TrendSortKey::Current => a.2.total_cmp(&b.2),
+            TrendSortKey::Previous => a.3.total_cmp(&b.3),
+            TrendSortKey::Delta => a.4.total_cmp(&b.4),
+            TrendSortKey::AbsDelta => a.4.abs().total_cmp(&b.4.abs()),
+        };
+        if state.sort_desc {
+            order.reverse()
+        } else {
+            order
+        }
+    });
     if rows.is_empty() {
         return text(crate::i18n::tr(locale, "ui.trends.noData"))
             .font(type_::label())
@@ -718,33 +823,42 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t
             .py(4.8)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .border_layout()
-            .child(
-                text(crate::i18n::tr(locale, "ui.trends.tableCategory"))
-                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
-                    .grow(1.0),
-            )
-            .child(
-                text(crate::i18n::tr(locale, "ui.trends.tableCurrent"))
-                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
-                    .w(199.72)
-                    .align(Align::End),
-            )
-            .child(
-                text(crate::i18n::tr(locale, "ui.trends.tablePrevious"))
-                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
-                    .w(201.05)
-                    .align(Align::End),
-            )
-            .child(
-                text(crate::i18n::tr(locale, "ui.trends.tableChange"))
-                    .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
-                    .w(183.05)
-                    .align(Align::End),
-            ),
+            .child(sort_header(
+                TrendSortKey::Category,
+                "category",
+                crate::i18n::tr(locale, "ui.trends.tableCategory").into(),
+                None,
+                false,
+                state,
+                t,
+            ))
+            .child(sort_header(
+                TrendSortKey::Current,
+                "current",
+                crate::i18n::tr(locale, "ui.trends.tableCurrent").into(),
+                Some(199.72),
+                true,
+                state,
+                t,
+            ))
+            .child(sort_header(
+                TrendSortKey::Previous,
+                "previous",
+                crate::i18n::tr(locale, "ui.trends.tablePrevious").into(),
+                Some(201.05),
+                true,
+                state,
+                t,
+            ))
+            .child(sort_header(
+                TrendSortKey::Delta,
+                "delta",
+                crate::i18n::tr(locale, "ui.trends.tableChange").into(),
+                Some(183.05),
+                true,
+                state,
+                t,
+            )),
     );
     for (path, _color, cur, prev, delta) in rows {
         table = table.child(
@@ -1186,7 +1300,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .color(t.text)
             .mt(24.0),
     );
-    root = root.child(trends_table(&current, &previous, &locale, t));
+    root = root.child(trends_table(state, &current, &previous, &locale, t));
     root
 }
 
@@ -1218,5 +1332,70 @@ mod tests {
             busiest_day(&[(first, low), (second, high)]),
             Some((second, 121.0))
         );
+    }
+    fn category_row_order(rt: &rune::Runtime<AppState>) -> Vec<String> {
+        let mut rows = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| {
+                let text = element.text?;
+                ["Alpha", "Beta", "Zed"]
+                    .contains(&text.as_str())
+                    .then_some((element.rect[1], text))
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, text)| text).collect()
+    }
+
+    fn sorting_fixture() -> (PeriodBucket, PeriodBucket) {
+        let mut current = PeriodBucket::default();
+        for (name, seconds) in [("Zed", 1000.0), ("Alpha", 500.0)] {
+            current
+                .by_category
+                .insert(name.into(), (vec![name.into()], rgb(0, 0, 0), seconds));
+        }
+        let mut previous = PeriodBucket::default();
+        previous
+            .by_category
+            .insert("Beta".into(), (vec!["Beta".into()], rgb(0, 0, 0), 400.0));
+        (current, previous)
+    }
+
+    fn sorting_view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+        let (current, previous) = sorting_fixture();
+        trends_table(
+            &s.pages.trends,
+            &current,
+            &previous,
+            "en",
+            crate::theme::theme(false),
+        )
+    }
+
+    #[test]
+    fn trends_table_headers_sort_like_bootstrapvue() {
+        let app = AppState::new("http://server".into());
+        let mut rt =
+            rune::Runtime::new(app, sorting_view, (900.0, 500.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(category_row_order(&rt), vec!["Zed", "Alpha", "Beta"]);
+
+        rt.click("trends-sort-category");
+        rt.frame(0.016);
+        assert_eq!(category_row_order(&rt), vec!["Alpha", "Beta", "Zed"]);
+        assert_eq!(rt.state.pages.trends.sort_key, TrendSortKey::Category);
+        assert!(!rt.state.pages.trends.sort_desc);
+
+        rt.click("trends-sort-category");
+        rt.frame(0.016);
+        assert_eq!(category_row_order(&rt), vec!["Zed", "Beta", "Alpha"]);
+        assert!(rt.state.pages.trends.sort_desc);
+
+        rt.click("trends-sort-current");
+        rt.frame(0.016);
+        assert_eq!(category_row_order(&rt), vec!["Beta", "Alpha", "Zed"]);
+        assert_eq!(rt.state.pages.trends.sort_key, TrendSortKey::Current);
+        assert!(!rt.state.pages.trends.sort_desc);
     }
 }

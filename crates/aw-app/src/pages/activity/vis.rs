@@ -3518,7 +3518,6 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
         let view_id = view.id.clone();
         let view_for_rename = view.id.clone();
         let view_for_cancel = view.id.clone();
-        let view_for_restore = view.id.clone();
         let view_for_live = view_for_rename.clone();
         let name_input = el()
             .key(format!("view-rename-{}-box", view.id))
