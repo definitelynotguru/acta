@@ -572,7 +572,7 @@ fn stacked_barchart(
     _t: AwTheme,
 ) -> El {
     const H: f32 = 100.0;
-    const TOP: f32 = 0.0;
+    const TOP: f32 = 10.0;
     const PLOT_H: f32 = 61.0;
     const LEFT: f32 = 21.0;
     let width = width.max(360.0);
