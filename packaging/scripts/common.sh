@@ -15,6 +15,29 @@ die() {
     exit 1
 }
 
+select_python() {
+    if [[ -n "${PYTHON:-}" ]]; then
+        printf '%s' "$PYTHON"
+        return 0
+    fi
+    local candidate
+    for candidate in python3 python py; do
+        if command -v "$candidate" >/dev/null 2>&1 \
+            && "$candidate" -c 'import sys; raise SystemExit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+            command -v "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+python_exec() {
+    if [[ -z "${PYTHON_BIN:-}" ]]; then
+        PYTHON_BIN="$(select_python)" || die "Python 3 is required for packaging (tried PYTHON, python3, python, py)"
+    fi
+    "$PYTHON_BIN" "$@"
+}
+
 host_platform() {
     local platform
     platform="$(uname | tr '[:upper:]' '[:lower:]')"

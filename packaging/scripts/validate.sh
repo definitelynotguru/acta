@@ -5,6 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGING_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
 
 fail() {
     echo "packaging validation failed: $*" >&2
@@ -46,7 +48,7 @@ while IFS= read -r -d '' script; do
     bash -n "$script"
 done < <(find "$PACKAGING_DIR/scripts" "$PACKAGING_DIR/tests" -type f -name '*.sh' -print0)
 
-python3 - "$PACKAGING_DIR/scripts" <<'PY'
+python_exec - "$PACKAGING_DIR/scripts" <<'PY'
 import pathlib
 import sys
 for path in sorted(pathlib.Path(sys.argv[1]).glob("*.py")):
@@ -58,7 +60,7 @@ if command -v plutil >/dev/null 2>&1; then
     plutil -lint "$PACKAGING_DIR/macos/app-entitlements.plist" >/dev/null
     plutil -lint "$PACKAGING_DIR/macos/helper-entitlements.plist" >/dev/null
 else
-    python3 - "$PACKAGING_DIR" <<'PY'
+    python_exec - "$PACKAGING_DIR" <<'PY'
 import plistlib
 import pathlib
 import sys

@@ -33,6 +33,7 @@ pub struct EmbeddedServer {
     /// Cloneable worker handle for settings fields that aw-tauri writes
     /// transactionally inside the server process rather than through REST.
     pub datastore: aw_datastore::Datastore,
+    reader: Option<aw_datastore::Datastore>,
     /// Authentication key configured for the embedded server, when enabled.
     /// Callers must not log or display it; it is only used to bootstrap local clients.
     pub api_key: Option<String>,
@@ -67,6 +68,14 @@ impl EmbeddedServer {
                 .join()
                 .map_err(|_| "embedded server thread panicked".to_string())?;
         }
+        // Close the reader before the writer so it cannot pin an old WAL
+        // snapshot during the writer's final checkpoint. Explicit Close
+        // responses also prevent the datastore workers from logging a
+        // spurious RecvError when their request senders are dropped.
+        if let Some(reader) = &self.reader {
+            reader.close();
+        }
+        self.datastore.close();
         Ok(())
     }
 }
@@ -144,6 +153,7 @@ pub fn spawn_embedded_controlled(
     let datastore_handle = datastore.clone();
 
     let reader = aw_datastore::Datastore::open_reader(db_path).ok();
+    let reader_handle = reader.clone();
     let mut server_state = endpoints::ServerState::new(
         datastore,
         endpoints::AssetResolver::new(None),
@@ -195,6 +205,7 @@ pub fn spawn_embedded_controlled(
     Ok(EmbeddedServer {
         url: format!("http://{authority}"),
         datastore: datastore_handle,
+        reader: reader_handle,
         api_key,
         shutdown: shutdown_notify,
         thread: Some(thread),

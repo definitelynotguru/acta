@@ -609,6 +609,7 @@ async fn main() -> Result<(), rocket::Error> {
     // Rocket owns the server state; keep a handle so the DB can be closed
     // (final commit + WAL checkpoint) after a graceful shutdown.
     let datastore_handle = datastore.clone();
+    let reader_handle = reader.clone();
     let server_state = endpoints::ServerState {
         reader,
         query_cache_enabled: config.query_cache,
@@ -649,6 +650,11 @@ async fn main() -> Result<(), rocket::Error> {
     // Commit the open batch and checkpoint the WAL before exiting. Otherwise
     // the worker only notices the dropped handles (logging a spurious
     // "DB worker quitting" ERROR) and commits in a race with process exit.
+    // Close the reader first so it cannot pin an old WAL snapshot during the
+    // writer's shutdown checkpoint.
+    if let Some(reader) = reader_handle {
+        reader.close();
+    }
     datastore_handle.close();
     launched?;
 

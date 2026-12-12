@@ -13,7 +13,61 @@ use privacy::compile_privacy_rules;
 use std::collections::HashSet;
 #[cfg(target_os = "macos")]
 use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn install_interrupt_handler() {
+    use std::ffi::c_int;
+
+    extern "C" fn handle_sigint(_signal: c_int) {
+        INTERRUPTED.store(true, Ordering::SeqCst);
+    }
+
+    type SignalHandler = extern "C" fn(c_int);
+    unsafe extern "C" {
+        fn signal(signum: c_int, handler: SignalHandler) -> usize;
+    }
+
+    const SIGINT: c_int = 2;
+    unsafe {
+        signal(SIGINT, handle_sigint);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_interrupt_handler() {
+    type HandlerRoutine = extern "system" fn(u32) -> i32;
+
+    extern "system" fn handle_console_ctrl(ctrl_type: u32) -> i32 {
+        const CTRL_C_EVENT: u32 = 0;
+        const CTRL_BREAK_EVENT: u32 = 1;
+        if ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+            1
+        } else {
+            0
+        }
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<HandlerRoutine>, add: i32) -> i32;
+    }
+
+    unsafe {
+        SetConsoleCtrlHandler(Some(handle_console_ctrl), 1);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_interrupt_handler() {}
 use transform::{compile_exclusion_pattern, transform_window};
 
 #[derive(Parser, Debug)]
@@ -186,6 +240,18 @@ fn sleep_xconn_backoff_with_parent_checks(mut seconds: f64) -> bool {
         }
     }
     parent_died()
+}
+
+fn sleep_with_interrupt_checks(mut seconds: f64) -> bool {
+    while seconds > 0.0 {
+        let chunk = seconds.min(1.0);
+        sleep(std::time::Duration::from_secs_f64(chunk));
+        seconds -= chunk;
+        if interrupted() {
+            return true;
+        }
+    }
+    interrupted()
 }
 
 #[cfg(target_os = "linux")]
@@ -419,6 +485,10 @@ fn heartbeat_loop(
     let mut heartbeat_chain = HeartbeatChainState::default();
 
     loop {
+        if interrupted() {
+            eprintln!("aw-watcher-window stopped by keyboard interrupt");
+            break;
+        }
         if parent_died() {
             eprintln!("window-watcher stopped because parent process died");
             break;
@@ -522,7 +592,10 @@ fn heartbeat_loop(
             }
         }
 
-        sleep(std::time::Duration::from_secs_f64(poll_time));
+        if sleep_with_interrupt_checks(poll_time) {
+            eprintln!("aw-watcher-window stopped by keyboard interrupt");
+            break;
+        }
     }
 }
 
@@ -556,6 +629,8 @@ fn run() -> Result<(), String> {
         }
         background_ensure_permissions();
     }
+
+    install_interrupt_handler();
 
     let macos_swift_mode = cfg!(target_os = "macos") && settings.strategy == "swift";
     // In the Python watcher the swift helper receives raw patterns and compiles

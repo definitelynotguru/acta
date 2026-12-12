@@ -96,7 +96,7 @@ if (( ${#linux_package_formats[@]} > 0 )); then
     esac
     package_version="${VERSION%-research}"
     formats_csv="$(IFS=,; printf '%s' "${linux_package_formats[*]}")"
-    python3 "$(packaging_dir)/scripts/build_linux_packages.py" \
+    python_exec "$(packaging_dir)/scripts/build_linux_packages.py" \
         --appdir "$APPDIR" \
         --version "$package_version" \
         --arch "$ARCH" \

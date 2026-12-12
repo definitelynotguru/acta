@@ -30,7 +30,7 @@ copy_required_binary aw-watcher-window .exe "$STAGE"
 copy_required_binary aw-watcher-input .exe "$STAGE"
 copy_licenses "$STAGE/licenses"
 copy_icon_png "$STAGE/assets/activitywatch.png"
-python3 "$SCRIPT_DIR/png_to_ico.py" \
+python_exec "$SCRIPT_DIR/png_to_ico.py" \
     "$(packaging_dir)/assets/activitywatch.png" \
     "$STAGE/assets/activitywatch.ico"
 ISS_DIST_DIR="$DIST_DIR"
@@ -38,7 +38,7 @@ if command -v cygpath >/dev/null 2>&1; then
     # Inno expects native Windows paths even when this script runs in Git Bash.
     ISS_DIST_DIR="$(cygpath -w "$DIST_DIR")"
 fi
-python3 "$SCRIPT_DIR/render_template.py" \
+python_exec "$SCRIPT_DIR/render_template.py" \
     "$(packaging_dir)/windows/activitywatch-setup.iss" \
     "$DIST_DIR/activitywatch-setup.iss" \
     DIST_DIR="$ISS_DIST_DIR"
@@ -48,7 +48,7 @@ patch_subsystem_if_pe() {
     # Fixture layout tests use placeholder bytes. Real cargo PE output starts
     # with MZ; only patch real PE files so cross-layout composition stays testable.
     if [[ $(dd if="$binary" bs=2 count=1 2>/dev/null) == "MZ" ]]; then
-        python3 "$SCRIPT_DIR/pe_subsystem.py" "$binary" windows
+        python_exec "$SCRIPT_DIR/pe_subsystem.py" "$binary" windows
     else
         echo "note: skipping subsystem patch for non-PE fixture/file: $binary" >&2
     fi
@@ -77,22 +77,14 @@ if [[ "${AW_PACKAGE_ARCHIVE:-1}" == "1" ]]; then
         (cd "$DIST_DIR" && 7z a "$ARCHIVE" activitywatch >/dev/null)
     elif command -v zip >/dev/null 2>&1; then
         (cd "$DIST_DIR" && zip -qr "$ARCHIVE" activitywatch)
-    elif command -v python3 >/dev/null 2>&1; then
+    else
         DIST_NATIVE="$DIST_DIR"
         ARCHIVE_NATIVE="$ARCHIVE"
         if command -v cygpath >/dev/null 2>&1; then
             DIST_NATIVE="$(cygpath -w "$DIST_DIR")"
             ARCHIVE_NATIVE="$(cygpath -w "$ARCHIVE")"
         fi
-        python3 "$SCRIPT_DIR/zip_directory.py" "$DIST_NATIVE" activitywatch "$ARCHIVE_NATIVE"
-    elif command -v powershell.exe >/dev/null 2>&1; then
-        ARCHIVE_NATIVE="$ARCHIVE"
-        if command -v cygpath >/dev/null 2>&1; then
-            ARCHIVE_NATIVE="$(cygpath -w "$ARCHIVE")"
-        fi
-        (cd "$DIST_DIR" && powershell.exe -NoProfile -Command "Compress-Archive -Path activitywatch -DestinationPath '$ARCHIVE_NATIVE' -Force")
-    else
-        echo "note: no zip archiver found; staged directory is still complete" >&2
+        python_exec "$SCRIPT_DIR/zip_directory.py" "$DIST_NATIVE" activitywatch "$ARCHIVE_NATIVE"
     fi
     [[ -f "$ARCHIVE" ]] && echo "archive: $ARCHIVE"
 fi

@@ -5,6 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGING_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=../scripts/common.sh
+source "$PACKAGING_DIR/scripts/common.sh"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -33,7 +35,7 @@ name=@APP_NAME@
 version=@VERSION@
 literal=%%
 EOF
-python3 "$PACKAGING_DIR/scripts/render_template.py" \
+python_exec "$PACKAGING_DIR/scripts/render_template.py" \
     "$TMP_ROOT/template.in" \
     "$TMP_ROOT/template.out" \
     APP_NAME=ActivityWatch \
@@ -45,7 +47,7 @@ assert_contains "$TMP_ROOT/template.out" "literal=%%"
 # PE subsystem patching is a byte-exact packaging seam used when editbin is not
 # available for MinGW cross-builds. Build a minimal in-memory PE32+ header and
 # verify that exactly the documented subsystem field changes.
-python3 - "$PACKAGING_DIR/scripts/pe_subsystem.py" "$TMP_ROOT/fixture.exe" <<'PY'
+python_exec - "$PACKAGING_DIR/scripts/pe_subsystem.py" "$TMP_ROOT/fixture.exe" <<'PY'
 import pathlib
 import struct
 import subprocess
@@ -112,7 +114,7 @@ assert_contains "$APP/Contents/Info.plist" "<string>aw-app</string>"
 assert_contains "$APP/Contents/Info.plist" "<string>net.activitywatch.ActivityWatch</string>"
 assert_contains "$APP/Contents/Info.plist" "<key>LSUIElement</key>"
 assert_contains "$APP/Contents/Info.plist" "<key>NSAppleEventsUsageDescription</key>"
-python3 - "$APP/Contents/Info.plist" <<'PY'
+python_exec - "$APP/Contents/Info.plist" <<'PY'
 import plistlib
 import sys
 with open(sys.argv[1], "rb") as handle:
@@ -151,7 +153,7 @@ DEB_PACKAGE="$AW_DIST_DIR/linux/activitywatch-rune-9.9.9-test-linux-x86_64-deb.d
 RPM_PACKAGE="$AW_DIST_DIR/linux/activitywatch-rune-9.9.9-test-linux-x86_64-rpm.rpm"
 assert_file "$DEB_PACKAGE"
 assert_file "$RPM_PACKAGE"
-python3 - "$DEB_PACKAGE" "$RPM_PACKAGE" <<'PY'
+python_exec - "$DEB_PACKAGE" "$RPM_PACKAGE" <<'PY'
 import gzip
 import io
 import struct
@@ -242,14 +244,14 @@ for artifact in \
     fi
     printf 'fixture-signature\n' > "$UPDATER_FIXTURES/$artifact.sig"
 done
-python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+python_exec "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --version v0.14.0b5 \
     --notes "fixture notes" \
     --repo example/activitywatch-rune \
     --tag v0.14.0b5 \
     --dist "$UPDATER_FIXTURES" \
     --output "$TMP_ROOT/latest.json" >/dev/null
-python3 - "$TMP_ROOT/latest.json" <<'PY'
+python_exec - "$TMP_ROOT/latest.json" <<'PY'
 import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -263,14 +265,14 @@ assert platforms["windows-x86_64"]["url"].endswith(
     "/v0.14.0b5/activitywatch-rune-0.14.0b5-windows-x86_64.nsis.zip"
 )
 PY
-python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+python_exec "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --version v0.14.0b5 \
     --notes "research fixture notes" \
     --repo example/activitywatch-rune \
     --tag v0.14.0b5-research \
     --dist "$UPDATER_FIXTURES" \
     --output "$TMP_ROOT/latest-research.json" >/dev/null
-python3 - "$TMP_ROOT/latest-research.json" <<'PY'
+python_exec - "$TMP_ROOT/latest-research.json" <<'PY'
 import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -288,7 +290,7 @@ PY
 BAD_UPDATER_FIXTURES="$TMP_ROOT/bad-updater-fixtures"
 mkdir -p "$BAD_UPDATER_FIXTURES"
 printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.app.tar.gz.sig"
-if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+if python_exec "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --version v0.14.0b5 --notes fixture --repo example/activitywatch-rune \
     --tag v0.14.0b5 --dist "$BAD_UPDATER_FIXTURES" \
     --output "$TMP_ROOT/orphan.json" >/dev/null 2>&1; then
@@ -297,7 +299,7 @@ fi
 rm -f "${BAD_UPDATER_FIXTURES:?}"/*
 printf 'not a macOS app tarball\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.dmg"
 printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.dmg.sig"
-if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+if python_exec "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --version v0.14.0b5 --notes fixture --repo example/activitywatch-rune \
     --tag v0.14.0b5 --dist "$BAD_UPDATER_FIXTURES" \
     --output "$TMP_ROOT/wrong-family.json" >/dev/null 2>&1; then
@@ -306,7 +308,7 @@ fi
 rm -f "${BAD_UPDATER_FIXTURES:?}"/*
 : > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb"
 printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb.sig"
-if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+if python_exec "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --version v0.14.0b5 --notes fixture --repo example/activitywatch-rune \
     --tag v0.14.0b5 --dist "$BAD_UPDATER_FIXTURES" \
     --output "$TMP_ROOT/empty-artifact.json" >/dev/null 2>&1; then
@@ -319,7 +321,7 @@ fi
 # equal-precedence content conflicts (including build metadata changes).
 RESEARCH_FIXTURE="$TMP_ROOT/research-feed-fixture"
 mkdir -p "$RESEARCH_FIXTURE"
-python3 - "$PACKAGING_DIR/scripts/publish_research_feed.py" "$RESEARCH_FIXTURE" <<'PY'
+python_exec - "$PACKAGING_DIR/scripts/publish_research_feed.py" "$RESEARCH_FIXTURE" <<'PY'
 import importlib.util
 import json
 from pathlib import Path
@@ -408,7 +410,7 @@ PY
 # exists only to exercise the packaging pipeline without network or key material.
 UPDATER_KEYS="$TMP_ROOT/updater-keys"
 mkdir -p "$UPDATER_KEYS"
-python3 - "$UPDATER_KEYS" <<'PY'
+python_exec - "$UPDATER_KEYS" <<'PY'
 import base64
 import os
 from pathlib import Path
@@ -461,7 +463,7 @@ export TAURI_SIGNING_PRIVATE_KEY="fixture-private-key-not-a-real-secret"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
 export ACTA_TAURI_SIGNER_BIN="$MOCK_SIGNER"
 
-python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-public-key >/dev/null
+python_exec "$PACKAGING_DIR/scripts/updater_signing.py" validate-public-key >/dev/null
 
 # The signing key generator must refuse to write real keys into the repository.
 if "$PACKAGING_DIR/scripts/generate-updater-keypair.sh" "$PACKAGING_DIR" >/dev/null 2>&1; then
@@ -473,7 +475,7 @@ fi
 printf 'unsigned fixture\n' > "$TMP_ROOT/unsigned-fixture.bin"
 if (
     unset ACTA_UPDATE_PUBLIC_KEY
-    python3 "$PACKAGING_DIR/scripts/updater_signing.py" sign "$TMP_ROOT/unsigned-fixture.bin" --version 0.14.0b5
+    python_exec "$PACKAGING_DIR/scripts/updater_signing.py" sign "$TMP_ROOT/unsigned-fixture.bin" --version 0.14.0b5
 ) >/dev/null 2>&1; then
     fail "updater signing must require ACTA_UPDATE_PUBLIC_KEY"
 fi
@@ -495,7 +497,7 @@ grep -q '^Acta.app/Contents/MacOS/aw-app$' <<< "$(tar -tzf "$MAC_UPDATER" | tr -
     || fail "macOS updater archive lacks Acta.app/Contents/MacOS/aw-app"
 grep -q '^Acta.app/Contents/MacOS/aw-modules/aw-watcher-window$' <<< "$(tar -tzf "$MAC_UPDATER" | tr -d '\r')" \
     || fail "macOS updater archive lacks the window watcher"
-python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
+python_exec "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
     "$MAC_UPDATER.sig" --version 0.14.0-beta.5 --require-signed-version >/dev/null
 
 # Linux uses the upstream-compatible unsuffixed platform key for AppImage.
@@ -516,10 +518,10 @@ assert_file "$LINUX_DEB_UPDATER"
 assert_file "$LINUX_DEB_UPDATER.sig"
 assert_file "$LINUX_RPM_UPDATER"
 assert_file "$LINUX_RPM_UPDATER.sig"
-python3 "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$LINUX_DEB_UPDATER" deb >/dev/null
-python3 "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$LINUX_RPM_UPDATER" rpm >/dev/null
+python_exec "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$LINUX_DEB_UPDATER" deb >/dev/null
+python_exec "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$LINUX_RPM_UPDATER" rpm >/dev/null
 printf 'not a deb\n' > "$TMP_ROOT/not-a.deb"
-if python3 "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$TMP_ROOT/not-a.deb" deb >/dev/null 2>&1; then
+if python_exec "$PACKAGING_DIR/scripts/validate_updater_artifact.py" "$TMP_ROOT/not-a.deb" deb >/dev/null 2>&1; then
     fail "deb artifact family validation accepted non-deb bytes"
 fi
 
@@ -537,7 +539,7 @@ AW_REQUIRE_UPDATER_ARTIFACT=1 \
 WIN_UPDATER="$AW_DIST_DIR/updater/activitywatch-rune-0.14.0b5-windows-x86_64.nsis.zip"
 assert_file "$WIN_UPDATER"
 assert_file "$WIN_UPDATER.sig"
-python3 - "$WIN_UPDATER" <<'PY'
+python_exec - "$WIN_UPDATER" <<'PY'
 import sys
 import zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
@@ -547,16 +549,16 @@ PY
 # The final manifest consumes only signed artifacts and every signature must
 # have the outer base64 Tauri envelope, minisign packet lengths, signed version,
 # and public-key key ID expected by release clients.
-python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
+python_exec "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --version v0.14.0b5 \
     --notes "signed fixture notes" \
     --repo example/activitywatch-rune \
     --tag v0.14.0b5 \
     --dist "$AW_DIST_DIR/updater" \
     --output "$TMP_ROOT/signed-latest.json" >/dev/null
-python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-manifest \
+python_exec "$PACKAGING_DIR/scripts/updater_signing.py" validate-manifest \
     "$TMP_ROOT/signed-latest.json" >/dev/null
-python3 - "$TMP_ROOT/signed-latest.json" <<'PY'
+python_exec - "$TMP_ROOT/signed-latest.json" <<'PY'
 import json
 import sys
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -576,7 +578,7 @@ PY
 
 # Negative controls: a truncated envelope and a key-ID mismatch are rejected.
 cp "$MAC_UPDATER.sig" "$TMP_ROOT/truncated.sig"
-python3 - "$TMP_ROOT/truncated.sig" <<'PY'
+python_exec - "$TMP_ROOT/truncated.sig" <<'PY'
 import base64
 import sys
 path = sys.argv[1]
@@ -586,12 +588,12 @@ lines = raw.splitlines()
 lines[1] = base64.b64encode(b"ED" + bytes.fromhex("0011223344556677") + b"short").decode()
 open(path, "w", encoding="utf-8").write(base64.b64encode("\n".join(lines).encode()).decode() + "\n")
 PY
-if python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
+if python_exec "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
     "$TMP_ROOT/truncated.sig" --version 0.14.0-beta.5 >/dev/null 2>&1; then
     fail "truncated updater signature envelope was accepted"
 fi
 
-python3 - "$UPDATER_KEYS/wrong-public-key.txt" <<'PY'
+python_exec - "$UPDATER_KEYS/wrong-public-key.txt" <<'PY'
 import base64
 import sys
 key_id = bytes.fromhex("8899aabbccddeeff")
@@ -602,7 +604,7 @@ PY
 if (
     ACTA_UPDATE_PUBLIC_KEY="$(tr -d '\n' < "$UPDATER_KEYS/wrong-public-key.txt")"
     export ACTA_UPDATE_PUBLIC_KEY
-    python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
+    python_exec "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
         "$MAC_UPDATER.sig" --version 0.14.0-beta.5
 ) >/dev/null 2>&1; then
     fail "updater signature with a mismatched key ID was accepted"

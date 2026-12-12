@@ -69,7 +69,7 @@ if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
     rm -rf "$ICONSET"
 fi
 
-python3 "$SCRIPT_DIR/render_template.py" \
+python_exec "$SCRIPT_DIR/render_template.py" \
     "$(packaging_dir)/macos/Info.plist.in" \
     "$APP_DIR/Contents/Info.plist" \
     APP_NAME="$APP_NAME" \
