@@ -12,8 +12,8 @@ use crate::theme::{AwTheme, rgb};
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, button, help_text, localized_duration, outline_button, save_text_file_localized,
-    select_menu, small_heading, table_header, table_row,
+    alert, download_button, help_text, localized_duration, save_text_file_localized,
+    select_menu_fill, select_menu_fill_md, small_heading, sync_button, table_header, table_row,
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -44,6 +44,9 @@ pub struct State {
     /// the query, exactly like upstream.
     pub selected_categories: Vec<Vec<String>>,
     pub break_minutes: i64,
+    /// Measured width of the flexible native range input. The initial value is
+    /// the desktop Bootstrap width; layout updates it for narrower windows.
+    break_slider_width: f32,
     pub date_range: usize,
     rows: Vec<DayRow>,
     error: String,
@@ -62,6 +65,7 @@ impl Default for State {
             hosts_initialized: false,
             selected_categories: vec![vec!["Work".into()]],
             break_minutes: 5,
+            break_slider_width: 202.0,
             date_range: 0,
             rows: Vec::new(),
             error: String::new(),
@@ -355,25 +359,35 @@ fn execute_report(input: PreparedReport) -> Result<WorkReportOutput, String> {
     })
 }
 
+/// Apply upstream's mounted-page default once bucket metadata is available:
+/// select every supported host. Returning whether this frame changed state lets
+/// the central loader pump repaint as soon as asynchronously loaded buckets arrive.
+pub(crate) fn ensure_hosts_initialized(s: &mut AppState) -> bool {
+    if s.pages.work_report.hosts_initialized {
+        return false;
+    }
+    let supported = s.core_ready().map(|core| {
+        core.hostnames()
+            .into_iter()
+            .filter(|host| host_buckets(core, host).is_some())
+            .collect::<Vec<_>>()
+    });
+    let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) else {
+        return false;
+    };
+    let state = &mut s.pages.work_report;
+    state.selected_hosts = supported;
+    state.hosts_initialized = true;
+    true
+}
+
 fn calculate(s: &mut AppState) {
     // Upstream `loadData` returns immediately when a calculation is already in
     // flight. The button is disabled as well; this guard covers every other path.
     if s.pages.work_report.loading {
         return;
     }
-    if !s.pages.work_report.hosts_initialized {
-        let supported = s.core_ready().map(|core| {
-            core.hostnames()
-                .into_iter()
-                .filter(|host| host_buckets(core, host).is_some())
-                .collect::<Vec<_>>()
-        });
-        if let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) {
-            let state = &mut s.pages.work_report;
-            state.selected_hosts = supported;
-            state.hosts_initialized = true;
-        }
-    }
+    ensure_hosts_initialized(s);
     match prepare_calculation(s) {
         Ok(input) => {
             let key = input.key.clone();
@@ -526,12 +540,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row()
                 .w_full()
                 .items_start()
-                .gap(24.0)
-                .mt(8.0)
+                .gap(30.0)
+                .mt(16.0)
                 .child(
                     col()
-                        .w(190.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.workReport.hosts"),
                             t,
@@ -558,15 +574,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                             t.surface
                                         })
                                         .cursor(rune::Cursor::Pointer)
-                                        .child(
-                                            text(format!(
-                                                "{} {}",
-                                                if selected { "☑" } else { "☐" },
-                                                *host
-                                            ))
-                                            .font(type_::body())
-                                            .color(t.text),
-                                        )
+                                        .child(text(*host).font(type_::body()).color(t.text))
                                         .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
                                             let selected_hosts =
                                                 &mut s.pages.work_report.selected_hosts;
@@ -580,27 +588,32 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         }),
                                 );
                             }
-                            el().w_full()
-                                .h(70.0)
+                            col()
+                                .w_full()
+                                .h(90.75)
+                                .px(12.0)
+                                .py(6.0)
                                 .radius(4.0)
                                 .border(1.0, t.border)
                                 .fill(t.surface)
                                 .child(list)
                         })
-                        .child(help_text(
-                            crate::i18n::tr(&locale, "ui.workReport.selectDevices"),
-                            t,
-                        )),
+                        .child(
+                            help_text(crate::i18n::tr(&locale, "ui.workReport.selectDevices"), t)
+                                .mt(4.0),
+                        ),
                 )
                 .child(
                     col()
-                        .w(250.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.workReport.categories"),
                             t,
                         ))
-                        .child(select_menu(
+                        .child(select_menu_fill(
                             "work-category-select",
                             crate::i18n::tr(
                                 &locale,
@@ -610,7 +623,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     "ui.workReport.addCategory"
                                 },
                             ),
-                            250.0,
                             category_menu,
                             "",
                             t,
@@ -634,7 +646,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             },
                         ))
                         .child({
-                            let mut badges = row().gap(4.0).center_y().flex_wrap();
+                            let mut badges = row().gap(4.0).center_y().flex_wrap().mt(13.0);
                             for (index, path) in state.selected_categories.iter().enumerate() {
                                 let label = path.join(" > ");
                                 badges = badges.child(
@@ -674,50 +686,45 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             }
                             badges
                         })
-                        .child(help_text(
-                            crate::i18n::tr(&locale, "ui.workReport.subcategories"),
-                            t,
-                        )),
+                        .child(
+                            help_text(crate::i18n::tr(&locale, "ui.workReport.subcategories"), t)
+                                .mt(8.0),
+                        ),
                 )
                 .child(
                     col()
-                        .w(210.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.workReport.breakTime"),
                             t,
                         ))
                         .child(
                             row()
-                                .h(28.0)
+                                .h(24.0)
                                 .center_y()
-                                .gap(6.0)
+                                .gap(8.0)
                                 .child(
-                                    text("−")
-                                        .font(type_::body())
-                                        .color(t.text)
-                                        .key("work-break-minus")
-                                        .role("button")
-                                        .label("Decrease break time")
-                                        .focusable(true)
-                                        .focus_on_press()
-                                        .press_on_return()
-                                        .cursor(rune::Cursor::Pointer)
-                                        .px(5.0)
-                                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
-                                            s.pages.work_report.break_minutes =
-                                                (s.pages.work_report.break_minutes - 1).max(0);
-                                        }),
-                                )
-                                .child(
-                                    el().w(130.0)
-                                        .h(28.0)
+                                    el().grow(1.0)
+                                        .shrink()
+                                        .min_w(0.0)
+                                        .h(22.4)
                                         .key("work-break-slider")
                                         .role("slider")
                                         .label("Break time in minutes")
                                         .range_value(state.break_minutes as f64, 0.0, 30.0)
                                         .focusable(true)
                                         .focus_on_press()
+                                        .on_drawn_layout(|s: &mut AppState, rect| {
+                                            if (s.pages.work_report.break_slider_width - rect[2])
+                                                .abs()
+                                                > 0.1
+                                            {
+                                                s.pages.work_report.break_slider_width = rect[2];
+                                            }
+                                        })
                                         .on_step(|s: &mut AppState, steps, _tx: &mut rune::Tx| {
                                             s.pages.work_report.break_minutes =
                                                 (s.pages.work_report.break_minutes + steps as i64)
@@ -730,58 +737,45 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                             },
                                         )
                                         .child(
-                                            el().absolute(0.0, 12.0)
-                                                .size(130.0, 4.0)
+                                            el().absolute(0.0, 9.0)
+                                                .w_full()
+                                                .h(4.0)
                                                 .radius(2.0)
                                                 .fill(rgb(210, 210, 210)),
                                         )
                                         .child({
-                                            let x = 130.0
+                                            let x = state.break_slider_width
                                                 * (state.break_minutes.clamp(0, 30) as f32 / 30.0)
                                                 - 8.0;
-                                            el().absolute(x.max(0.0), 6.0)
+                                            el().absolute(x.max(0.0), 3.0)
                                                 .size(16.0, 16.0)
                                                 .radius(8.0)
                                                 .fill(t.primary)
                                         }),
                                 )
                                 .child(
-                                    text("+")
-                                        .font(type_::body())
-                                        .color(t.text)
-                                        .key("work-break-plus")
-                                        .role("button")
-                                        .label("Increase break time")
-                                        .focusable(true)
-                                        .focus_on_press()
-                                        .press_on_return()
-                                        .cursor(rune::Cursor::Pointer)
-                                        .px(5.0)
-                                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
-                                            s.pages.work_report.break_minutes =
-                                                (s.pages.work_report.break_minutes + 1).min(30);
-                                        }),
-                                )
-                                .child(
                                     text(format!("{} min", state.break_minutes))
                                         .font(type_::label())
-                                        .color(t.text),
+                                        .color(t.text)
+                                        .w(40.0),
                                 ),
                         )
-                        .child(help_text(
-                            crate::i18n::tr(&locale, "ui.workReport.breakHelp"),
-                            t,
-                        )),
+                        .child(
+                            help_text(crate::i18n::tr(&locale, "ui.workReport.breakHelp"), t)
+                                .mt(4.0),
+                        ),
                 )
                 .child(
                     col()
-                        .w(200.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.workReport.dateRange"),
                             t,
                         ))
-                        .child(select_menu(
+                        .child(select_menu_fill_md(
                             "work-range-select",
                             [
                                 crate::i18n::tr(&locale, "common.last7d"),
@@ -789,7 +783,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 crate::i18n::tr(&locale, "common.thisWeek"),
                                 crate::i18n::tr(&locale, "common.thisMonth"),
                             ][state.date_range.min(3)],
-                            200.0,
                             vec![
                                 ("0".into(), crate::i18n::tr(&locale, "common.last7d").into()),
                                 (
@@ -819,20 +812,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             row()
                 .gap(8.0)
-                .mt(12.0)
-                .child(button(
+                .mt(24.0)
+                .child(sync_button(
                     "work-calculate",
-                    format!("⟳ {}", crate::i18n::tr(&locale, "ui.workReport.calculate")),
-                    t.primary,
-                    !loading,
+                    crate::i18n::tr(&locale, "ui.workReport.calculate"),
                     t,
+                    !loading,
                     |s: &mut AppState, _tx| calculate(s),
                 ))
-                .child(outline_button(
+                .child(download_button(
                     "work-export-csv",
-                    format!("⇩ {}", crate::i18n::tr(&locale, "ui.workReport.exportCsv")),
+                    crate::i18n::tr(&locale, "ui.workReport.exportCsv"),
                     !rows.is_empty(),
-                    t,
                     move |_s, tx| {
                         save_text_file_localized(
                             tx,
@@ -843,11 +834,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         )
                     },
                 ))
-                .child(outline_button(
+                .child(download_button(
                     "work-export-json",
-                    format!("⇩ {} JSON", crate::i18n::tr(&locale, "common.export")),
+                    format!("{} JSON", crate::i18n::tr(&locale, "common.export")),
                     !rows.is_empty(),
-                    t,
                     move |_s, tx| {
                         save_text_file_localized(
                             tx,
@@ -1051,6 +1041,87 @@ mod tests {
         }
         apply_result(&mut app, key, Ok(output(Vec::new())));
         assert!(app.pages.work_report.rows.is_empty());
+    }
+
+    #[test]
+    fn supported_hosts_initialize_after_core_data_arrives() {
+        let mut app = crate::AppState::new("http://server".into());
+        assert!(!super::ensure_hosts_initialized(&mut app));
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        assert!(super::ensure_hosts_initialized(&mut app));
+        assert_eq!(app.pages.work_report.selected_hosts, vec!["oracle-host"]);
+        assert!(app.pages.work_report.hosts_initialized);
+    }
+
+    #[test]
+    fn controls_match_upstream_native_layout_and_icons() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.work_report.hosts_initialized = true;
+        app.pages.work_report.selected_hosts = vec!["oracle-host".into()];
+        app.route = crate::Route::WorkReport;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| crate::view(s, cx),
+            (1280.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let elements = rt.elements();
+        let rect = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        };
+        for (key, expected) in [
+            ("work-host-0", [107.0, 175.6, 226.0, 24.0]),
+            ("work-category-select", [375.0, 169.6, 250.0, 31.0]),
+            ("work-break-slider", [655.0, 170.4, 202.0, 22.4]),
+            ("work-range-select", [935.0, 169.6, 250.0, 38.0]),
+            ("work-calculate", [95.0, 344.6, 197.33, 38.0]),
+        ] {
+            let actual = rect(key);
+            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                // Button width is font-metric dependent across headless/GPU text
+                // stacks; its upstream position and height are the stable contract.
+                if key == "work-calculate" && index == 2 {
+                    continue;
+                }
+                assert!(
+                    (actual - expected).abs() < 0.6,
+                    "{key} rect {actual:?} != {expected:?}",
+                    actual = actual,
+                    expected = expected
+                );
+            }
+        }
+        assert!(
+            elements
+                .iter()
+                .all(|element| element.key.as_deref() != Some("work-break-minus")
+                    && element.key.as_deref() != Some("work-break-plus")),
+            "upstream's range input has no separate minus/plus buttons"
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.text.as_deref() == Some("oracle-host")),
+            "native multi-select options do not include checkbox glyphs: {:?}",
+            elements
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .filter(|text| text.contains("oracle-host"))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.text.as_deref() == Some("Calculate Work Time")),
+            "the sync icon is vector chrome, not text pasted into the label"
+        );
     }
 
     #[test]

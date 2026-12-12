@@ -812,6 +812,16 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if matches!(s.route, Route::WorkReport)
+        && crate::pages::work_report::ensure_hosts_initialized(s)
+    {
+        tx.instant();
+        changed = true;
+    }
+    if matches!(s.route, Route::Billing) && crate::pages::billing::ensure_hosts_initialized(s) {
+        tx.instant();
+        changed = true;
+    }
     if let Some((request, result)) = s.pages.buckets.export_loader.take() {
         crate::pages::buckets::apply_export_answer(s, request, result, tx);
         tx.instant();

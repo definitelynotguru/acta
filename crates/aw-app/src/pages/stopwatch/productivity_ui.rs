@@ -2,12 +2,123 @@ use crate::theme::awtype as type_;
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, El, FileDialogOptions, PopupMenu, TextEdit, Tx, col, el, hairline, row, spacer,
-    text, text_input,
+    Color, Cursor, El, FileDialogOptions, Icon, PopupMenu, TextEdit, Tx, col, el, hairline, icon,
+    row, spacer, text, text_input,
 };
 
 use crate::AppState;
 use crate::theme::AwTheme;
+
+/// Font Awesome's sync glyph used by upstream report-generation buttons.
+pub static SYNC_ICON: Icon = Icon::svg(
+    "productivity-sync",
+    r#"<svg viewBox="0 0 512 512"><path fill="currentColor" d="M440.6 12.6c0-0.2 0-0.4 0-0.6 0-6.6 5.4-12 12-12h47.4c6.6 0 12 5.4 12 12v200.3c0 6.6-5.4 12-12 12h-200.2c-6.6 0-12-5.4-12-12v-47.4 0c0-6.6 5.4-12 12-12 0.2 0 0.4 0 0.6 0l101.5 4.9c-28.9-42.9-94.3-77.8-146-77.8-76.5 0-153.1 60.3-171 134.7-1.2 5.1-6.4 9.3-11.7 9.3h-49c-6.6 0-12-5.4-12-12 0-0.6 0.1-1.6 0.2-2.2 21.6-114.9 122.4-201.8 243.5-201.8h0.3c63.2 0 147.7 39.1 188.5 87.3zM255.8 432c76.5 0 153.1-60.4 171-134.7 1.2-5.1 6.4-9.3 11.7-9.3h49c6.6 0 12 5.4 12 12 0 0.6-0.1 1.6-0.2 2.2-21.6 114.9-122.4 201.8-243.6 201.8h-0.2c-63.1 0-147.5-39.1-188.4-87.2l4.1 82.6c0 0.2 0 0.4 0 0.6 0 6.6-5.4 12-12 12h0-47.3c-6.6 0-12-5.4-12-12v-200.3c0-6.6 5.4-12 12-12h200.2c6.6 0 12 5.4 12 12v47.4 0c0 6.6-5.4 12-12 12-0.2 0-0.4 0-0.6 0l-101.8-4.9c28.8 42.9 94.1 77.8 145.8 77.8h0.2z"/></svg>"#,
+);
+
+/// Font Awesome's download glyph used by upstream export buttons.
+pub static DOWNLOAD_ICON: Icon = Icon::svg(
+    "productivity-download",
+    r#"<svg viewBox="0 0 512 512"><path fill="currentColor" d="M216 0h80c13.3 0 24 10.7 24 24v168h87.7c17.8 0 26.7 21.5 14.1 34.1l-152.1 152.2c-7.5 7.5-19.8 7.5-27.3 0l-152.3-152.2c-12.6-12.6-3.7-34.1 14.1-34.1h87.8v-168c0-13.3 10.7-24 24-24zM512 376v112c0 13.3-10.7 24-24 24h-464c-13.3 0-24-10.7-24-24v-112c0-13.3 10.7-24 24-24h146.7l49 49c20.1 20.1 52.5 20.1 72.6 0l49-49h146.7c13.3 0 24 10.7 24 24zM388 464c0-11-9-20-20-20s-20 9-20 20 9 20 20 20 20-9 20-20zM452 464c0-11-9-20-20-20s-20 9-20 20 9 20 20 20 20-9 20-20z"/></svg>"#,
+);
+
+fn opacity(color: Color, alpha: f32) -> Color {
+    Color {
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: color.a * alpha,
+    }
+}
+
+fn icon_button_impl(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    glyph: &'static Icon,
+    fill: Option<Color>,
+    foreground: Color,
+    border: Color,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let key = key.into();
+    let label = label.into();
+    let alpha = if enabled { 1.0 } else { 0.65 };
+    let mut content = row()
+        .center_y()
+        .gap(6.0)
+        .child(icon(glyph, 16.0).color(opacity(foreground, alpha)))
+        .child(
+            text(label.clone())
+                .font(type_::body())
+                .color(opacity(foreground, alpha)),
+        );
+    content = content.center();
+    let mut e = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .h(38.0)
+        .px(12.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, opacity(border, alpha))
+        .border_layout()
+        .child(content);
+    if let Some(fill) = fill {
+        e = e.fill(opacity(fill, alpha));
+    }
+    if enabled {
+        e = e.focus_on_press().press_on_return().on_press(on_press);
+    }
+    e
+}
+
+/// Primary report-generation button: upstream `b-button variant="primary"`
+/// containing vue-awesome's sync icon.
+pub fn sync_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    t: AwTheme,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    icon_button_impl(
+        key,
+        label,
+        &SYNC_ICON,
+        Some(t.primary),
+        Color::WHITE,
+        t.primary,
+        enabled,
+        on_press,
+    )
+}
+
+/// Outline-secondary export button containing vue-awesome's download icon.
+pub fn download_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let secondary = rgb(108, 117, 125);
+    icon_button_impl(
+        key,
+        label,
+        &DOWNLOAD_ICON,
+        None,
+        secondary,
+        secondary,
+        enabled,
+        on_press,
+    )
+}
 
 pub fn button(
     key: impl Into<String>,
@@ -114,6 +225,39 @@ pub fn input(
         .placeholder(placeholder, t.text_muted)
         .single_line()
         .w(width)
+        .h(38.0)
+        .px(12.0)
+        .py(7.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .radius(4.0)
+        .on_edit(access)
+}
+
+pub fn input_fill(
+    key: &'static str,
+    edit: &TextEdit,
+    placeholder: &'static str,
+    t: AwTheme,
+    access: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
+) -> El {
+    let fallback_label;
+    let accessible_label = if placeholder.is_empty() {
+        fallback_label = key.replace('-', " ");
+        fallback_label.as_str()
+    } else {
+        placeholder
+    };
+    text_input(edit, type_::body())
+        .color(t.text)
+        .key(key)
+        .role("textbox")
+        .label(accessible_label)
+        .placeholder(placeholder, t.text_muted)
+        .single_line()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .h(38.0)
         .px(12.0)
         .py(7.0)
@@ -283,13 +427,89 @@ pub fn select_menu(
         })
 }
 
+fn select_menu_fill_sized(
+    key: &'static str,
+    value: impl Into<String>,
+    height: f32,
+    options: Vec<(String, String)>,
+    selected: impl Into<String>,
+    t: AwTheme,
+    on_pick: impl Fn(&mut AppState, Option<&str>, &mut Tx) + 'static,
+) -> El {
+    let value = value.into();
+    let selected = selected.into();
+    let on_pick = Rc::new(on_pick);
+    el().key(key)
+        .w_full()
+        .h(height)
+        .px(8.0)
+        .radius(4.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .center_y()
+        .role("button")
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(value)
+                        .font(type_::body())
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(text("⌄").font(type_::label()).color(t.text)),
+        )
+        .on_press(move |_s: &mut AppState, tx: &mut Tx| {
+            let menu = PopupMenu::picker(options.clone(), selected.as_str());
+            let on_pick = on_pick.clone();
+            tx.popup_menu(menu, key, move |s: &mut AppState, picked, tx: &mut Tx| {
+                (*on_pick)(s, picked, tx);
+            });
+        })
+}
+
+/// Full-width small (`size="sm"`) select for Bootstrap grid columns.
+pub fn select_menu_fill(
+    key: &'static str,
+    value: impl Into<String>,
+    options: Vec<(String, String)>,
+    selected: impl Into<String>,
+    t: AwTheme,
+    on_pick: impl Fn(&mut AppState, Option<&str>, &mut Tx) + 'static,
+) -> El {
+    select_menu_fill_sized(key, value, 31.0, options, selected, t, on_pick)
+}
+
+/// Full-width default-height select for Bootstrap grid columns.
+pub fn select_menu_fill_md(
+    key: &'static str,
+    value: impl Into<String>,
+    options: Vec<(String, String)>,
+    selected: impl Into<String>,
+    t: AwTheme,
+    on_pick: impl Fn(&mut AppState, Option<&str>, &mut Tx) + 'static,
+) -> El {
+    select_menu_fill_sized(key, value, 38.0, options, selected, t, on_pick)
+}
+
 pub fn small_heading(label: &'static str, t: AwTheme) -> El {
-    text(label).font(type_::small()).color(t.text)
+    let mut font = type_::body();
+    font.weight = 700.0;
+    text(label).font(font).color(t.text).pb(7.0)
 }
 
 pub fn help_text(message: &'static str, t: AwTheme) -> El {
+    // Upstream's `<small class="text-muted">` computes at 14px/21px in these
+    // report forms (87.5% of the 16px root), unlike Bootstrap's bare `.small`.
     text(message)
-        .font(type_::small())
+        .font(type_::label())
         .color(t.text_muted)
         .w_full()
         .wrap()

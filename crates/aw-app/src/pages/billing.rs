@@ -15,8 +15,9 @@ use crate::theme::{AwTheme, rgb};
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, button, help_text, input, localized_duration, outline_button, save_text_file_localized,
-    select_menu, small_heading, table_header, table_row,
+    alert, download_button, help_text, input, input_fill, localized_duration,
+    save_text_file_localized, select_menu_fill, select_menu_fill_md, small_heading, sync_button,
+    table_header, table_row,
 };
 
 #[derive(Clone)]
@@ -160,6 +161,26 @@ fn billing_input_key(
         categories,
     ])
     .to_string()
+}
+
+/// Apply upstream's mounted-page default once bucket metadata is available:
+/// select every supported host.
+pub(crate) fn ensure_hosts_initialized(s: &mut AppState) -> bool {
+    if s.pages.billing.hosts_initialized {
+        return false;
+    }
+    let supported = s.core_ready().map(|core| {
+        core.hostnames()
+            .into_iter()
+            .filter(|host| host_buckets(core, host).is_some())
+            .collect::<Vec<_>>()
+    });
+    let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) else {
+        return false;
+    };
+    s.pages.billing.selected_hosts = supported;
+    s.pages.billing.hosts_initialized = true;
+    true
 }
 
 fn prepare_query_input(s: &AppState) -> Result<BillingQueryInput, String> {
@@ -329,18 +350,7 @@ fn calculate(s: &mut AppState) {
     if *s.pages.billing.loading.borrow() || s.pages.billing.loader.is_busy() {
         return;
     }
-    if !s.pages.billing.hosts_initialized {
-        let supported = s.core_ready().map(|core| {
-            core.hostnames()
-                .into_iter()
-                .filter(|host| host_buckets(core, host).is_some())
-                .collect::<Vec<_>>()
-        });
-        if let Some(supported) = supported.filter(|hosts| !hosts.is_empty()) {
-            s.pages.billing.selected_hosts = supported;
-            s.pages.billing.hosts_initialized = true;
-        }
-    }
+    ensure_hosts_initialized(s);
     let input = match prepare_query_input(s) {
         Ok(input) => input,
         Err(err) => {
@@ -443,12 +453,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row()
                 .w_full()
                 .items_start()
-                .gap(28.0)
-                .mt(8.0)
+                .gap(30.0)
+                .mt(16.0)
                 .child(
                     col()
-                        .w(300.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.billing.hosts"),
                             t,
@@ -475,15 +487,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                             t.surface
                                         })
                                         .cursor(rune::Cursor::Pointer)
-                                        .child(
-                                            text(format!(
-                                                "{} {}",
-                                                if selected { "☑" } else { "☐" },
-                                                *host
-                                            ))
-                                            .font(type_::body())
-                                            .color(t.text),
-                                        )
+                                        .child(text(*host).font(type_::body()).color(t.text))
                                         .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
                                             {
                                                 let selected_hosts =
@@ -501,27 +505,32 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         }),
                                 );
                             }
-                            el().w_full()
-                                .h(70.0)
+                            col()
+                                .w_full()
+                                .h(90.75)
+                                .px(12.0)
+                                .py(6.0)
                                 .radius(4.0)
                                 .border(1.0, t.border)
                                 .fill(t.surface)
                                 .child(list)
                         })
-                        .child(help_text(
-                            crate::i18n::tr(&locale, "ui.billing.selectDevices"),
-                            t,
-                        )),
+                        .child(
+                            help_text(crate::i18n::tr(&locale, "ui.billing.selectDevices"), t)
+                                .mt(4.0),
+                        ),
                 )
                 .child(
                     col()
-                        .w(330.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.billing.dateRange"),
                             t,
                         ))
-                        .child(select_menu(
+                        .child(select_menu_fill_md(
                             "billing-range-select",
                             [
                                 crate::i18n::tr(&locale, "common.thisMonth"),
@@ -529,7 +538,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 crate::i18n::tr(&locale, "common.thisWeek"),
                                 crate::i18n::tr(&locale, "common.last7d"),
                             ][state.date_range.min(3)],
-                            330.0,
                             vec![
                                 (
                                     "0".into(),
@@ -558,8 +566,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 )
                 .child(
                     col()
-                        .w(210.0)
-                        .gap(4.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .pb(16.0)
                         .child(small_heading(
                             crate::i18n::tr(&locale, "ui.billing.hourlyRate"),
                             t,
@@ -568,45 +578,45 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             row()
                                 .center_y()
                                 .child(
-                                    el().w(28.0)
+                                    el().w(35.77)
                                         .h(38.0)
                                         .center()
                                         .border(1.0, t.border)
                                         .fill(t.surface_muted)
                                         .child(text("$").font(type_::body()).color(t.text_muted)),
                                 )
-                                .child(input(
-                                    "billing-rate",
-                                    &state.default_rate,
-                                    "0.00",
-                                    105.0,
-                                    t,
-                                    |s: &mut AppState| &mut s.pages.billing.default_rate,
-                                )),
+                                .child(
+                                    input_fill(
+                                        "billing-rate",
+                                        &state.default_rate,
+                                        "0.00",
+                                        t,
+                                        |s: &mut AppState| &mut s.pages.billing.default_rate,
+                                    )
+                                    .ml(-1.0),
+                                ),
                         )
-                        .child(help_text(
-                            crate::i18n::tr(&locale, "ui.billing.defaultRateHelp"),
-                            t,
-                        )),
+                        .child(
+                            help_text(crate::i18n::tr(&locale, "ui.billing.defaultRateHelp"), t)
+                                .mt(4.0),
+                        ),
                 ),
         )
         .child(
             row()
                 .gap(8.0)
-                .mt(12.0)
-                .child(button(
+                .mt(24.0)
+                .child(sync_button(
                     "billing-calculate",
-                    format!("⟳ {}", crate::i18n::tr(&locale, "ui.billing.calculate")),
-                    t.primary,
-                    !loading,
+                    crate::i18n::tr(&locale, "ui.billing.calculate"),
                     t,
+                    !loading,
                     |s: &mut AppState, _tx| calculate(s),
                 ))
-                .child(outline_button(
+                .child(download_button(
                     "billing-export-csv",
-                    format!("⇩ {}", crate::i18n::tr(&locale, "ui.billing.exportCsv")),
+                    crate::i18n::tr(&locale, "ui.billing.exportCsv"),
                     !rows.is_empty(),
-                    t,
                     move |_s, tx| {
                         save_text_file_localized(
                             tx,
@@ -745,6 +755,51 @@ mod tests {
     };
     use crate::model::Load;
     use rune::TextEdit;
+
+    #[test]
+    fn supported_hosts_initialize_after_core_data_arrives() {
+        let mut app = crate::AppState::new("http://server".into());
+        assert!(!super::ensure_hosts_initialized(&mut app));
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        assert!(super::ensure_hosts_initialized(&mut app));
+        assert_eq!(app.pages.billing.selected_hosts, vec!["oracle-host"]);
+        assert!(app.pages.billing.hosts_initialized);
+    }
+
+    #[test]
+    fn controls_match_upstream_native_layout_and_icons() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.billing.hosts_initialized = true;
+        app.pages.billing.selected_hosts = vec!["oracle-host".into()];
+        app.route = crate::Route::Billing;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| crate::view(s, cx),
+            (1280.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.text.as_deref() == Some("oracle-host")),
+            "native multi-select options do not include checkbox glyphs: {:?}",
+            elements
+                .iter()
+                .filter_map(|element| element.text.as_deref())
+                .filter(|text| text.contains("oracle-host"))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|element| element.text.as_deref() == Some("Calculate Hours")),
+            "the sync icon is vector chrome, not text pasted into the label"
+        );
+    }
 
     #[test]
     fn rates_are_nonnegative_and_invalid_input_falls_back_to_zero() {
