@@ -548,6 +548,38 @@ pub fn multiselect_click(
     }
 }
 
+/// Extend a browser-native `<select multiple>` mouse drag. `pointer_y` is the
+/// pointer position relative to the row where the gesture started. Native
+/// selection changes on mousedown, then continuously replaces the selection
+/// with the contiguous anchor-to-pointer row range. Moving outside the option
+/// list keeps the last valid range rather than clamping to the edge.
+pub fn multiselect_drag(
+    options: &[String],
+    selected: &mut Vec<String>,
+    anchor: &mut Option<String>,
+    start_value: &str,
+    pointer_y: f32,
+    row_height: f32,
+) {
+    let Some(start) = options.iter().position(|option| option == start_value) else {
+        return;
+    };
+    let row_offset = (pointer_y / row_height).floor() as isize;
+    let target = start as isize + row_offset;
+    if target < 0 || target >= options.len() as isize {
+        return;
+    }
+    let target = target as usize;
+    let (first, last) = if start <= target {
+        (start, target)
+    } else {
+        (target, start)
+    };
+    selected.clear();
+    selected.extend(options[first..=last].iter().cloned());
+    *anchor = Some(start_value.to_string());
+}
+
 pub fn small_heading(label: &'static str, t: AwTheme) -> El {
     let mut font = type_::body();
     font.weight = 700.0;

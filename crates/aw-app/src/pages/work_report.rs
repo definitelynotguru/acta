@@ -553,6 +553,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 let row_options = host_options.clone();
                                 let host_name = host.clone();
                                 let selected = state.selected_hosts.iter().any(|h| h == &host_name);
+                                let drag_options = row_options.clone();
+                                let drag_host = host_name.clone();
                                 list = list.child(
                                     el().key(format!("work-host-{index}"))
                                         .w_full()
@@ -564,6 +566,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .focusable(true)
                                         .focus_on_press()
                                         .press_on_return()
+                                        .press_on_down()
                                         .fill(if selected {
                                             rgb(222, 222, 222)
                                         } else {
@@ -581,7 +584,23 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                                 tx.mods().cmd,
                                                 tx.mods().shift,
                                             );
-                                        }),
+                                        })
+                                        .on_drag(
+                                            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
+                                                if drag.cancelled() || tx.mods().cmd || tx.mods().shift {
+                                                    return;
+                                                }
+                                                let state = &mut s.pages.work_report;
+                                                productivity_ui::multiselect_drag(
+                                                    &drag_options,
+                                                    &mut state.selected_hosts,
+                                                    &mut state.host_selection_anchor,
+                                                    &drag_host,
+                                                    drag.y,
+                                                    24.0,
+                                                );
+                                            },
+                                        ),
                                 );
                             }
                             col()
@@ -1105,6 +1124,181 @@ mod tests {
         assert_eq!(names(&selected), ["b"]);
         click(&mut selected, &mut anchor, "a", false, true);
         assert_eq!(names(&selected), ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn host_multiselect_drag_matches_browser_rows() {
+        let options = || {
+            ["a", "b", "c", "d", "e"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        fn names(selected: &[String]) -> Vec<&str> {
+            selected.iter().map(String::as_str).collect()
+        }
+
+        // Browser-native rows select on mousedown, extend contiguously while
+        // dragging in either direction, contract when reversing, and keep the
+        // last valid range while the pointer is outside the option list.
+        let mut selected = Vec::new();
+        let mut anchor = None;
+        super::productivity_ui::multiselect_click(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "b",
+            false,
+            false,
+        );
+        super::productivity_ui::multiselect_drag(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "b",
+            48.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["b", "c", "d"]);
+        super::productivity_ui::multiselect_drag(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "b",
+            24.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["b", "c"]);
+        super::productivity_ui::multiselect_drag(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "b",
+            500.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["b", "c"]);
+        super::productivity_ui::multiselect_drag(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "b",
+            0.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["b"]);
+
+        super::productivity_ui::multiselect_click(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "d",
+            false,
+            false,
+        );
+        super::productivity_ui::multiselect_drag(
+            &options(),
+            &mut selected,
+            &mut anchor,
+            "d",
+            -48.0,
+            24.0,
+        );
+        assert_eq!(names(&selected), ["b", "c", "d"]);
+    }
+
+    fn multi_host_core() -> crate::model::CoreData {
+        let mut core = crate::fixtures::core_fixture();
+        core.buckets.clear();
+        core.events_by_bucket.clear();
+        core.hostname = "host-a".into();
+        for host in ["host-a", "host-b", "host-c"] {
+            for (kind, client) in [
+                ("currentwindow", "aw-watcher-window"),
+                ("afkstatus", "aw-watcher-afk"),
+            ] {
+                let suffix = if kind == "currentwindow" {
+                    "window"
+                } else {
+                    "afk"
+                };
+                let id = format!("aw-watcher-{suffix}_{host}");
+                core.buckets.insert(
+                    id.clone(),
+                    aw_models::Bucket {
+                        bid: None,
+                        id,
+                        _type: kind.into(),
+                        client: client.into(),
+                        hostname: host.into(),
+                        created: None,
+                        data: serde_json::Map::new(),
+                        metadata: aw_models::BucketMetadata::default(),
+                        events: None,
+                        last_updated: None,
+                    },
+                );
+            }
+        }
+        core
+    }
+
+    #[test]
+    fn native_host_rows_select_on_mouse_down_and_drag_contiguously() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(multi_host_core());
+        app.pages.work_report.hosts_initialized = true;
+        app.route = crate::Route::WorkReport;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| crate::view(s, cx),
+            (1280.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        fn rect(rt: &rune::Runtime<crate::AppState>, key: &str) -> [f32; 4] {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        }
+        fn selected(rt: &rune::Runtime<crate::AppState>) -> Vec<String> {
+            rt.state.pages.work_report.selected_hosts.clone()
+        }
+        let row0 = rect(&rt, "work-host-0");
+        let row1 = rect(&rt, "work-host-1");
+        let row2 = rect(&rt, "work-host-2");
+        let x = row0[0] + 20.0;
+        let y0 = row0[1] + row0[3] / 2.0;
+        let y1 = row1[1] + row1[3] / 2.0;
+        let y2 = row2[1] + row2[3] / 2.0;
+
+        rt.pointer_move(x, y0);
+        rt.pointer_down(x, y0);
+        rt.frame(0.016);
+        assert_eq!(selected(&rt), ["host-a"], "selection happens on mouse down");
+
+        rt.pointer_move(x, y2);
+        rt.frame(0.016);
+        assert_eq!(selected(&rt), ["host-a", "host-b", "host-c"]);
+        rt.pointer_move(x, y1);
+        rt.frame(0.016);
+        assert_eq!(selected(&rt), ["host-a", "host-b"]);
+        rt.pointer_move(x, y2 + 200.0);
+        rt.frame(0.016);
+        assert_eq!(
+            selected(&rt),
+            ["host-a", "host-b"],
+            "outside keeps the last valid range"
+        );
+        rt.pointer_move(x, y0);
+        rt.frame(0.016);
+        assert_eq!(selected(&rt), ["host-a"]);
+        rt.pointer_up(x, y0);
+        rt.frame(0.016);
+        assert_eq!(selected(&rt), ["host-a"]);
     }
 
     #[test]

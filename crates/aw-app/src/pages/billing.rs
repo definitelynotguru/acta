@@ -466,6 +466,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 let row_options = host_options.clone();
                                 let host_name = host.clone();
                                 let selected = state.selected_hosts.iter().any(|h| h == &host_name);
+                                let drag_options = row_options.clone();
+                                let drag_host = host_name.clone();
                                 list = list.child(
                                     el().key(format!("billing-host-{index}"))
                                         .w_full()
@@ -477,6 +479,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .focusable(true)
                                         .focus_on_press()
                                         .press_on_return()
+                                        .press_on_down()
                                         .fill(if selected {
                                             rgb(222, 222, 222)
                                         } else {
@@ -497,7 +500,26 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                                 );
                                             }
                                             cancel_pending_query(&mut s.pages.billing);
-                                        }),
+                                        })
+                                        .on_drag(
+                                            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
+                                                if drag.cancelled() || tx.mods().cmd || tx.mods().shift {
+                                                    return;
+                                                }
+                                                {
+                                                    let state = &mut s.pages.billing;
+                                                    productivity_ui::multiselect_drag(
+                                                        &drag_options,
+                                                        &mut state.selected_hosts,
+                                                        &mut state.host_selection_anchor,
+                                                        &drag_host,
+                                                        drag.y,
+                                                        24.0,
+                                                    );
+                                                }
+                                                cancel_pending_query(&mut s.pages.billing);
+                                            },
+                                        ),
                                 );
                             }
                             col()
