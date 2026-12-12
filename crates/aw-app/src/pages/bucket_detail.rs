@@ -648,6 +648,19 @@ fn axis_ticks(start: DateTime<Utc>, end: DateTime<Utc>, step_ms: i64) -> Vec<Dat
     ticks
 }
 
+fn timeline_source_events(events: &[Event]) -> Vec<&Event> {
+    // vis-timeline's default `filterShortEvents` drops events of one second
+    // or less before indexing/fitting the chart.
+    events
+        .iter()
+        .filter(|event| event.duration > Duration::seconds(1))
+        .collect()
+}
+
+fn timeline_bar_label(bucket_type: &str, event: &Event) -> String {
+    crate::pages::timeline::viz::title_for_event(bucket_type, event)
+}
+
 /// Port of the upstream vis-timeline strip: event bars fitted to their extent,
 /// an hour axis with tick labels, per-day date labels and a red now-line.
 fn timeline(
@@ -670,13 +683,15 @@ fn timeline(
     const DATES_Y: f32 = 91.0;
     const HEIGHT: f32 = 112.0;
 
+    let source_events = timeline_source_events(events);
+
     // vis-timeline fits the axis to the items with a small margin; fall back
     // to the selected range when there is nothing to draw.
-    let (fit_start, fit_end) = if events.is_empty() {
+    let (fit_start, fit_end) = if source_events.is_empty() {
         range
     } else {
-        let min_start = events.iter().map(|e| e.timestamp).min().unwrap();
-        let max_end = events
+        let min_start = source_events.iter().map(|e| e.timestamp).min().unwrap();
+        let max_end = source_events
             .iter()
             .map(|e| e.timestamp + e.duration)
             .max()
@@ -695,7 +710,7 @@ fn timeline(
 
     // Bucket.vue passes vis-timeline's default `stack: false`: overlapping
     // items share the single row rather than being assigned separate lanes.
-    let mut sorted: Vec<&Event> = events.iter().collect();
+    let mut sorted = source_events;
     sorted.sort_by_key(|e| e.timestamp);
     struct Bar {
         x0: f32,
@@ -771,19 +786,7 @@ fn timeline(
             LineCap::Butt,
             border,
         );
-        let label = event
-            .data
-            .get("app")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .or_else(|| {
-                event
-                    .data
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
+        let label = timeline_bar_label(bucket_type, event);
         bars.push(Bar {
             x0,
             w,
@@ -2448,6 +2451,25 @@ mod tests {
             .value()
             .map(|value| naive_date_from_value(value).format("%Y-%m-%d").to_string())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn bucket_timeline_filters_short_events_and_uses_upstream_title_attrs() {
+        let mut short = aw_models::Event::default();
+        short.duration = Duration::milliseconds(999);
+        let mut long = aw_models::Event::default();
+        long.duration = Duration::milliseconds(1001);
+        let events = vec![short, long.clone()];
+        assert_eq!(timeline_source_events(&events), vec![&long]);
+
+        long.data.insert(
+            "url".into(),
+            serde_json::json!("https://www.example.com/path"),
+        );
+        long.data
+            .insert("status".into(), serde_json::json!("not-afk"));
+        assert_eq!(timeline_bar_label("web.tab.current", &long), "example.com");
+        assert_eq!(timeline_bar_label("afkstatus", &long), "not-afk");
     }
 
     #[test]

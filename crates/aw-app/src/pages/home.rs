@@ -114,6 +114,11 @@ const PREFS_APP_ID: &str = "net.activitywatch.rune";
 pub struct State {
     pub supporter_nudge_hidden: bool,
     pub supporter_nudge_snoozed_until: Option<String>,
+    /// Cached result of the one evaluation upstream performs when Home mounts.
+    /// Later bucket/settings refreshes do not make a previously ineligible
+    /// prompt appear during the same mount.
+    pub supporter_nudge_evaluated: bool,
+    pub supporter_nudge_source: Option<&'static str>,
     /// Native-window analogues of the web UI's `document.hasFocus()` and
     /// `document.visibilityState === "visible"` gates for engagement tracking.
     pub window_focused: bool,
@@ -127,6 +132,8 @@ impl Default for State {
         Self {
             supporter_nudge_hidden: false,
             supporter_nudge_snoozed_until: prefs.get(SNOOZE_KEY),
+            supporter_nudge_evaluated: false,
+            supporter_nudge_source: None,
             // A newly opened native window is normally visible and focused;
             // Rune's focus/visibility callbacks refine both immediately when
             // that is not true.
@@ -351,6 +358,29 @@ fn nudge_button(
         .border(1.0, fill)
         .border_layout()
         .on_press(move |s: &mut AppState, tx: &mut Tx| action(s, tx))
+}
+
+pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
+    if !matches!(s.route, Route::Home) || s.pages.home.supporter_nudge_evaluated {
+        return;
+    }
+    let Some(core) = s.core_ready() else {
+        return;
+    };
+    let now = Utc::now();
+    let server_supporter = json_truthy(core.settings.get("supporter"));
+    let source = if s.pages.home.supporter_nudge_hidden
+        || server_supporter
+        || legacy_supporter()
+        || snooze_active(s.pages.home.supporter_nudge_snoozed_until.as_deref(), now)
+    {
+        None
+    } else {
+        supporter_nudge_source(&core.buckets, now)
+    };
+    let state = &mut s.pages.home;
+    state.supporter_nudge_evaluated = true;
+    state.supporter_nudge_source = source;
 }
 
 fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
@@ -698,14 +728,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let now = Utc::now();
     let nudge_source = s.core_ready().and_then(|core| {
         let server_supporter = json_truthy(core.settings.get("supporter"));
-        if s.pages.home.supporter_nudge_hidden
+        if !s.pages.home.supporter_nudge_evaluated
+            || s.pages.home.supporter_nudge_hidden
             || server_supporter
             || legacy_supporter()
             || snooze_active(s.pages.home.supporter_nudge_snoozed_until.as_deref(), now)
         {
             None
         } else {
-            supporter_nudge_source(&core.buckets, now)
+            s.pages.home.supporter_nudge_source
         }
     });
 
@@ -885,6 +916,35 @@ mod tests {
             supporter_nudge_source_with_engagement(&HashMap::new(), now, true),
             None
         );
+    }
+
+    #[test]
+    fn supporter_nudge_is_decided_once_per_home_mount() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.buckets.clear();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core.clone());
+        ensure_supporter_nudge_evaluated(&mut app);
+        assert!(app.pages.home.supporter_nudge_evaluated);
+        assert_eq!(app.pages.home.supporter_nudge_source, None);
+
+        core.buckets = (0..6)
+            .map(|index| {
+                let mut bucket = crate::fixtures::core_fixture()
+                    .buckets
+                    .values()
+                    .next()
+                    .unwrap()
+                    .clone();
+                bucket.id = format!("bucket-{index}");
+                bucket.hostname = format!("host-{index}");
+                (bucket.id.clone(), bucket)
+            })
+            .collect();
+        app.core = crate::model::Load::Ready(core);
+        ensure_supporter_nudge_evaluated(&mut app);
+        assert_eq!(app.pages.home.supporter_nudge_source, None);
     }
 
     #[test]

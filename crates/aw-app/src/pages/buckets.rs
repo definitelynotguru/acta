@@ -167,6 +167,9 @@ pub struct State {
     pub importing: bool,
     /// Name shown in the file control while an import selection is active.
     pub import_file_name: Option<String>,
+    /// Import generation waiting for the catalogue reload upstream performs
+    /// in `onImportFile`'s `finally` before clearing the file input/spinner.
+    pub import_waiting_refresh: Option<u64>,
     pub export_error: Option<String>,
     pub exporting: bool,
     /// Transient notice after a file was written, e.g. `Exported aw-buckets-export.json`.
@@ -972,6 +975,7 @@ fn device_header_height(device: &DeviceGroup) -> f32 {
 
 fn device_card(
     s: &AppState,
+    compact: bool,
     device: &DeviceGroup,
     core: &crate::model::CoreData,
     t: AwTheme,
@@ -1114,7 +1118,7 @@ fn device_card(
                 CARD_PAD + header_height + index as f32 * ROW_H + ROW_H - 4.0,
             ));
         }
-        card = card.child(bucket_row(s, bucket, t));
+        card = card.child(bucket_row(s, bucket, compact, t));
     }
 
     // Host-level open menu (top right of the card)
@@ -1261,12 +1265,12 @@ fn device_card(
         .child(card)
 }
 
-fn bucket_row(s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
+fn bucket_row(s: &AppState, bucket: &Bucket, compact: bool, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let id = bucket.id.clone();
     let (updated_text, updated_color) = match bucket_last_updated(bucket) {
         Some(ts) => (
-            compact_relative_time(ts),
+            compact_relative_time(ts, &locale, compact),
             if is_recent(ts) {
                 t.success
             } else {
@@ -1533,8 +1537,10 @@ pub(crate) fn apply_import_answer(
     }
     let locale = crate::effective_locale(s);
     let state = &mut s.pages.buckets;
-    state.importing = false;
-    state.import_file_name = None;
+    // Upstream's `finally` awaits `bucketsStore.loadBuckets()` before clearing
+    // the file input. Keep the spinner/file visible until the central core
+    // refresh triggered above settles, whether that refresh succeeds or fails.
+    state.import_waiting_refresh = Some(request.generation);
     match result {
         Ok(()) => {
             state.import_success = true;
@@ -1549,6 +1555,19 @@ pub(crate) fn apply_import_answer(
                 err
             });
         }
+    }
+}
+
+pub(crate) fn finish_import_after_core_refresh(s: &mut AppState) {
+    let state = &mut s.pages.buckets;
+    let Some(waiting_generation) = state.import_waiting_refresh.take() else {
+        return;
+    };
+    // A newer pick owns the input. Its own completed request will register a
+    // fresh wait; an older refresh must not clear its file or spinner early.
+    if waiting_generation == state.import_generation {
+        state.importing = false;
+        state.import_file_name = None;
     }
 }
 
@@ -2744,8 +2763,10 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     Some(root)
 }
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
+    // Bootstrap switches to the unit-only span below its md breakpoint.
+    let compact_timestamps = cx.window_size().0 < 768.0;
     let state = &s.pages.buckets;
     let kit = crate::theme::control_kit();
     let Some(core) = s.core_ready() else {
@@ -2780,7 +2801,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Upstream has no dedicated empty-state copy: with no devices the list is
     // simply absent and the import/export section remains available below.
     for device in &devices {
-        page = page.child(device_card(s, device, core, t));
+        page = page.child(device_card(s, compact_timestamps, device, core, t));
     }
 
     // Import/export section
@@ -3129,6 +3150,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn import_spinner_waits_for_catalog_refresh_before_clearing_file() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.pages.buckets.import_generation = 1;
+        app.pages.buckets.importing = true;
+        app.pages.buckets.import_file_name = Some("export.json".into());
+        apply_import_answer(&mut app, import_request(1), Ok(()));
+        assert!(app.pages.buckets.importing);
+        assert_eq!(
+            app.pages.buckets.import_file_name.as_deref(),
+            Some("export.json")
+        );
+        finish_import_after_core_refresh(&mut app);
+        assert!(!app.pages.buckets.importing);
+        assert_eq!(app.pages.buckets.import_file_name, None);
+    }
+
     fn test_bucket(id: &str, kind: &str, hostname: &str) -> Bucket {
         Bucket {
             bid: None,
@@ -3291,7 +3329,8 @@ mod tests {
         apply_import_answer(&mut s, import_request(2), Ok(()));
 
         assert!(s.force_refresh);
-        assert!(!s.pages.buckets.importing);
+        assert!(s.pages.buckets.importing);
+        assert_eq!(s.pages.buckets.import_waiting_refresh, Some(2));
         assert!(s.pages.buckets.import_success);
     }
 

@@ -8,30 +8,76 @@ use chrono::{DateTime, Utc};
 use crate::api::client_for;
 use crate::model::event_seconds;
 
-/// Port of upstream `compact_relative_time` for the `en` locale:
-/// `in 4h` / `4h ago`, truncating towards zero per unit.
-pub fn compact_relative_time(ts: DateTime<Utc>) -> String {
-    let seconds = (ts - Utc::now()).num_milliseconds() as f64 / 1000.0;
-    let units: [(&str, f64); 6] = [
-        ("y", 365.0 * 86400.0),
-        ("mo", 30.0 * 86400.0),
-        ("d", 86400.0),
-        ("h", 3600.0),
-        ("min", 60.0),
-        ("s", 1.0),
+/// Port of upstream `compact_relative_time`: English uses the compact
+/// hard-coded `in 4h` / `4h ago` form, other locales use narrow ICU relative
+/// time, and narrow table cells use unit-only `+2d` / `4h` output.
+pub fn compact_relative_time(ts: DateTime<Utc>, locale: &str, unit_only: bool) -> String {
+    compact_relative_time_at(ts, Utc::now(), locale, unit_only)
+}
+
+pub(crate) fn compact_relative_time_at(
+    ts: DateTime<Utc>,
+    now: DateTime<Utc>,
+    locale: &str,
+    unit_only: bool,
+) -> String {
+    let seconds = (ts - now).num_milliseconds() as f64 / 1000.0;
+    let units: [(&str, &str, f64); 6] = [
+        ("year", "y", 365.0 * 86400.0),
+        ("month", "mo", 30.0 * 86400.0),
+        ("day", "d", 86400.0),
+        ("hour", "h", 3600.0),
+        ("minute", "min", 60.0),
+        ("second", "s", 1.0),
     ];
-    let (label, divisor) = units
+    let (unit, label, divisor) = units
         .iter()
         .copied()
-        .find(|(_, size)| seconds.abs() >= *size)
-        .unwrap_or(("s", 1.0));
+        .find(|(_, _, size)| seconds.abs() >= *size)
+        .unwrap_or(units[5]);
     let value = (seconds / divisor).trunc() as i64;
-    let age = format!("{}{}", value.abs(), label);
-    if value > 0 {
-        format!("in {age}")
-    } else {
-        format!("{age} ago")
+    if unit_only {
+        let sign = if value > 0 { "+" } else { "" };
+        return format!("{sign}{}{label}", value.abs());
     }
+    if locale.split('-').next() == Some("en") {
+        let age = format!("{}{}", value.abs(), label);
+        return if value > 0 {
+            format!("in {age}")
+        } else {
+            format!("{age} ago")
+        };
+    }
+
+    let locale = locale
+        .parse::<icu_locid::Locale>()
+        .unwrap_or_else(|_| icu_locid::locale!("en"));
+    let locale = (&locale).into();
+    let options = icu_relativetime::RelativeTimeFormatterOptions::default();
+    let formatter = match unit {
+        "year" => icu_relativetime::RelativeTimeFormatter::try_new_narrow_year(&locale, options),
+        "month" => icu_relativetime::RelativeTimeFormatter::try_new_narrow_month(&locale, options),
+        "day" => icu_relativetime::RelativeTimeFormatter::try_new_narrow_day(&locale, options),
+        "hour" => icu_relativetime::RelativeTimeFormatter::try_new_narrow_hour(&locale, options),
+        "minute" => {
+            icu_relativetime::RelativeTimeFormatter::try_new_narrow_minute(&locale, options)
+        }
+        _ => icu_relativetime::RelativeTimeFormatter::try_new_narrow_second(&locale, options),
+    };
+    formatter
+        .map(|formatter| {
+            formatter
+                .format(fixed_decimal::FixedDecimal::from(value))
+                .to_string()
+        })
+        .unwrap_or_else(|_| {
+            let age = format!("{}{}", value.abs(), label);
+            if value > 0 {
+                format!("in {age}")
+            } else {
+                format!("{age} ago")
+            }
+        })
 }
 
 /// Approximation of upstream `friendlytime` (moment `humanize(true)`),
@@ -519,6 +565,29 @@ mod tests {
         assert!(requests[0].starts_with("/api/0/buckets/bucket/events?"));
         assert_eq!(requests[1], "/api/0/buckets/bucket");
         assert!(requests[2].starts_with("/api/0/buckets/bucket/events?"));
+    }
+
+    #[test]
+    fn compact_relative_time_matches_localized_narrow_upstream_output() {
+        let now = "2026-12-12T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let past_hours = "2026-12-12T08:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let future_days = "2026-12-14T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            compact_relative_time_at(past_hours, now, "en", false),
+            "4h ago"
+        );
+        assert_eq!(
+            compact_relative_time_at(past_hours, now, "fr", false),
+            "-4 h"
+        );
+        assert_eq!(
+            compact_relative_time_at(future_days, now, "de", false),
+            "in 2 Tagen"
+        );
+        assert_eq!(
+            compact_relative_time_at(future_days, now, "fr", true),
+            "+2d"
+        );
     }
 
     #[test]

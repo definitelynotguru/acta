@@ -173,6 +173,7 @@ impl AppState {
             matches!(route, Route::AISummary) && !matches!(self.route, Route::AISummary);
         let entering_timespiral =
             matches!(route, Route::Timespiral) && !matches!(self.route, Route::Timespiral);
+        let entering_home = matches!(route, Route::Home) && !matches!(self.route, Route::Home);
         let entering_bucket_detail =
             matches!(route, Route::Bucket { .. }) && !matches!(self.route, Route::Bucket { .. });
         self.route = route;
@@ -196,6 +197,12 @@ impl AppState {
             // TimespiralView mounts with empty events/error and fetches the
             // trailing week again rather than reusing the prior visit's data.
             self.pages.timespiral = Default::default();
+        }
+        if entering_home {
+            // Home.vue evaluates its supporter nudge once on mount. Engagement
+            // accumulation itself is app/module state and intentionally persists.
+            self.pages.home.supporter_nudge_evaluated = false;
+            self.pages.home.supporter_nudge_source = None;
         }
         if entering_bucket_detail {
             // Bucket.vue/InputTimeInterval mount with a fresh default last-hour
@@ -538,9 +545,11 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 s.core = Load::Error(message);
             }
         }
+        crate::pages::buckets::finish_import_after_core_refresh(s);
         tx.instant();
         changed = true;
     }
+    crate::pages::home::ensure_supporter_nudge_evaluated(s);
     if crate::pages::category_builder::builder_active(s) {
         crate::pages::category_builder::ensure_words(s);
     }
