@@ -93,10 +93,10 @@ Latest scale-2 oracle comparison after the Bootstrap geometry passes for raw-dat
 | stopwatch | 3.45% | 3.38 |
 | timeline | 3.89% | 3.50 |
 | timespiral | 4.44% | 3.53 |
-| trends | 6.62% | 5.28 |
+| trends | 5.30% | 4.44 |
 | work-report | 5.23% | 5.26 |
 
-Average changed pixels: **4.46%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
+Average changed pixels: **4.39%** across 20 oracle scenes. The largest remaining pixel differences are bucket-detail, trends, activity, and query. Bucket-detail and timeline are partly time-of-capture sensitive because relative-event labels and the moving Last-duration window necessarily differ between oracle capture and later Rune rendering. Other residual differences are mostly intentional Acta branding, exact icon geometry, text rasterization, wrapping, and browser-native rendering details. The tracked oracle images in `docs/oracle-screenshots/` are now the same retina-scale references produced by the current capture tooling.
 
 After upgrading the pinned Rune revision to `8e7af7183f35fafc91df4af7c4a17bdf7c68ce26`, a four-scene spot comparison (`home`, `activity`, `settings`, `timeline`) produced materially unchanged diffs: 11.60%, 13.89%, 9.45%, and 13.14% changed pixels respectively.
 
@@ -110,16 +110,20 @@ cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /
 
 `tools/render-scenes.sh` passes `--settle`; the app installs a `settle_ready` predicate over logical loading state and its `Latest` loaders so asynchronous page data is drained before capture instead of screenshotting transient loading rows. During final validation this exposed a Rune API gap: `Latest::is_pending()` becomes false when an answer lands but before `take()` consumes it, with no public untaken-answer visibility. The historical report is `docs/rune-issues/issue-ready/latest-settle-visibility.md`; the upstream issue is filed as anomalyco/rune#6477.
 
+## Data migration validation
+
+`cargo test -p aw-datastore --features legacy_import_tests` passed: **58 passed, 0 failed** in the datastore library suite, including fixture-driven Python/peewee legacy-database import, idempotent re-import, collision handling, malformed-row behavior, custom legacy path handling, and the manually provisioned default legacy path smoke. The accompanying integration suites passed **42/42** datastore tests and **7/7** JSON-settings tests.
+
 ## Real watcher runtime smoke
 
 Command after building the server and watcher binaries:
 
 ```sh
 cargo build -p aw-server -p aw-watcher-window -p aw-watcher-afk -p aw-watcher-input
-python3 tools/runtime-smoke.py --seconds 12
+python3 tools/runtime-smoke.py --seconds 120
 ```
 
-The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest result on this VM after the final depth-parity wave: passed. The server became ready; all three watcher buckets were created; AFK delivered 3 events, input delivered 2 events, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "ActivityWatch"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown. This is a short real-runtime smoke, not a long-running soak test or a cross-platform matrix.
+The smoke uses an isolated temporary database and loopback port, starts the real macOS window, AFK, and input watcher binaries, stops them, and reads back their server buckets. Latest 120-second result on this VM after the final depth-parity wave: passed. The server became ready; all three watcher buckets were created; AFK delivered 3 events, input delivered 2 events, and the window watcher delivered 1 real event (`app: "aw-app"`, `title: "ActivityWatch"`). AFK/input exited cleanly through SIGINT; the window watcher exited with signal status 130 by its intentional macOS termination path, and the server completed graceful SIGTERM shutdown. This is a real-runtime smoke, not a multi-hour soak test or a cross-platform matrix.
 
 ## Recent shell/server validation
 
@@ -130,7 +134,7 @@ The smoke uses an isolated temporary database and loopback port, starts the real
 
 ## Known unverified or incomplete areas
 
-- Cross-platform desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution. A short real macOS watcher smoke now passes, but long-running operation, full permission journeys, and Windows/Linux runtime validation remain open.
+- Cross-platform desktop/runtime matrices for watchers, tray modules, permissions, autostart, notifications, and installer/update execution. A 120-second real macOS watcher smoke now passes, but multi-hour operation, full permission journeys, and Windows/Linux runtime validation remain open.
 - Production release signing keys, notarization/Authenticode, updater feed publication, and runtime validation of the installer handoff paths.
 - Linux deb/rpm package construction is implemented as explicit opt-in packaging (`AW_BUILD_DEB=1`, `AW_BUILD_RPM=1`, or `AW_BUILD_LINUX_PACKAGES=1`) and structurally validated, but real Linux runtime installation and updater handoff remain unverified on Linux.
 - Browser/editor watcher producers themselves remain outside the native port; their upstream bucket shapes and canonical query consumption are preserved.
