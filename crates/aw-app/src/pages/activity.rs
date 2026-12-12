@@ -1,5 +1,5 @@
 mod bars;
-mod categorize;
+pub(crate) mod categorize;
 mod transform;
 mod tree;
 mod views;

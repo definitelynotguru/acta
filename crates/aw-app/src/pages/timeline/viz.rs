@@ -265,28 +265,16 @@ pub fn category_color(path: &[String], cats: &[CategoryDef]) -> Color {
     rgb(204, 204, 204)
 }
 
-fn regex_matches(cat: &CategoryDef, text: &str) -> bool {
-    let Some(pattern) = &cat.regex else {
-        return false;
-    };
-    let pattern = if cat.ignore_case {
-        format!("(?i){pattern}")
-    } else {
-        pattern.clone()
-    };
-    Regex::new(&pattern)
-        .ok()
-        .is_some_and(|re| re.is_match(text))
-}
-
-/// Categorize using the same app\nlinebreak title string as aw-webui. Depth wins over breadth,
-/// mirroring the normal specificity rule; explicit priority is not yet modeled in CoreData.
+/// Port of upstream `getCategoryColorFromEvent`: categorizable bucket types
+/// use `matchString` over their combined categorization string, unmatched
+/// categorizable events use the configured fallback color, and other bucket
+/// types fall back to their title hash color.
 pub fn categorize_event(
     bucket_type: &str,
     event: &Event,
     settings: &serde_json::Value,
 ) -> (Vec<String>, Color) {
-    let cats = categories(settings);
+    let classes = crate::pages::activity::categorize::load_classes(settings);
     let subject = match bucket_type {
         "currentwindow" => Some(format!(
             "{}\n{}",
@@ -298,26 +286,36 @@ pub fn categorize_event(
             data_string(event, "title").unwrap_or(""),
             data_string(event, "url").unwrap_or("")
         )),
-        kind if kind.starts_with("app.editor") => data_string(event, "file").map(str::to_string),
+        kind if kind.starts_with("app.editor") => {
+            Some(data_string(event, "file").unwrap_or("").to_string())
+        }
         kind if kind.starts_with("general.stopwatch") => {
-            data_string(event, "label").map(str::to_string)
+            Some(data_string(event, "label").unwrap_or("").to_string())
         }
         _ => None,
     };
 
     if let Some(subject) = subject {
-        let mut matches = cats
-            .iter()
-            .filter(|cat| regex_matches(cat, &subject))
-            .collect::<Vec<_>>();
-        matches.sort_by_key(|cat| cat.path.len());
-        if let Some(cat) = matches.last() {
-            return (cat.path.clone(), category_color(&cat.path, &cats));
+        if let Some(path) =
+            crate::pages::activity::categorize::match_string(&classes, &subject, Some(event))
+        {
+            let color = crate::pages::activity::categorize::color_for_category(
+                &classes,
+                &path,
+                rgb(204, 204, 204),
+            );
+            return (path, color);
         }
-        return (
-            vec!["Uncategorized".into()],
-            category_color(&["Uncategorized".into()], &cats),
-        );
+        let use_fallback = settings
+            .get("useColorFallback")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let color = if use_fallback {
+            color_from_string(&subject)
+        } else {
+            rgb(204, 204, 204)
+        };
+        return (vec!["Uncategorized".into()], color);
     }
 
     if bucket_type == "afkstatus" {
@@ -326,7 +324,7 @@ pub fn categorize_event(
     }
     (
         vec!["Uncategorized".into()],
-        category_color(&["Uncategorized".into()], &cats),
+        color_from_string(&title_for_event(bucket_type, event)),
     )
 }
 
@@ -350,7 +348,24 @@ pub fn title_for_event(bucket_type: &str, event: &Event) -> String {
         kind if kind.starts_with("general.stopwatch") => {
             data_string(event, "label").unwrap_or("").to_string()
         }
-        _ => data_string(event, "title").unwrap_or("").to_string(),
+        _ => {
+            if let Some(title) = data_string(event, "title") {
+                return title.to_string();
+            }
+            if event.data.len() == 1
+                && let Some(value) = event.data.values().next().and_then(|v| v.as_str())
+            {
+                let mut units = 0usize;
+                return value
+                    .chars()
+                    .take_while(|c| {
+                        units += c.len_utf16();
+                        units <= 50
+                    })
+                    .collect();
+            }
+            String::new()
+        }
     }
 }
 
@@ -925,4 +940,59 @@ pub fn event_duration(event: &Event) -> f64 {
 
 pub fn empty_col_key(key: &'static str) -> El {
     col().key(key).w_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(data: serde_json::Value) -> Event {
+        Event::new(
+            DateTime::<Utc>::from_timestamp(0, 0).unwrap(),
+            chrono::Duration::seconds(1),
+            data.as_object().unwrap().clone(),
+        )
+    }
+
+    #[test]
+    fn upstream_match_string_rank_and_select_keys_drive_event_category() {
+        let settings = serde_json::json!({"classes": [
+            {"name":["Root"],"rule":{"type":"regex","regex":"code","priority":100}},
+            {"name":["A","B","C","D","Deep"],"rule":{"type":"regex","regex":"code"}}
+        ]});
+        let ev = event(serde_json::json!({"app":"code","title":""}));
+        assert_eq!(
+            categorize_event("currentwindow", &ev, &settings).0,
+            vec!["Root"]
+        );
+
+        let settings = serde_json::json!({"classes": [
+            {"name":["Terminal"],"rule":{"type":"regex","regex":"^main.rs$","select_keys":["app"]}}
+        ]});
+        let ev = event(serde_json::json!({"app":"shell","title":"main.rs"}));
+        assert_eq!(
+            categorize_event("currentwindow", &ev, &settings).0,
+            vec!["Uncategorized"]
+        );
+    }
+
+    #[test]
+    fn upstream_unmatched_categorizable_events_use_configured_fallback_color() {
+        let settings = serde_json::json!({"classes": [], "useColorFallback": true});
+        let ev = event(serde_json::json!({"app":"unknown-app","title":"unknown-title"}));
+        let (_, color) = categorize_event("currentwindow", &ev, &settings);
+        assert_eq!(color, color_from_string("unknown-app\nunknown-title"));
+
+        let settings = serde_json::json!({"classes": [], "useColorFallback": false});
+        let (_, color) = categorize_event("currentwindow", &ev, &settings);
+        assert_eq!(color, rgb(204, 204, 204));
+    }
+
+    #[test]
+    fn upstream_unknown_bucket_color_uses_title_attr_hash() {
+        let settings = serde_json::json!({"classes": []});
+        let ev = event(serde_json::json!({"title":"mystery title"}));
+        let (_, color) = categorize_event("custom.type", &ev, &settings);
+        assert_eq!(color, color_from_string("mystery title"));
+    }
 }

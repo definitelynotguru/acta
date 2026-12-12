@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use crate::model::{data_string, event_seconds};
 
-use super::categorize::{ClassRule, categorize};
+use super::categorize::{ClassRule, categorize_event};
 
 /// Port of aw-core `filter_period_intersect` as used by the canonical
 /// window query: window events are clipped against the union of not-afk
@@ -66,11 +66,7 @@ pub fn categorize_events<'a>(events: &'a [Event], classes: &[ClassRule]) -> Vec<
                         .collect::<Vec<_>>()
                 })
                 .filter(|path| !path.is_empty());
-            let path = server_path.unwrap_or_else(|| {
-                let app = data_string(event, "app").unwrap_or("");
-                let title = data_string(event, "title").unwrap_or("");
-                categorize(classes, app, title)
-            });
+            let path = server_path.unwrap_or_else(|| categorize_event(classes, event));
             Categorized {
                 event,
                 path,

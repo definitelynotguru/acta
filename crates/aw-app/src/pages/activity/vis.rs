@@ -973,11 +973,7 @@ fn color_classes(settings: &Value, loaded: &[ClassRule]) -> Vec<ColorClass> {
         loaded
             .iter()
             .map(|class| ColorClass {
-                rank: if class.priority != 0 {
-                    class.priority
-                } else {
-                    class.name.len() as i64 * 10
-                },
+                rank: class.priority.unwrap_or(class.name.len() as i64 * 10),
                 regex: class.regex.clone(),
                 select_keys: Vec::new(),
                 name: class.name.clone(),
