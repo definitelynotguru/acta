@@ -268,10 +268,10 @@ pub fn field_box_fill(key: impl Into<String>, height: f32, t: AwTheme, child: El
         .child(child)
 }
 
-pub fn editor_box(key: impl Into<String>, t: AwTheme, child: El) -> El {
+pub fn editor_box(key: impl Into<String>, height: f32, t: AwTheme, child: El) -> El {
     el().key(key.into())
         .w_full()
-        .min_h(254.0)
+        .h(height)
         .padding(6.0)
         .radius(4.0)
         .fill(t.surface)

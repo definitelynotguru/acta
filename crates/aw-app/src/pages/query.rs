@@ -5,7 +5,10 @@ use std::cell::{Cell, RefCell};
 use crate::theme::awtype as type_;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
-use rune::{Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{
+    Cursor, Cx, El, Icon, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
+    text_input,
+};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, DateValue, Kit, Select, SelectAppearance, SelectOption,
     SelectState,
@@ -102,6 +105,8 @@ struct SavedQueryMutationRequest {
 
 pub struct State {
     pub query_code: TextEdit,
+    /// Browser textarea-style vertical resize height, including padding and border.
+    pub editor_height: f32,
     pub startdate: DateFieldState,
     pub enddate: DateFieldState,
     pub event_type: String,
@@ -138,6 +143,7 @@ impl Default for State {
         let tomorrow = today + chrono::Duration::days(1);
         Self {
             query_code: TextEdit::new(DEFAULT_QUERY),
+            editor_height: 254.0,
             startdate: DateFieldState::new(date_value(today)),
             enddate: DateFieldState::new(date_value(tomorrow)),
             event_type: "currentwindow".into(),
@@ -2255,6 +2261,11 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     Some(root)
 }
 
+static RESIZE_HANDLE_ICON: Icon = Icon::svg(
+    "query-resize-handle",
+    r#"<svg viewBox="0 0 12 12"><path fill="none" stroke="currentColor" stroke-width="1" d="M2 10L10 2M6 10L10 6"/></svg>"#,
+);
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Browser date inputs follow the host browser/system locale rather than the
     // user-selected ActivityWatch interface language.
@@ -2490,13 +2501,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     root = root.child(
         editor_box(
             "query-editor-box",
+            state.editor_height,
             t,
             text_input(&state.query_code, type_::mono())
                 .key("query-editor")
                 .label(crate::i18n::tr(&locale, "ui.query.run"))
                 .color(t.text)
                 .w_full()
-                .min_h(240.0)
+                .h((state.editor_height - 14.0).max(20.0))
                 .on_edit(|s: &mut AppState| &mut s.pages.query.query_code)
                 .on_key(|s: &mut AppState, ev: &rune::KeyEvent, _tx: &mut Tx| {
                     if ev.key == Key::Enter && ev.mods.ctrl {
@@ -2504,6 +2516,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         true
                     } else {
                         false
+                    }
+                }),
+        )
+        .child(
+            el().key("query-editor-resize")
+                .pin(None, None, Some(1.0), Some(1.0))
+                .size(16.0, 16.0)
+                .center()
+                .hit()
+                .cursor(Cursor::ResizeNwse)
+                .a11y_hidden()
+                .child(icon(&RESIZE_HANDLE_ICON, 12.0).color(t.text_muted))
+                .on_drag(|s: &mut AppState, drag: &mut rune::Drag, _tx: &mut Tx| {
+                    if drag.phase == rune::Phase::Down {
+                        drag.data = s.pages.query.editor_height;
+                    } else if !drag.cancelled() {
+                        s.pages.query.editor_height = (drag.data + drag.dy).clamp(80.0, 2000.0);
                     }
                 }),
         )
@@ -3258,6 +3287,41 @@ mod tests {
         assert!(x(&us, "query-start-date-month") < x(&us, "query-start-date-day"));
         let gb = mount("en-GB");
         assert!(x(&gb, "query-start-date-day") < x(&gb, "query-start-date-month"));
+    }
+
+    #[test]
+    fn query_editor_resizes_vertically_from_native_handle() {
+        let app = AppState::new("http://server".into());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+            (1100.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        fn rect(rt: &rune::Runtime<AppState>, key: &str) -> [f32; 4] {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect
+        }
+        let initial_box = rect(&rt, "query-editor-box");
+        assert!((initial_box[3] - 254.0).abs() < 0.6);
+        let handle = rect(&rt, "query-editor-resize");
+        let x = handle[0] + handle[2] / 2.0;
+        let y = handle[1] + handle[3] / 2.0;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.016);
+        rt.pointer_move(x, y + 48.0);
+        rt.frame(0.016);
+        rt.pointer_up(x, y + 48.0);
+        rt.frame(0.016);
+        assert!((rt.state.pages.query.editor_height - 302.0).abs() < 0.6);
+        assert!((rect(&rt, "query-editor-box")[3] - 302.0).abs() < 0.6);
+        assert!((rect(&rt, "query-editor")[3] - 288.0).abs() < 0.6);
     }
 
     #[test]
