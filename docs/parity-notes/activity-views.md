@@ -13,7 +13,7 @@ Implemented in `crates/aw-app/src/pages/activity.rs` and `crates/aw-app/src/page
 
 ## Known deviations and blockers
 
-- Custom visualizations now embed in place on macOS through Rune `NativeView` + `WKWebView` at upstream's default 300×150 iframe size. Windows still needs WebView2 integration, Linux hosting is blocked by filed Rune issue #6479, and unsupported platforms retain the external-browser fallback.
+- Custom visualizations now embed in place on macOS through Rune `NativeView` + `WKWebView` and on Windows through `wry`/WebView2 at upstream's default 300×150 iframe size. The Windows path is compile-checked but not runtime-validated, Linux hosting is blocked by filed Rune issue #6479, and unsupported platforms retain the external-browser fallback.
 - Element ordering uses arrow buttons rather than drag-and-drop. This is a practical fallback, not a verified Rune impossibility: Rune exposes pointer/drag primitives. Implementing upstream-like list drag behavior would need a careful interaction design pass.
 - `sunburst_clock` and `vis_timeline` now implement upstream event flooding, ordering, geometry, category/color precedence, labels, wall-clock ticks, and timezone edge behavior. Remaining differences are renderer/text-measurement and pointer fidelity rather than known data mismatches.
 - Settings writes now use background loaders with stale-answer protection, save-error surfacing, and rollback for failed new-view creation. The remaining caveat is upstream's lack of a revision/ETag for detecting true concurrent external writes.

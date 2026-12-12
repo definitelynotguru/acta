@@ -439,6 +439,7 @@ mod windows_install {
         }
     }
 
+    #[allow(unsafe_code)]
     pub fn install(bytes: &[u8]) -> Result<(), InstallError> {
         let updater_type = extract(bytes)?;
         let file = match &updater_type {

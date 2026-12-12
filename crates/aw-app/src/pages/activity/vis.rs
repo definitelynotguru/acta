@@ -2518,6 +2518,10 @@ pub(crate) struct CustomVisSurface {
     loaded_url: String,
     #[cfg(target_os = "macos")]
     webview: Option<objc2::rc::Retained<objc2_web_kit::WKWebView>>,
+    #[cfg(target_os = "windows")]
+    webview: Option<wry::WebView>,
+    #[cfg(target_os = "windows")]
+    webview_failed: bool,
 }
 
 impl CustomVisSurface {
@@ -2527,6 +2531,10 @@ impl CustomVisSurface {
             loaded_url: String::new(),
             #[cfg(target_os = "macos")]
             webview: None,
+            #[cfg(target_os = "windows")]
+            webview: None,
+            #[cfg(target_os = "windows")]
+            webview_failed: false,
         }
     }
 
@@ -2539,7 +2547,12 @@ impl CustomVisSurface {
         self.webview.is_some()
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn has_webview(&self) -> bool {
+        self.webview.is_some()
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn has_webview(&self) -> bool {
         false
     }
@@ -2609,7 +2622,43 @@ impl CustomVisSurface {
         self.loaded_url = url.to_string();
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn sync_webview(&mut self, url: &str) {
+        if self.webview.is_none() {
+            if self.webview_failed || !self.native_view.is_backed() {
+                return;
+            }
+            let bounds = wry::Rect {
+                position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+                size: wry::dpi::LogicalSize::new(300.0, 150.0).into(),
+            };
+            match wry::WebViewBuilder::new()
+                .with_url(url)
+                .with_bounds(bounds)
+                .build_as_child(&self.native_view)
+            {
+                Ok(webview) => {
+                    self.webview = Some(webview);
+                    self.loaded_url = url.to_string();
+                }
+                Err(_) => {
+                    self.webview_failed = true;
+                    return;
+                }
+            }
+        }
+        if self.loaded_url == url {
+            return;
+        }
+        let Some(webview) = &self.webview else {
+            return;
+        };
+        if webview.load_url(url).is_ok() {
+            self.loaded_url = url.to_string();
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn sync_webview(&mut self, _url: &str) {}
 }
 
@@ -2660,9 +2709,9 @@ fn custom_vis_body(
             .native_view(&native_view);
     }
 
-    // Non-macOS targets do not yet have a backed HTML native view in Rune.
-    // Keep the exact endpoint visible and externally reachable rather than
-    // silently rendering unrelated data.
+    // Platforms without a backed HTML native view keep the exact endpoint
+    // visible and externally reachable rather than silently rendering
+    // unrelated data.
     col()
         .w_full()
         .gap(6.0)
