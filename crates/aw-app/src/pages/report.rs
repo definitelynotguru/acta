@@ -2163,7 +2163,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             "report-pattern",
             &state.pattern,
             crate::i18n::tr(&locale, "ui.search.regexPlaceholder"),
-            758.0,
+            948.172,
             t,
             |s: &mut AppState| &mut s.pages.report.pattern,
         )
@@ -2171,7 +2171,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         select_menu(
             "report-category-select",
             crate::i18n::tr(&locale, "ui.selectCategories.chooseTag"),
-            758.0,
+            948.172,
             category_menu,
             "",
             t,
@@ -2185,6 +2185,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 }
             },
         )
+        .h(38.0)
+        .px(12.0)
     };
     let can_generate = if state.mode_index == 1 {
         !state.pattern.text.trim().is_empty()
@@ -2198,13 +2200,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             text(crate::i18n::tr(&locale, "report.description"))
                 .font(type_::BODY)
                 .color(t.text)
-                .mt(4.0),
+                .mt(8.0),
         )
-        .child(alert(
-            "warning",
-            crate::i18n::tr(&locale, "report.earlyDev"),
-            t,
-        ));
+        .child(alert("warning", crate::i18n::tr(&locale, "report.earlyDev"), t).mt(8.0));
 
     if !error.is_empty() {
         page = page.child(alert("danger", error, t));
@@ -2219,7 +2217,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 } else {
                     crate::i18n::tr(&locale, "ui.selectCategories.useExisting")
                 },
-                850.0,
+                1090.0,
                 vec![
                     (
                         "categories".into(),
@@ -2240,23 +2238,28 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.report.mode_index = if picked == Some("regex") { 1 } else { 0 };
                 },
             )
-            .mt(4.0),
+            .h(38.0)
+            .px(12.0),
         )
         .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(8.0)
-                .mt(8.0)
-                .child(filter_control)
-                .child(button(
-                    "report-generate",
-                    format!("⌕ {}", crate::i18n::tr(&locale, "report.generate")),
-                    t.success,
-                    can_generate,
-                    t,
-                    |s: &mut AppState, _tx| generate_report(s),
-                )),
+                .gap(12.0)
+                .mt(16.0)
+                .child(el().ml(13.0).child(filter_control))
+                .child(
+                    button(
+                        "report-generate",
+                        format!("⌕ {}", crate::i18n::tr(&locale, "report.generate")),
+                        t.success,
+                        can_generate,
+                        t,
+                        |s: &mut AppState, _tx| generate_report(s),
+                    )
+                    .w(116.828)
+                    .h(52.0),
+                ),
         );
 
     if state.mode_index == 0 && !state.selected_categories.is_empty() {
@@ -2298,7 +2301,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page = page.child(
         row()
             .w_full()
-            .mt(5.0)
+            .mt(4.0)
             .center_y()
             .child(
                 text(format!(
@@ -2323,8 +2326,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .focus_on_press()
                 .press_on_return()
                 .cursor(rune::Cursor::Pointer)
-                .px(4.0)
-                .py(3.0)
+                .px(8.0)
+                .py(4.0)
+                .w(125.063)
+                .h(29.0)
                 .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
                     s.pages.report.show_options = !s.pages.report.show_options
                 }),
