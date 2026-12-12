@@ -693,16 +693,18 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some((is_save, result, refresh)) = s.pages.stopwatch.edit_mutation_loader.take() {
+    if let Some((is_save, result)) = s.pages.stopwatch.edit_mutation_loader.take() {
         let state = &mut s.pages.stopwatch;
         state.edit_busy = false;
         match result {
-            Ok(()) => {
+            Ok(success) => {
                 state.edit = None;
                 state.edit_busy_backup = None;
-                if let Some(refresh) = refresh {
-                    crate::pages::stopwatch::apply_events_answer(state, refresh);
-                }
+                crate::pages::stopwatch::apply_mutation_success(state, success);
+                crate::pages::stopwatch::request_events_at_requested_limits(
+                    s,
+                    crate::pages::stopwatch::StopwatchEventsAction::Refresh,
+                );
             }
             Err(error) => {
                 let mut draft = state.edit_busy_backup.take().unwrap_or_else(|| {

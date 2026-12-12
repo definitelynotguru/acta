@@ -86,7 +86,13 @@ pub struct TickEntry {
 
 pub(crate) type StopwatchEvents = (Vec<Event>, bool, bool);
 pub(crate) type StopwatchEventsAnswer = (usize, usize, bool, Result<StopwatchEvents, String>);
-type StopwatchMutationAnswer = (bool, Result<(), String>, Option<StopwatchEventsAnswer>);
+#[derive(Clone)]
+pub(crate) enum StopwatchMutationSuccess {
+    Save(Event),
+    Delete(i64),
+}
+
+type StopwatchMutationAnswer = (bool, Result<StopwatchMutationSuccess, String>);
 
 pub struct State {
     pub label: TextEdit,
@@ -207,7 +213,7 @@ fn query_events(
 }
 
 #[derive(Clone)]
-enum StopwatchEventsAction {
+pub(crate) enum StopwatchEventsAction {
     Refresh,
     Start(String),
     Stop(Event),
@@ -250,7 +256,7 @@ fn request_events(
     );
 }
 
-fn request_events_at_requested_limits(s: &mut AppState, action: StopwatchEventsAction) {
+pub(crate) fn request_events_at_requested_limits(s: &mut AppState, action: StopwatchEventsAction) {
     let running_limit = s.pages.stopwatch.requested_running_limit.get();
     let history_limit = s.pages.stopwatch.requested_history_limit.get();
     request_events(s, action, running_limit, history_limit);
@@ -287,6 +293,29 @@ pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) 
     state.loading.set(false);
     state.loaded.set(true);
     state.refreshing.set(false);
+}
+
+/// Mirror the parent Stopwatch.vue handlers: a successful editor mutation is
+/// reflected in the visible rows immediately, before the follow-up refresh.
+pub(crate) fn apply_mutation_success(state: &State, success: StopwatchMutationSuccess) {
+    match success {
+        StopwatchMutationSuccess::Save(event) => {
+            if let Some(existing) = state
+                .events
+                .borrow_mut()
+                .iter_mut()
+                .find(|existing| existing.id == event.id)
+            {
+                *existing = event;
+            }
+        }
+        StopwatchMutationSuccess::Delete(event_id) => {
+            state
+                .events
+                .borrow_mut()
+                .retain(|event| event.id != Some(event_id));
+        }
+    }
 }
 
 fn start_from_input(s: &mut AppState) {
@@ -551,31 +580,19 @@ fn start_edit_mutation(
     }
     state.edit_busy_backup = Some(draft);
     state.edit_mutation_loader.request(
-        (
-            s.server_url.clone(),
-            mutation,
-            is_save,
-            state.requested_running_limit.get(),
-            state.requested_history_limit.get(),
-        ),
-        |(server_url, mutation, is_save, running_limit, history_limit)| {
+        (s.server_url.clone(), mutation, is_save),
+        |(server_url, mutation, is_save)| {
             let mutation_result = match mutation {
                 StopwatchEditMutation::Save(event) => {
                     util::save_event(&server_url, BUCKET_ID, &event)
+                        .map(|_| StopwatchMutationSuccess::Save(event))
                 }
                 StopwatchEditMutation::Delete(event_id) => {
                     util::delete_event(&server_url, BUCKET_ID, event_id)
+                        .map(|_| StopwatchMutationSuccess::Delete(event_id))
                 }
             };
-            let refresh = mutation_result.is_ok().then(|| {
-                (
-                    running_limit,
-                    history_limit,
-                    true,
-                    query_events(&server_url, running_limit, history_limit),
-                )
-            });
-            (is_save, mutation_result, refresh)
+            (is_save, mutation_result)
         },
     );
 }
@@ -1776,6 +1793,32 @@ mod tests {
         assert!(app.pages.stopwatch.edit.is_none());
         assert!(app.pages.stopwatch.edit_loading);
         assert!(app.pages.stopwatch.edit_load_loader.is_busy());
+    }
+
+    #[test]
+    fn mutation_success_optimistically_updates_visible_events() {
+        let state = State::default();
+        let mut old = Event::new(
+            Utc::now(),
+            chrono::Duration::seconds(4),
+            json!({"running": false, "label": "old"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        );
+        old.id = Some(7);
+        state.events.borrow_mut().push(old.clone());
+
+        let mut saved = old.clone();
+        saved.data.insert("label".into(), json!("new"));
+        apply_mutation_success(&state, StopwatchMutationSuccess::Save(saved.clone()));
+        assert_eq!(
+            state.events.borrow()[0].data.get("label"),
+            Some(&json!("new"))
+        );
+
+        apply_mutation_success(&state, StopwatchMutationSuccess::Delete(7));
+        assert!(state.events.borrow().is_empty());
     }
 
     #[test]
