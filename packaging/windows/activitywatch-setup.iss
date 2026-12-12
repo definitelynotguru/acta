@@ -56,19 +56,22 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Command: String;
   InstalledExe: String;
+  OwnsEntry: Boolean;
 begin
-  if CurUninstallStep = usUninstall then
+  if CurUninstallStep = usPostUninstall then
   begin
     InstalledExe := Uppercase(ExpandConstant('{app}\aw-app.exe'));
-    if RegQueryStringValue(HKEY_CURRENT_USER,
-      'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri', Command) then
+    OwnsEntry := not RegQueryStringValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri', Command);
+    if (not OwnsEntry) and (Pos(InstalledExe, Uppercase(Command)) > 0) then
+      OwnsEntry := True;
+    if OwnsEntry then
     begin
-      if Pos(InstalledExe, Uppercase(Command)) > 0 then
-        RegDeleteValue(HKEY_CURRENT_USER,
-          'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri');
+      RegDeleteValue(HKEY_CURRENT_USER,
+        'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri');
+      RegDeleteValue(HKEY_CURRENT_USER,
+        'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'aw-tauri');
     end;
-    RegDeleteValue(HKEY_CURRENT_USER,
-      'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'aw-tauri');
   end;
 end;
 
