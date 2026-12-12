@@ -112,36 +112,163 @@ pub fn theme(dark: bool) -> AwTheme {
 /// Varela Round heading/nav face. Rune's stock 13px control tokens are tuned
 /// for dense native tools; upstream aw-webui uses a 16px document root.
 pub mod awtype {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use rune::tok::{Family, TextStyle};
 
     const HEADINGS: Family = Family::Named("Varela Round, -apple-system, sans-serif");
+    pub const HEADING_FAMILY: Family = HEADINGS;
 
-    pub const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+    static ROOT_TEXT_SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+    /// Set the app-local analogue of upstream's `documentElement.style.fontSize`
+    /// percentage. Unlike page zoom, this scales only font metrics; fixed layout
+    /// dimensions keep their reference-pixel sizes.
+    pub fn set_root_text_scale(scale: f32) {
+        ROOT_TEXT_SCALE.store(sanitize_scale(scale).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn root_text_scale() -> f32 {
+        f32::from_bits(ROOT_TEXT_SCALE.load(Ordering::Relaxed))
+    }
+
+    fn sanitize_scale(scale: f32) -> f32 {
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    }
+
+    fn scaled_for(mut style: TextStyle, scale: f32) -> TextStyle {
+        if scale != 1.0 {
+            style.size *= scale;
+            if style.line_height > 0.0 {
+                style.line_height *= scale;
+            }
+            style.tracking *= scale;
+        }
+        style
+    }
+
+    fn scaled(style: TextStyle) -> TextStyle {
+        scaled_for(style, root_text_scale())
+    }
+
+    const BODY: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
     /// Bootstrap form/control labels are body-sized unless a view explicitly
     /// applies Bootstrap's `small` class.
-    pub const FORM_LABEL: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+    const FORM_LABEL: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
     /// Compact labels used by chart axes, table captions and dense metadata.
-    pub const LABEL: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);
+    const LABEL: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);
     /// Bootstrap `.small`: 80% of the 16px root.
-    pub const SMALL: TextStyle = TextStyle::new(12.8, 400.0).lh(19.2);
+    const SMALL: TextStyle = TextStyle::new(12.8, 400.0).lh(19.2);
     /// The footer's 0.9em text, its nested 0.9em links, and its 0.8em host line.
-    pub const FOOTER: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
-    pub const FOOTER_LINK: TextStyle = TextStyle::new(13.0, 400.0).lh(19.5);
-    pub const FOOTER_META: TextStyle = TextStyle::new(11.5, 400.0).lh(17.3);
-    pub const FOOTER_META_BOLD: TextStyle = TextStyle::new(11.5, 700.0).lh(17.3);
-    pub const SECTION: TextStyle = TextStyle::new(16.0, 500.0).lh(24.0);
-    pub const TITLE: TextStyle = TextStyle::new(20.0, 500.0).lh(24.0).family(HEADINGS);
+    const FOOTER: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
+    const FOOTER_LINK: TextStyle = TextStyle::new(13.0, 400.0).lh(19.5);
+    const FOOTER_META: TextStyle = TextStyle::new(11.5, 400.0).lh(17.3);
+    const FOOTER_META_BOLD: TextStyle = TextStyle::new(11.5, 700.0).lh(17.3);
+    const SECTION: TextStyle = TextStyle::new(16.0, 500.0).lh(24.0);
+    const TITLE: TextStyle = TextStyle::new(20.0, 500.0).lh(24.0).family(HEADINGS);
     /// Monospace form text (the query editor) is body-sized; Bootstrap
     /// code/pre text is 87.5%; bucket identifiers marked `small` are 80%.
-    pub const MONO: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).mono();
-    pub const CODE: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).mono();
-    pub const MONO_SMALL: TextStyle = TextStyle::new(12.8, 400.0).lh(19.2).mono();
-    pub const MONO_CAPTION: TextStyle = MONO_SMALL;
-    pub const NAV: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).family(HEADINGS);
-    pub const BRAND: TextStyle = TextStyle::new(20.0, 400.0).lh(30.0).family(HEADINGS);
-    pub const H1: TextStyle = TextStyle::new(40.0, 500.0).lh(48.0).family(HEADINGS);
-    pub const H2: TextStyle = TextStyle::new(32.0, 500.0).lh(38.4).family(HEADINGS);
-    pub const H3: TextStyle = TextStyle::new(28.0, 500.0).lh(33.6).family(HEADINGS);
-    pub const H4: TextStyle = TextStyle::new(24.0, 500.0).lh(28.8).family(HEADINGS);
-    pub const H5: TextStyle = TextStyle::new(20.0, 500.0).lh(24.0).family(HEADINGS);
+    const MONO: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).mono();
+    const CODE: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0).mono();
+    const MONO_SMALL: TextStyle = TextStyle::new(12.8, 400.0).lh(19.2).mono();
+    const MONO_CAPTION: TextStyle = MONO_SMALL;
+    const NAV: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0).family(HEADINGS);
+    const BRAND: TextStyle = TextStyle::new(20.0, 400.0).lh(30.0).family(HEADINGS);
+    const H1: TextStyle = TextStyle::new(40.0, 500.0).lh(48.0).family(HEADINGS);
+    const H2: TextStyle = TextStyle::new(32.0, 500.0).lh(38.4).family(HEADINGS);
+    const H3: TextStyle = TextStyle::new(28.0, 500.0).lh(33.6).family(HEADINGS);
+    const H4: TextStyle = TextStyle::new(24.0, 500.0).lh(28.8).family(HEADINGS);
+    const H5: TextStyle = TextStyle::new(20.0, 500.0).lh(24.0).family(HEADINGS);
+
+    pub fn body() -> TextStyle {
+        scaled(BODY)
+    }
+    pub fn form_label() -> TextStyle {
+        scaled(FORM_LABEL)
+    }
+    pub fn label() -> TextStyle {
+        scaled(LABEL)
+    }
+    pub fn small() -> TextStyle {
+        scaled(SMALL)
+    }
+    pub fn footer() -> TextStyle {
+        scaled(FOOTER)
+    }
+    pub fn footer_link() -> TextStyle {
+        scaled(FOOTER_LINK)
+    }
+    pub fn footer_meta() -> TextStyle {
+        scaled(FOOTER_META)
+    }
+    pub fn footer_meta_bold() -> TextStyle {
+        scaled(FOOTER_META_BOLD)
+    }
+    pub fn section() -> TextStyle {
+        scaled(SECTION)
+    }
+    pub fn title() -> TextStyle {
+        scaled(TITLE)
+    }
+    pub fn mono() -> TextStyle {
+        scaled(MONO)
+    }
+    pub fn code() -> TextStyle {
+        scaled(CODE)
+    }
+    pub fn mono_small() -> TextStyle {
+        scaled(MONO_SMALL)
+    }
+    pub fn mono_caption() -> TextStyle {
+        scaled(MONO_CAPTION)
+    }
+    pub fn nav() -> TextStyle {
+        scaled(NAV)
+    }
+    pub fn brand() -> TextStyle {
+        scaled(BRAND)
+    }
+    pub fn h1() -> TextStyle {
+        scaled(H1)
+    }
+    pub fn h2() -> TextStyle {
+        scaled(H2)
+    }
+    pub fn h3() -> TextStyle {
+        scaled(H3)
+    }
+    pub fn h4() -> TextStyle {
+        scaled(H4)
+    }
+    pub fn h5() -> TextStyle {
+        scaled(H5)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn root_text_scaling_scales_font_metrics_without_scaling_layout() {
+            let scaled = scaled_for(BODY, 1.5);
+            assert_eq!(scaled.size, 24.0);
+            assert_eq!(scaled.line_height, 36.0);
+            assert_eq!(scaled.weight, BODY.weight);
+
+            let reduced = scaled_for(LABEL, 0.8);
+            assert!((reduced.size - 11.2).abs() < 0.0001);
+            assert!((reduced.line_height - 16.8).abs() < 0.0001);
+        }
+
+        #[test]
+        fn root_text_scale_rejects_invalid_values() {
+            assert_eq!(sanitize_scale(1.25), 1.25);
+            assert_eq!(sanitize_scale(f32::NAN), 1.0);
+            assert_eq!(sanitize_scale(0.0), 1.0);
+        }
+    }
 }

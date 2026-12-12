@@ -55,7 +55,7 @@ fn flow(parts: &[Part], t: AwTheme) -> El {
         }
     }
     let mut out = rich(content, spans)
-        .font(type_::BODY)
+        .font(type_::body())
         .color(t.text)
         .w_full()
         .wrap();
@@ -335,7 +335,7 @@ fn nudge_button(
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     text(label)
-        .font(type_::LABEL)
+        .font(type_::label())
         .color(rgb(255, 255, 255))
         .key(key)
         .role("button")
@@ -372,7 +372,7 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
         .border_layout()
         .child(
             text(crate::i18n::tr(locale, "home.supporterNudge.message"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(rgb(21, 87, 36))
                 .wrap(),
         )
@@ -390,7 +390,7 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
         )
         .child(
             text(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.primary)
                 .key("home-nudge-not-now")
                 .role("button")
@@ -419,7 +419,7 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
                 .press_on_return()
                 .cursor(Cursor::Pointer)
                 .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
-                .child(text("×").font(type_::BODY).color(rgb(21, 87, 36))),
+                .child(text("×").font(type_::body()).color(rgb(21, 87, 36))),
         )
 }
 
@@ -600,7 +600,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(section_title(crate::i18n::tr(&locale, "home.spreadTitle"), t).mb(8.0))
         .child(
             text(crate::i18n::tr(&locale, "home.spread1"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -630,7 +630,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         })
         .child(
             text(crate::i18n::tr(&locale, "home.support1"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -724,7 +724,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 crate::i18n::tr(&locale, "home.intro1"),
                 &[("android", android)],
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text)
             .w_full()
             .wrap()
@@ -732,7 +732,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         })
         .child(
             text(crate::i18n::tr(&locale, "home.intro3"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -747,7 +747,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(0.0)
                 .child(
                     text(crate::i18n::tr(&locale, "home.thanks"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text),
                 )
                 .child(survey)
@@ -783,12 +783,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .child(
                     text(format!("{} ", crate::i18n::tr(&locale, "home.landingHint")))
-                        .font(type_::SMALL.italic())
+                        .font(type_::small().italic())
                         .color(t.text),
                 )
                 .child(
                     text(crate::i18n::tr(&locale, "nav.settings"))
-                        .font(type_::SMALL.italic())
+                        .font(type_::small().italic())
                         .color(t.primary)
                         .key("home-landing-settings")
                         .role("link")
@@ -803,7 +803,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             });
                         }),
                 )
-                .child(text(".").font(type_::SMALL.italic()).color(t.text)),
+                .child(text(".").font(type_::small().italic()).color(t.text)),
         )
 }
 

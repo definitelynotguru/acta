@@ -465,7 +465,7 @@ fn editor_button(
         .fill(fill.unwrap_or(t.surface))
         .hover_fill(t.surface_muted)
         .border(1.0, t.border)
-        .child(text(label).font(type_::BODY).color(if fill.is_some() {
+        .child(text(label).font(type_::body()).color(if fill.is_some() {
             Color::WHITE
         } else {
             t.text
@@ -485,7 +485,7 @@ fn editor_text_input(
         .radius(3.0)
         .px(4.0)
         .child(
-            text_input(value, type_::BODY)
+            text_input(value, type_::body())
                 .key(key)
                 .single_line()
                 .color(t.text)
@@ -521,7 +521,7 @@ fn timeline_editor_modal(
                         .gap(8.0)
                         .child(
                             text(error.clone())
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(rgb(114, 28, 36))
                                 .grow(1.0)
                                 .shrink()
@@ -542,10 +542,10 @@ fn timeline_editor_modal(
             row()
                 .center_y()
                 .gap(8.0)
-                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                .child(text("◌").font(type_::body()).color(t.text_muted))
                 .child(
                     text(crate::i18n::tr(locale, "ui.timeline.applyingMutation"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted),
                 ),
         );
@@ -555,23 +555,23 @@ fn timeline_editor_modal(
             .center_y()
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.bucket"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .w(130.0),
             )
             .child(
                 text(draft.bucket_id.clone())
-                    .font(type_::BODY.mono())
+                    .font(type_::body().mono())
                     .color(t.text),
             ),
     );
     rows = rows.child(
         row()
             .center_y()
-            .child(text("ID").font(type_::LABEL).color(t.text).w(130.0))
+            .child(text("ID").font(type_::label()).color(t.text).w(130.0))
             .child(
                 text(draft.event_id.to_string())
-                    .font(type_::BODY.mono())
+                    .font(type_::body().mono())
                     .color(t.text),
             ),
     );
@@ -648,7 +648,7 @@ fn timeline_editor_modal(
                 .center_y()
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventEditor.duration"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text)
                         .w(130.0),
                 )
@@ -656,7 +656,7 @@ fn timeline_editor_modal(
                     text(friendly_duration(
                         (end - start).num_milliseconds() as f64 / 1000.0,
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted),
                 ),
         );
@@ -667,13 +667,13 @@ fn timeline_editor_modal(
             .w_full()
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.key"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .w(130.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.value"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text),
             ),
     );
@@ -700,9 +700,9 @@ fn timeline_editor_modal(
                 )
                 .center()
                 .child(if checked {
-                    text("✓").font(type_::LABEL).color(Color::WHITE)
+                    text("✓").font(type_::label()).color(Color::WHITE)
                 } else {
-                    text("").font(type_::LABEL)
+                    text("").font(type_::label())
                 })
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                     let Some(draft) = s.pages.timeline.edit.as_mut() else {
@@ -740,7 +740,7 @@ fn timeline_editor_modal(
                 .py(2.0)
                 .child(
                     text(key.clone())
-                        .font(type_::BODY.mono())
+                        .font(type_::body().mono())
                         .color(t.text_muted)
                         .w(130.0),
                 )
@@ -850,7 +850,7 @@ fn timeline_editor_modal(
                         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                         .child(
                             text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                                .font(type_::H5)
+                                .font(type_::h5())
                                 .color(t.text),
                         ),
                 )
@@ -2054,7 +2054,7 @@ fn timeline_canvas(
         let y = row_index as f32 * row_h + 11.0;
         overlay = overlay.child(
             text(row.label.clone())
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .absolute(7.0, y)
                 .w(LABEL_W - 12.0)
@@ -2123,7 +2123,7 @@ fn timeline_canvas(
             if bar_width > 42.0 {
                 overlay = overlay.child(
                     text(label.clone())
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text)
                         .absolute(x + 5.0, y + lane_h / 2.0 - 7.0)
                         .w(bar_width - 8.0)
@@ -2220,7 +2220,7 @@ fn timeline_canvas(
             let x = x_for(ts);
             overlay = overlay.child(
                 text(format_clock(ts))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(axis_text)
                     .absolute(x - 18.0, plot_h + 7.0)
                     .w(42.0),
@@ -2249,7 +2249,7 @@ fn timeline_canvas(
         if x.is_finite() && x < width - 20.0 {
             overlay = overlay.child(
                 text(day.format("%a %-d %B").to_string())
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(axis_text)
                     .absolute(x, plot_h + 36.0),
             );
@@ -2267,7 +2267,7 @@ fn timeline_canvas(
                 .border(1.0, t.border)
                 .child(
                     text(selected.clone())
-                        .font(type_::MONO_CAPTION)
+                        .font(type_::mono_caption())
                         .color(t.text),
                 ),
         );
@@ -2332,7 +2332,7 @@ fn filter_select_row(
         .w_full()
         .center_y()
         .gap(8.0)
-        .child(text(label).font(type_::BODY).color(t.text).w(82.0))
+        .child(text(label).font(type_::body()).color(t.text).w(82.0))
         .child(select_menu(
             key, value, 220.0, options, selected, t, on_pick,
         ))
@@ -2481,7 +2481,7 @@ fn filter_panel(
             .gap(8.0)
             .child(
                 text(crate::i18n::tr(locale, "ui.timeline.categories"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text)
                     .w(82.0),
             )
@@ -2513,8 +2513,12 @@ fn filter_panel(
                     .px(7.0)
                     .radius(4.0)
                     .fill(rgb(23, 162, 184))
-                    .child(text(cat.join(" > ")).font(type_::LABEL).color(Color::WHITE))
-                    .child(text(" ×").font(type_::LABEL).color(Color::WHITE))
+                    .child(
+                        text(cat.join(" > "))
+                            .font(type_::label())
+                            .color(Color::WHITE),
+                    )
+                    .child(text(" ×").font(type_::label()).color(Color::WHITE))
                     .key(format!("timeline-filter-category-{index}"))
                     .role("button")
                     .label(format!(
@@ -2603,31 +2607,31 @@ fn event_list(
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.start"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .w(155.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.end"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .w(155.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.duration"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .w(80.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.bucket"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .w(210.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "extraViews.search.title"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text)
                     .grow(1.0),
             ),
@@ -2704,7 +2708,7 @@ fn event_list(
                         " — "
                     }
                 ))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted)
                 .truncate(),
             );
@@ -2714,18 +2718,18 @@ fn event_list(
                 .w_full()
                 .py(5.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                .child(text(start_text).font(type_::LABEL).color(t.text).w(155.0))
-                .child(text(end_text).font(type_::LABEL).color(t.text).w(155.0))
+                .child(text(start_text).font(type_::label()).color(t.text).w(155.0))
+                .child(text(end_text).font(type_::label()).color(t.text).w(155.0))
                 .child(
                     text(duration_text)
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text)
                         .w(80.0)
                         .align(rune::Align::End),
                 )
                 .child(
                     text(format!("{} ({})", row_event.bucket_id, row_event.hostname))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text)
                         .w(210.0)
                         .truncate(),
@@ -2746,7 +2750,7 @@ fn event_list(
                     crate::i18n::tr(locale, "ui.timeline.listShowing"),
                     &[("shown", &shown_text), ("total", &total_text)],
                 ))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted)
             })
             .child(if shown < total {
@@ -2816,7 +2820,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(page_title(crate::i18n::tr(locale, "timeline.title"), t))
             .child(
                 text(crate::i18n::tr(locale, "common.loading"))
-                    .font(type_::SECTION)
+                    .font(type_::section())
                     .color(t.text_muted)
                     .mt(20.0),
             );
@@ -2977,7 +2981,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 "{}: 0s ago",
                 crate::i18n::tr(locale, "ui.timeInterval.lastUpdate")
             ))
-            .font(type_::SMALL)
+            .font(type_::small())
             .color(t.text_muted)
             .mt(4.0),
         );
@@ -2986,7 +2990,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(0.0)
         .child(
             text(crate::i18n::tr(locale, "ui.timeInterval.mode"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text)
                 .w(64.0),
         )
@@ -2997,7 +3001,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(0.0)
         .child(
             text(crate::i18n::tr(locale, "ui.timeInterval.range"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text)
                 .w(64.0),
         )
@@ -3024,7 +3028,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         range_row = range_row
             .child(input_shell(
-                text_input(&state.range_start_date, type_::BODY)
+                text_input(&state.range_start_date, type_::body())
                     .key("timeline-range-start-date")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.startDate"))
                     .single_line()
@@ -3033,9 +3037,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 100.0,
                 t,
             ))
-            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
             .child(input_shell(
-                text_input(&state.range_start_time, type_::BODY)
+                text_input(&state.range_start_time, type_::body())
                     .key("timeline-range-start-time")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.startTime"))
                     .single_line()
@@ -3044,9 +3048,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 72.0,
                 t,
             ))
-            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
             .child(input_shell(
-                text_input(&state.range_end_date, type_::BODY)
+                text_input(&state.range_end_date, type_::body())
                     .key("timeline-range-end-date")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.endDate"))
                     .single_line()
@@ -3055,9 +3059,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 100.0,
                 t,
             ))
-            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
             .child(input_shell(
-                text_input(&state.range_end_time, type_::BODY)
+                text_input(&state.range_end_time, type_::body())
                     .key("timeline-range-end-time")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.endTime"))
                     .single_line()
@@ -3066,7 +3070,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 72.0,
                 t,
             ))
-            .child(text(" ").font(type_::LABEL).color(t.text_muted).w(6.0))
+            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
             .child(button(
                 "timeline-apply-range",
                 crate::i18n::tr(locale, "ui.timeInterval.apply"),
@@ -3099,7 +3103,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let mut shifts = row()
             .center_y()
             .gap(0.0)
-            .child(text("Shift").font(type_::LABEL).color(t.text).w(64.0))
+            .child(text("Shift").font(type_::label()).color(t.text).w(64.0))
             .child(el().w(12.0));
         for (label, days) in [("-1w", -7), ("-1d", -1), ("+1d", 1), ("+1w", 7)] {
             shifts = shifts.child(button(
@@ -3260,7 +3264,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .px(6.0)
         .center()
         .fill(Color::TRANSPARENT)
-        .child(text("⋮").font(type_::BODY).color(t.text_muted))
+        .child(text("⋮").font(type_::body()).color(t.text_muted))
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             s.pages.timeline.swimlane_menu_open = !s.pages.timeline.swimlane_menu_open;
         });
@@ -3283,7 +3287,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if state.view_mode == TimelineViewMode::Timeline {
         toolbar = toolbar.child(
             text(crate::i18n::tr(locale, "timeline.scrollHint"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
         );
     }
@@ -3397,7 +3401,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
         root = root.child(
             text(crate::i18n::tr(locale, "ui.timeline.bucketsNoEvents"))
-                .font(type_::SMALL.italic())
+                .font(type_::small().italic())
                 .color(t.text_muted)
                 .mt(5.0),
         );
@@ -3437,10 +3441,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             row()
                                 .center_y()
                                 .gap(8.0)
-                                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                                .child(text("◌").font(type_::body()).color(t.text_muted))
                                 .child(
                                     text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
-                                        .font(type_::BODY)
+                                        .font(type_::body())
                                         .color(t.text),
                                 ),
                         )

@@ -212,7 +212,7 @@ fn limit_button(
                 .child(icon(glyph, 10.0).color(crate::theme::rgb(73, 80, 87)))
                 .child(
                     text(label)
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(crate::theme::rgb(73, 80, 87)),
                 ),
         )

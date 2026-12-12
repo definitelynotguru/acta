@@ -547,7 +547,7 @@ fn button_styled(
         .fill(if selected { active_fill } else { idle_fill })
         .hover_fill(if selected { active_fill } else { idle_fill })
         .border(1.0, if selected { active_fill } else { idle_border })
-        .child(text(label).font(type_::LABEL).color(if selected {
+        .child(text(label).font(type_::label()).color(if selected {
             Color::WHITE
         } else {
             idle_text
@@ -570,13 +570,13 @@ fn select_box(key: &'static str, value: String, width: f32, t: AwTheme) -> El {
                 .center_y()
                 .child(
                     text(value)
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0),
                 )
-                .child(text("⌄").font(type_::LABEL).color(t.text)),
+                .child(text("⌄").font(type_::label()).color(t.text)),
         )
 }
 
@@ -751,7 +751,7 @@ pub fn icon_button_dark(
                 .center_y()
                 .gap(5.0)
                 .child(icon(button_icon, 12.0).color(fg))
-                .child(text(label).font(type_::LABEL).color(fg)),
+                .child(text(label).font(type_::label()).color(fg)),
         )
         .on_press(on_press)
 }
@@ -794,7 +794,7 @@ pub fn clickable_chip(
         .fill(t.surface)
         .hover_fill(t.surface_muted)
         .border(1.0, rgb(222, 226, 230))
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text))
         .on_press(on_press)
 }
 
@@ -808,7 +808,7 @@ pub fn warning_alert(message: impl Into<String>, _t: AwTheme) -> El {
         .border_layout()
         .child(
             text(message.into())
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(rgb(133, 100, 4)),
         )
 }
@@ -823,7 +823,7 @@ pub fn danger_alert(message: impl Into<String>, _t: AwTheme) -> El {
         .border_layout()
         .child(
             text(message.into())
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(rgb(114, 28, 36)),
         )
 }
@@ -835,7 +835,7 @@ pub fn info_alert(message: impl Into<String>, t: AwTheme) -> El {
         .radius(4.0)
         .fill(t.info)
         .border(1.0, t.border_light)
-        .child(text(message.into()).font(type_::BODY).color(t.text))
+        .child(text(message.into()).font(type_::body()).color(t.text))
 }
 
 pub fn checkbox_row(
@@ -876,12 +876,12 @@ pub fn checkbox_row(
                 )
                 .center()
                 .child(if checked {
-                    text("✓").font(type_::LABEL).color(Color::WHITE)
+                    text("✓").font(type_::label()).color(Color::WHITE)
                 } else {
-                    text("").font(type_::LABEL)
+                    text("").font(type_::label())
                 }),
         )
-        .child(text(label).font(type_::BODY).color(t.text))
+        .child(text(label).font(type_::body()).color(t.text))
         .on_press(on_press)
 }
 

@@ -805,7 +805,7 @@ fn alert_link(
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     text(label)
-        .font(type_::BODY)
+        .font(type_::body())
         .color(color)
         .key(key.into())
         .role("link")
@@ -818,7 +818,7 @@ fn alert_link(
 }
 
 fn body_text(content: impl Into<String>, color: rune::Color) -> El {
-    text(content.into()).font(type_::BODY).color(color).wrap()
+    text(content.into()).font(type_::body()).color(color).wrap()
 }
 
 fn open_url_action(url: &'static str) -> impl Fn(&mut AppState, &mut Tx) + 'static {
@@ -852,7 +852,7 @@ fn flow(parts: &[Part], color: rune::Color, link_color: rune::Color) -> El {
         }
     }
     let mut out = rich(content, spans)
-        .font(type_::SMALL)
+        .font(type_::small())
         .color(color)
         .w_full()
         .wrap();
@@ -1112,7 +1112,7 @@ fn radio_option(index: u8, selected: Option<u8>, color: rune::Color) -> El {
         )
         .child(
             text(index.to_string())
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(color)
                 .mt(3.0),
         )
@@ -1126,7 +1126,7 @@ fn small_button(
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     text(label)
-        .font(type_::SMALL)
+        .font(type_::small())
         .color(color)
         .key(key)
         .px(7.0)
@@ -1153,7 +1153,7 @@ fn positive_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
                 notification_label(locale, "ui.userPoll.positiveIntro"),
                 notification_label(locale, "ui.userPoll.positiveHelp")
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(color)
             .wrap(),
         )
@@ -1248,7 +1248,7 @@ fn negative_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
         .gap(2.0)
         .child(
             text(notification_label(locale, "ui.userPoll.negativeIntro"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(color)
                 .wrap(),
         )
@@ -1302,7 +1302,7 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
                         .items_start()
                         .child(
                             text(notification_label(locale, "ui.userPoll.question"))
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(color)
                                 .wrap()
                                 .grow(1.0)

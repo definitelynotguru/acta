@@ -94,11 +94,11 @@ const META: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
 const META_BOLD: TextStyle = TextStyle::new(14.4, 700.0).lh(21.6);
 const NAV_TAB: TextStyle = TextStyle::new(16.0, 500.0)
     .lh(19.2)
-    .family(type_::H5.family);
+    .family(type_::HEADING_FAMILY);
 const TICK: TextStyle = TextStyle::new(11.5, 400.0).lh(14.0);
 
 fn vis_title(title: impl Into<String>, t: AwTheme) -> El {
-    text(title.into()).font(type_::H5).color(t.text)
+    text(title.into()).font(type_::h5()).color(t.text)
 }
 
 fn activity_heading(locale: &str, detail: impl Into<String>, t: AwTheme) -> El {
@@ -111,10 +111,10 @@ fn activity_heading(locale: &str, detail: impl Into<String>, t: AwTheme) -> El {
                 crate::i18n::tr(locale, "activity.title"),
                 crate::i18n::tr(locale, "activity.for")
             ))
-            .font(type_::H3)
+            .font(type_::h3())
             .color(t.text),
         )
-        .child(text(detail.into()).font(type_::H3).color(t.text_muted))
+        .child(text(detail.into()).font(type_::h3()).color(t.text_muted))
 }
 
 fn outline_color() -> Color {
@@ -276,7 +276,7 @@ fn control_button(
         .border(1.0, t.border)
         .child(
             text(label)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(if selected { Color::WHITE } else { t.text }),
         )
         .on_press(on_press)
@@ -326,7 +326,7 @@ fn group_button(
 
 fn button_text(label: impl Into<String>, selected: bool, t: AwTheme) -> El {
     text(label.into())
-        .font(type_::LABEL)
+        .font(type_::label())
         .color(if selected { Color::WHITE } else { t.text })
 }
 
@@ -341,7 +341,7 @@ fn button_icon_text(
         .center_y()
         .gap(5.0)
         .child(icon(icon_glyph, 13.0).color(color))
-        .child(text(label.into()).font(type_::LABEL).color(color))
+        .child(text(label.into()).font(type_::label()).color(color))
 }
 
 fn button_group(children: Vec<El>) -> El {
@@ -569,7 +569,7 @@ fn checkbox_row(
     let box_el = if checked {
         box_el.fill(t.primary).child(
             text("✓")
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(Color::WHITE)
                 .absolute(2.0, -3.0),
         )
@@ -592,7 +592,7 @@ fn checkbox_row(
         .center_y()
         .py(2.0)
         .child(box_el)
-        .child(text(label).font(type_::LABEL).color(color))
+        .child(text(label).font(type_::label()).color(color))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             if enabled {
                 on_press(s, tx);
@@ -617,7 +617,7 @@ fn dynamic_checkbox_row(
     if checked {
         box_el = box_el.fill(t.primary).child(
             text("✓")
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(Color::WHITE)
                 .absolute(2.0, -3.0),
         );
@@ -626,7 +626,7 @@ fn dynamic_checkbox_row(
     if let Some(glyph) = glyph {
         content = content.child(icon(glyph, 11.0).color(color));
     }
-    content = content.child(text(label.clone()).font(type_::LABEL).color(color));
+    content = content.child(text(label.clone()).font(type_::label()).color(color));
     el().key(key)
         .role("checkbox")
         .label(label)
@@ -1160,12 +1160,12 @@ fn missing_watcher_note(locale: &str, t: AwTheme) -> El {
                 "{} ",
                 crate::i18n::tr(locale, "visualizations.missingWatcher")
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(crate::theme::rgb(133, 100, 4)),
         )
         .child(
             text(crate::i18n::tr(locale, "visualizations.docLink"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.primary)
                 .key("missing-watcher-docs")
                 .role("link")
@@ -1556,7 +1556,7 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
     } else if let Some(x) = today_x {
         root = root.child(
             text(crate::i18n::tr(locale, "common.today"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(crate::theme::rgb(51, 51, 51))
                 .absolute(0.0, 15.0)
                 .left_frac(x / W),
@@ -1774,13 +1774,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             crate::i18n::tr(&locale, "activity.loadError"),
                             &[("error", error.as_str())],
                         ))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(crate::theme::rgb(114, 28, 36)),
                     ),
             ),
             _ => page.child(
                 text(crate::i18n::tr(&locale, "common.loading"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted)
                     .mt(14.0),
             ),
@@ -2084,7 +2084,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             } else {
                                 "›"
                             })
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text_muted),
                         ),
                 )
@@ -2153,7 +2153,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(icon(&LAYER_GROUP_ICON, 11.0).color(color))
                         .child(
                             text(crate::i18n::tr(&locale, "activity.allDevices"))
-                                .font(type_::LABEL)
+                                .font(type_::label())
                                 .color(color),
                         )
                 })
@@ -2199,7 +2199,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .child(spacer())
                     .child(
                         text(crate::i18n::tr(&locale, "activity.onlyThisDevice"))
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.primary)
                             .key(format!("host-only-{only_device}"))
                             .role("button")
@@ -2252,7 +2252,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .child(el().size(8.0, 8.0).radius(1.5).fill(device_color(index)))
                     .child(
                         text(device)
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text)
                             .w(160.0)
                             .truncate(),
@@ -2260,7 +2260,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .child(spacer())
                     .child(
                         text(format_duration(*duration))
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text)
                             .align(Align::End),
                     )
@@ -2274,7 +2274,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         } else {
                             String::new()
                         })
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.text_muted)
                         .w(92.0),
                     ),
@@ -2298,14 +2298,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .child(
                     text(crate::i18n::tr(&locale, "activity.multideviceNote"))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(crate::theme::rgb(12, 84, 96))
                         .w_full()
                         .wrap(),
                 )
                 .child(
                     text("×")
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(crate::theme::rgb(12, 84, 96))
                         .key("multidevice-note-dismiss")
                         .role("button")
@@ -2346,7 +2346,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             "activity.invalidRange"
                         },
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(crate::theme::rgb(133, 100, 4)),
                 ),
         );
@@ -2368,13 +2368,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .flex_wrap()
                 .child(
                     text(message)
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(crate::theme::rgb(133, 100, 4))
                         .wrap(),
                 )
                 .child(
                     text(crate::i18n::tr(&locale, "activity.diagnosticOpenRawData"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.primary)
                         .key("activity-diagnostic-raw-data")
                         .role("link")
@@ -2483,7 +2483,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .px(8.0)
         .child(
             text(date_display.clone())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(crate::theme::rgb(73, 80, 87)),
         )
         .child(spacer())
@@ -2664,7 +2664,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .center_y()
                     .fill(if active { t.primary } else { t.surface })
                     .hover_fill(if active { t.primary } else { t.surface_muted })
-                    .child(text(label).font(type_::LABEL).color(if active {
+                    .child(text(label).font(type_::label()).color(if active {
                         Color::WHITE
                     } else {
                         t.text
@@ -2794,7 +2794,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     "🐌 {}",
                     crate::i18n::tr(&locale, "activity.allTimeSlowHint")
                 ))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text_muted),
             ),
         );
@@ -2844,7 +2844,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 )
                                 .child(
                                     text("⚙")
-                                        .font(type_::SMALL)
+                                        .font(type_::small())
                                         .color(crate::theme::rgb(12, 84, 96))
                                         .key("uncategorized-notification-settings")
                                         .role("link")
@@ -2867,7 +2867,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(spacer())
                         .child(
                             text("×")
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(crate::theme::rgb(12, 84, 96))
                                 .key("uncategorized-notification-dismiss")
                                 .role("button")
@@ -2898,13 +2898,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 ),
                                 crate::i18n::tr(&locale, "uncategorized.hint")
                             ))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(crate::theme::rgb(12, 84, 96))
                             .wrap(),
                         )
                         .child(
                             text(crate::i18n::tr(&locale, "uncategorized.categoryBuilder"))
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(t.primary)
                                 .key("uncategorized-category-builder")
                                 .role("link")
@@ -2921,7 +2921,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         )
                         .child(
                             text(".")
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(crate::theme::rgb(12, 84, 96)),
                         ),
                 ),
@@ -2994,7 +2994,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 root = root.child(
                     col().w_full().py(10.0).child(
                         text(crate::i18n::tr(&locale, "activity.noViews"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.text_muted)
                             .wrap()
                             .w_full(),
@@ -3066,7 +3066,7 @@ fn filter_chip(
         .radius(10.0)
         .fill(if selected { t.primary_soft } else { t.surface })
         .border(1.0, if selected { t.primary } else { t.border })
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text))
         .on_press(on_press)
 }
 
@@ -3089,7 +3089,7 @@ fn filter_chip_owned(
         .radius(10.0)
         .fill(if selected { t.primary_soft } else { t.surface })
         .border(1.0, if selected { t.primary } else { t.border })
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text))
         .on_press(on_press)
 }
 

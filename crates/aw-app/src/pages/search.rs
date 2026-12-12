@@ -370,7 +370,7 @@ fn summary_events_view(
         "search-summary-key-box",
         38.0,
         t,
-        text_input(&state.summary_key, type_::BODY)
+        text_input(&state.summary_key, type_::body())
             .key("search-summary-key")
             .label(crate::i18n::tr(locale, "ui.eventView.dataKey"))
             .placeholder(
@@ -398,7 +398,7 @@ fn raw_events_view(events: &[Value], t: AwTheme) -> El {
     // scroll pane. Long lines overflow just as they do upstream.
     col().w_full().pb(16.0).child(
         text(serde_json::to_string_pretty(events).unwrap_or_else(|_| "[]".into()))
-            .font(type_::MONO_CAPTION)
+            .font(type_::mono_caption())
             .color(t.text),
     )
 }
@@ -502,7 +502,7 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
                 .fill(t.surface_muted)
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventList.title"))
-                        .font(type_::H4)
+                        .font(type_::h4())
                         .color(t.text),
                 )
                 .child(
@@ -510,7 +510,7 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
                         crate::i18n::tr(locale, "ui.eventList.showing"),
                         &[("shown", &shown.to_string()), ("total", &total.to_string())],
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted),
                 )
                 .child(rune::spacer())
@@ -596,21 +596,21 @@ fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
                 .hover_fill(t.surface_muted)
                 .child(
                     text(event_short_datetime(event, locale))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .role("cell")
                         .w(150.0),
                 )
                 .child(
                     text(event_duration(event))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .role("cell")
                         .w(72.0),
                 )
                 .child(
                     text(url.clone())
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.primary)
                         .w(430.0)
                         .cursor(rune::Cursor::Pointer)
@@ -622,7 +622,7 @@ fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
                             let _ = tx.open_url(&url);
                         }),
                 )
-                .child(text(title).font(type_::BODY).color(t.text).role("cell")),
+                .child(text(title).font(type_::body()).color(t.text).role("cell")),
         );
     }
     table
@@ -748,7 +748,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     "{}: {hostname}",
                     crate::i18n::tr(&locale, "ui.search.hostname")
                 ))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text_muted),
             )
             .child(rune::spacer())
@@ -791,7 +791,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 "ui.search.showOptions"
                             },
                         ))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text),
                     )
                     .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -876,7 +876,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(Spinner::new().size(16.0).color(t.text).build(&kit))
                 .child(
                     text(crate::i18n::tr(&locale, "ui.search.searching"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text),
                 ),
         );
@@ -891,7 +891,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         crate::i18n::tr(&locale, "extraViews.search.windowEvents"),
                         events.len()
                     ))
-                    .font(type_::H5)
+                    .font(type_::h5())
                     .color(t.text),
                 );
                 root = root.child(selectable_window_events(
@@ -913,7 +913,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         crate::i18n::tr(&locale, "extraViews.search.browserEvents"),
                         events.len()
                     ))
-                    .font(type_::H5)
+                    .font(type_::h5())
                     .color(t.text)
                     .mt(8.0),
                 );
@@ -925,7 +925,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if !state.searching && no_window && no_browser {
             root = root.child(
                 text(crate::i18n::tr(&locale, "extraViews.search.noResults"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted),
             );
         }
@@ -935,7 +935,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .pt(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "search.notFound"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text),
                 )
                 .child(
@@ -944,7 +944,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .gap(7.0)
                         .child(
                             text(crate::i18n::tr(&locale, "search.addWeek"))
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(t.text),
                         )
                         .child(small_button(

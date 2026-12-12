@@ -461,9 +461,9 @@ fn select_like(
         .radius(4.0)
         .fill(Color::WHITE)
         .border(1.0, rgb(206, 212, 218))
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text))
         .child(spacer())
-        .child(text("⌄").font(type_::LABEL).color(t.text_muted))
+        .child(text("⌄").font(type_::label()).color(t.text_muted))
         .on_press(on_press)
 }
 
@@ -485,14 +485,19 @@ fn stat_card(
         .fill(t.surface)
         .border(1.0, rgb(223, 223, 223))
         .border_layout()
-        .child(text(title).font(type_::LABEL).color(t.text_muted))
+        .child(text(title).font(type_::label()).color(t.text_muted))
         .child(
             text(value)
                 .font(rune::tok::TextStyle::new(24.0, 600.0).lh(28.8))
                 .color(t.text)
                 .mt(4.0),
         )
-        .child(text(detail).font(type_::LABEL).color(detail_color).mt(3.0))
+        .child(
+            text(detail)
+                .font(type_::label())
+                .color(detail_color)
+                .mt(3.0),
+        )
 }
 
 fn configured_start_of_week(core: &CoreData) -> u32 {
@@ -579,7 +584,7 @@ fn stacked_barchart(
     let plot_w = width - LEFT;
     if buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
         return text(crate::i18n::tr(locale, "visualizations.noData"))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(rgb(170, 170, 170))
             .mt(8.0);
     }
@@ -647,7 +652,7 @@ fn stacked_barchart(
         let y = (TOP + PLOT_H - PLOT_H * i as f32 / horizontal_lines as f32).round();
         root = root.child(
             text(label)
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(tick_color)
                 .absolute(0.0, y - 6.0)
                 .w(17.0)
@@ -658,7 +663,7 @@ fn stacked_barchart(
         let x = LEFT + index as f32 * slot;
         root = root.child(
             text(label.clone())
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(tick_color)
                 .absolute(x, TOP + PLOT_H + 8.0)
                 .w(slot)
@@ -702,7 +707,7 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t
     rows.sort_by(|a, b| b.4.abs().total_cmp(&a.4.abs()));
     if rows.is_empty() {
         return text(crate::i18n::tr(locale, "ui.trends.noData"))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text_muted)
             .mt(8.0);
     }
@@ -751,28 +756,28 @@ fn trends_table(current: &PeriodBucket, previous: &PeriodBucket, locale: &str, t
                 .border_layout()
                 .child(
                     text(category_path_label(locale, &path))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .grow(1.0)
                         .truncate(),
                 )
                 .child(
                     text(localized_duration(locale, cur))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .w(199.72)
                         .align(Align::End),
                 )
                 .child(
                     text(localized_duration(locale, prev))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .w(201.05)
                         .align(Align::End),
                 )
                 .child(
                     text(format_delta(locale, cur, prev))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(delta_class_color(delta, t))
                         .w(183.05)
                         .align(Align::End),
@@ -793,7 +798,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t))
             .child(
                 text(crate::i18n::tr(&locale, "common.loading"))
-                    .font(type_::SECTION)
+                    .font(type_::section())
                     .color(t.text_muted)
                     .mt(20.0),
             );
@@ -919,7 +924,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(8.0)
         .child(
             text(crate::i18n::tr(&locale, "activity.showCategory"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text),
         )
         .child(select_like(
@@ -956,7 +961,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             crate::i18n::tr(&locale, "ui.trends.comparing"),
             crate::i18n::tr(&locale, "ui.trends.vs")
         ))
-        .font(type_::LABEL)
+        .font(type_::label())
         .color(t.text_muted)
         .mb(4.0),
     );
@@ -1052,7 +1057,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .center_y()
                 .gap(8.0)
                 .mt(16.0)
-                .child(text("◌").font(type_::BODY).color(t.text_muted))
+                .child(text("◌").font(type_::body()).color(t.text_muted))
                 .child(
                     text({
                         let days = period_days.to_string();
@@ -1061,7 +1066,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             &[("days", &days)],
                         )
                     })
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted),
                 ),
         );
@@ -1132,7 +1137,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 } else {
                     crate::i18n::tr(&locale, "ui.trends.timePerDay")
                 })
-                .font(type_::H5)
+                .font(type_::h5())
                 .color(t.text),
             )
             .child(
@@ -1177,7 +1182,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     root = root.child(chart_frame);
     root = root.child(
         text(crate::i18n::tr(&locale, "ui.trends.topChanges"))
-            .font(type_::H5)
+            .font(type_::h5())
             .color(t.text)
             .mt(24.0),
     );

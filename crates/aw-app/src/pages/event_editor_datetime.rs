@@ -338,7 +338,7 @@ fn picker_button(
         .border(1.0, rgb(206, 212, 218))
         .child(
             text(label)
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(if enabled { t.text } else { t.text_muted }),
         );
     if enabled {
@@ -411,7 +411,7 @@ pub(crate) fn datetime_input_row(
             text(label)
                 .font(rune::tok::TextStyle {
                     weight: 700.0,
-                    ..type_::BODY
+                    ..type_::body()
                 })
                 .color(t.text)
                 .w(130.0),
@@ -421,7 +421,7 @@ pub(crate) fn datetime_input_row(
                 .center_y()
                 .gap(4.0)
                 .child(input_shell(
-                    text_input(edit, type_::BODY)
+                    text_input(edit, type_::body())
                         .key(format!("{key_prefix}-{field_name}"))
                         .label(label)
                         .single_line()
@@ -508,7 +508,7 @@ pub(crate) fn datetime_picker(
         weekdays = weekdays.child(
             el().w(45.0)
                 .center()
-                .child(text(weekday).font(type_::SMALL).color(t.text_muted)),
+                .child(text(weekday).font(type_::small()).color(t.text_muted)),
         );
     }
     panel = panel.child(weekdays);
@@ -551,7 +551,7 @@ pub(crate) fn datetime_picker(
                     } else {
                         String::new()
                     })
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(if selected { Color::WHITE } else { t.text }),
                 );
             if enabled {
@@ -582,7 +582,7 @@ pub(crate) fn datetime_picker(
         .child(icon(&CLOCK, 12.0).color(t.text_muted))
         .child(
             text(current.format("%H:%M:%S").to_string())
-                .font(type_::LABEL.mono())
+                .font(type_::label().mono())
                 .color(t.text)
                 .w(74.0),
         );

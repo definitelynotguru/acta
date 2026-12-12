@@ -315,7 +315,7 @@ fn fc_button(
         })
         .border(1.0, rgb(44, 62, 80))
         .opacity(if enabled { 1.0 } else { 0.65 })
-        .child(text(label).font(type_::BODY).color(Color::WHITE));
+        .child(text(label).font(type_::body()).color(Color::WHITE));
     if enabled {
         button = button.on_press(on_press);
     }
@@ -494,7 +494,7 @@ fn calendar_grid(
         if hour < last_hour {
             body = body.child(
                 text(format_slot_hour(hour))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted)
                     .absolute(5.0, y + hour_h / 2.0 - 7.0)
                     .w(AXIS_W - 9.0)
@@ -579,7 +579,7 @@ fn calendar_grid(
                 };
                 event_el = event_el.child(
                     text(content)
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(Color::WHITE)
                         .truncate(),
                 );
@@ -624,7 +624,7 @@ fn calendar_grid(
         };
         overlay = overlay.child(
             text(label)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text)
                 .absolute(AXIS_W + column as f32 * column_w, 6.0)
                 .w(column_w)
@@ -731,7 +731,7 @@ pub(super) fn calendar_view(
             .gap(3.0)
             .child(
                 text(crate::i18n::tr(locale, "ui.calendar.bucket"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text),
             )
             .child(select_menu(
@@ -755,7 +755,7 @@ pub(super) fn calendar_view(
             .gap(3.0)
             .child(
                 text(crate::i18n::tr(locale, "ui.calendar.show"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text),
             )
             .child(select_menu(
@@ -873,7 +873,7 @@ pub(super) fn calendar_view(
                     crate::i18n::tr(locale, "ui.devOnly.notProduction"),
                     crate::i18n::tr(locale, "ui.devOnly.timelineExperiment")
                 ))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(rgb(133, 100, 4))
                 .grow(1.0)
                 .shrink()
@@ -902,7 +902,7 @@ pub(super) fn calendar_view(
     if events.is_empty() && !cal.selected_bucket.is_empty() {
         body = body.child(
             text(crate::i18n::tr(locale, "ui.calendar.noEvents"))
-                .font(type_::SMALL.italic())
+                .font(type_::small().italic())
                 .color(t.text_muted)
                 .px(12.0)
                 .mt(5.0),
@@ -919,7 +919,7 @@ pub(super) fn calendar_view(
                 .border(1.0, t.border_light)
                 .child(
                     text(selected.clone())
-                        .font(type_::MONO_CAPTION)
+                        .font(type_::mono_caption())
                         .color(t.text),
                 ),
         );

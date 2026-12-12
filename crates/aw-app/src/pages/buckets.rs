@@ -246,7 +246,7 @@ fn menu_item(
     if let Some(glyph) = glyph {
         content = content.child(icon(glyph, 13.0).color(color));
     }
-    content = content.child(text(label.clone()).font(type_::BODY).color(color));
+    content = content.child(text(label.clone()).font(type_::body()).color(color));
     el().key(key)
         .role("menuitem")
         .label(label.clone())
@@ -967,7 +967,7 @@ fn device_card(
                 text(device.hostname.clone())
                     .font(rune::tok::TextStyle {
                         weight: 700.0,
-                        ..type_::BODY
+                        ..type_::body()
                     })
                     .color(t.text),
             )
@@ -976,7 +976,7 @@ fn device_card(
                     text(crate::i18n::tr(&locale, "buckets.thisDevice"))
                         .font(rune::tok::TextStyle {
                             weight: 700.0,
-                            ..type_::SMALL
+                            ..type_::small()
                         })
                         .color(Color::WHITE)
                         .px(5.0)
@@ -995,7 +995,7 @@ fn device_card(
                 crate::i18n::tr(&locale, "ui.buckets.id"),
                 device.device_id
             ))
-            .font(type_::SMALL)
+            .font(type_::small())
             .color(t.text_muted),
         );
     }
@@ -1010,10 +1010,10 @@ fn device_card(
                     .gap(4.0)
                     .child(
                         text(crate::i18n::tr(&locale, "buckets.lastUpdatedInline"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text_muted),
                     )
-                    .child(text(friendly_time(updated)).font(type_::LABEL).color(
+                    .child(text(friendly_time(updated)).font(type_::label()).color(
                         if is_recent(updated) {
                             t.success
                         } else {
@@ -1025,7 +1025,7 @@ fn device_card(
     } else {
         name_col = name_col.child(
             text(crate::i18n::tr(&locale, "buckets.noEventsYet"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
         );
     }
@@ -1203,7 +1203,11 @@ fn device_card(
                 .border(1.0, rgb_hex(t, 255, 238, 186))
                 .border_layout()
                 .child(icon(&EXCLAMATION_TRIANGLE, 12.0).color(rgb_hex(t, 133, 100, 4)))
-                .child(text(msg).font(type_::LABEL).color(rgb_hex(t, 133, 100, 4))),
+                .child(
+                    text(msg)
+                        .font(type_::label())
+                        .color(rgb_hex(t, 133, 100, 4)),
+                ),
         );
     }
 
@@ -1231,19 +1235,24 @@ fn bucket_row(s: &AppState, bucket: &Bucket, t: AwTheme) -> El {
         ),
     };
     let updated = text(updated_text.clone())
-        .font(type_::LABEL)
+        .font(type_::label())
         .color(updated_color);
     // Same underline construction as rune-kit's link control, but kept inline
     // because upstream places the timestamp at the far edge inside the anchor:
     // the kit control's trailing slot does not flex to the right edge.
-    let underline_bottom = ((type_::CODE.line_height - type_::CODE.size) * 0.5 - 1.0).max(0.0);
+    let underline_bottom = ((type_::code().line_height - type_::code().size) * 0.5 - 1.0).max(0.0);
     let label_wrap = el()
         .key(format!("link-label-{id}"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .a11y_hidden()
-        .child(text(id.clone()).font(type_::CODE).color(t.text).truncate())
+        .child(
+            text(id.clone())
+                .font(type_::code())
+                .color(t.text)
+                .truncate(),
+        )
         .child(
             el().key(format!("link-underline-{id}"))
                 .pin(Some(0.0), None, Some(0.0), Some(underline_bottom))
@@ -1649,7 +1658,7 @@ fn alert(
         .border(1.0, border)
         .child(
             text(body)
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(fg)
                 .grow(1.0)
                 .shrink()
@@ -1657,7 +1666,7 @@ fn alert(
         )
         .child(
             text("×")
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(fg)
                 .key(format!("dismiss-alert-{key}"))
                 .role("button")
@@ -1699,10 +1708,10 @@ fn modal_frame(title: String, t: AwTheme, body: El, buttons: El) -> El {
                         .px(16.0)
                         .py(12.0)
                         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                        .child(text(title).font(type_::H5).color(t.text))
+                        .child(text(title).font(type_::h5()).color(t.text))
                         .child(
                             text("×")
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(t.text_muted)
                                 .key("modal-close")
                                 .role("button")
@@ -1743,7 +1752,7 @@ fn modal_button(
         .radius(4.0)
         .fill(fill.unwrap_or(t.surface))
         .border(1.0, t.border)
-        .child(text(label).font(type_::BODY).color(if !enabled {
+        .child(text(label).font(type_::body()).color(if !enabled {
             t.text_muted
         } else if fill.is_some() {
             Color::WHITE
@@ -1814,14 +1823,14 @@ fn tool_bucket_select(
                 .center_y()
                 .child(
                     text(shown.to_string())
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(if enabled { t.text } else { t.text_muted })
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(text("▾").font(type_::SMALL).color(t.text_muted)),
+                .child(text("▾").font(type_::small()).color(t.text_muted)),
         );
     if enabled {
         button = button.focus_on_press().press_on_return().on_press(
@@ -1875,7 +1884,7 @@ fn tool_bucket_select(
                     .hover_fill(rgb_hex(t, 240, 241, 243))
                     .child(
                         text(option.clone())
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text)
                             .truncate(),
                     )
@@ -1901,7 +1910,7 @@ fn tool_error(key: &'static str, error: &str, t: AwTheme) -> El {
         .border(1.0, rgb_hex(t, 245, 198, 203))
         .child(
             text(error.to_string())
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(rgb_hex(t, 114, 28, 36))
                 .w_full()
                 .wrap(),
@@ -1962,11 +1971,11 @@ fn validation_disclosure(
         .py(3.0)
         .child(
             text(if open { "▾" } else { "▸" })
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text),
         )
         .child(icon(status_icon, 13.0).color(status_color))
-        .child(text(summary).font(type_::BODY).color(t.text));
+        .child(text(summary).font(type_::body()).color(t.text));
     summary_button = summary_button.on_press(move |s: &mut AppState, _tx: &mut Tx| {
         let state = &mut s.pages.buckets;
         match section {
@@ -1989,7 +1998,11 @@ fn validation_disclosure(
 }
 
 fn detail_text(body: String, t: AwTheme) -> El {
-    text(body).font(type_::SMALL).color(t.text).w_full().wrap()
+    text(body)
+        .font(type_::small())
+        .color(t.text)
+        .w_full()
+        .wrap()
 }
 
 fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) -> El {
@@ -2000,12 +2013,12 @@ fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwThem
         .py(8.0)
         .child(
             text(crate::i18n::tr(locale, "ui.bucketValidate.title"))
-                .font(type_::H4)
+                .font(type_::h4())
                 .color(t.text),
         )
         .child(
             text(crate::i18n::tr(locale, "ui.bucketValidate.intro"))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -2013,7 +2026,7 @@ fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwThem
         )
         .child(
             text(crate::i18n::tr(locale, "ui.bucketValidate.bucket"))
-                .font(type_::H5)
+                .font(type_::h5())
                 .color(t.text)
                 .mt(8.0),
         )
@@ -2027,7 +2040,7 @@ fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwThem
         )))
         .child(
             text(crate::i18n::tr(locale, "ui.bucketValidate.select"))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text)
                 .mt(6.0),
         );
@@ -2038,7 +2051,7 @@ fn validation_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwThem
                 crate::i18n::tr(locale, "ui.bucketValidate.events"),
                 events.len()
             ))
-            .font(type_::SMALL)
+            .font(type_::small())
             .color(t.text)
             .mt(4.0),
         );
@@ -2251,13 +2264,13 @@ fn merge_column(
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .child(text(title).font(type_::H5).color(t.text))
+        .child(text(title).font(type_::h5()).color(t.text))
         .child(el().w_full().mt(4.0).child(tool_bucket_select(
             picker, title, selected, bucket_ids, open_menu, t,
         )))
         .child(
             text(help)
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -2270,7 +2283,7 @@ fn merge_column(
                 crate::i18n::tr(locale, "ui.bucketMerge.events"),
                 events.len()
             ))
-            .font(type_::SMALL)
+            .font(type_::small())
             .color(t.text)
             .mt(4.0),
         );
@@ -2294,12 +2307,12 @@ fn merge_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) ->
         .py(8.0)
         .child(
             text(crate::i18n::tr(locale, "ui.bucketMerge.title"))
-                .font(type_::H4)
+                .font(type_::h4())
                 .color(t.text),
         )
         .child(
             text(crate::i18n::tr(locale, "ui.bucketMerge.intro"))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -2345,7 +2358,7 @@ fn merge_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) ->
             .mt(8.0)
             .child(
                 text(crate::i18n::tr(locale, "ui.bucketMerge.overlapping"))
-                    .font(type_::H4)
+                    .font(type_::h4())
                     .color(t.text),
             )
             .child(
@@ -2353,7 +2366,7 @@ fn merge_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) ->
                     crate::i18n::tr(locale, "ui.bucketMerge.overlapFound"),
                     &[("count", overlaps.len().to_string().as_str())],
                 ))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .mt(4.0),
             );
@@ -2374,7 +2387,7 @@ fn merge_tool(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) ->
                         js_date_to_string(second.timestamp + second.duration),
                         js_event_id(second.id)
                     ))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text)
                     .w_full()
                     .wrap()
@@ -2413,7 +2426,7 @@ fn bucket_tools(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) 
                 crate::i18n::tr(locale, "ui.devOnly.notProduction"),
                 crate::i18n::tr(locale, "ui.devOnly.bucketTools")
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(rgb_hex(t, 133, 100, 4))
             .grow(1.0)
             .shrink()
@@ -2434,14 +2447,14 @@ fn bucket_tools(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) 
                 .border(1.0, rgb_hex(t, 108, 117, 125))
                 .child(
                     text(crate::i18n::tr(locale, "ui.devOnly.hide"))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(rgb_hex(t, 108, 117, 125)),
                 )
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
                     s.pages.buckets.bucket_tools_hidden = true;
                 }),
         )
-        .child(text(".").font(type_::BODY).color(rgb_hex(t, 133, 100, 4)));
+        .child(text(".").font(type_::body()).color(rgb_hex(t, 133, 100, 4)));
     warning = warning.radius(4.0);
 
     col()
@@ -2453,7 +2466,7 @@ fn bucket_tools(state: &State, bucket_ids: &[String], locale: &str, t: AwTheme) 
         .child(el().w_full().padding(4.0).child(warning))
         .child(
             text(crate::i18n::tr(locale, "buckets.tools"))
-                .font(type_::H4)
+                .font(type_::h4())
                 .color(t.text)
                 .px(8.0)
                 .py(8.0),
@@ -2480,7 +2493,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .child(Spinner::new().size(16.0).color(t.text_muted).build(&kit))
                     .child(
                         text(crate::i18n::tr(&locale, "buckets.loading"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.text_muted),
                     ),
             );
@@ -2507,7 +2520,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page = page.child(
         text(crate::i18n::tr(&locale, "buckets.importExportTitle"))
             .key("buckets-import-export-title")
-            .font(type_::H4)
+            .font(type_::h4())
             .color(t.text)
             // CSS vertical margins collapse here: the card's 16px bottom
             // margin and h4's 24px top margin overlap rather than add.
@@ -2529,7 +2542,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .fill(rgb_hex(t, 247, 247, 247))
                 .child(
                     text(crate::i18n::tr(&locale, "buckets.importBuckets"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .px(20.0)
                         .py(12.0)
@@ -2582,7 +2595,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .center_y()
                         .child(
                             text(crate::i18n::tr(&locale, "buckets.importPlaceholder"))
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(t.text_muted)
                                 .pl(10.0),
                         )
@@ -2595,7 +2608,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .border_sides([0.0, 0.0, 0.0, 1.0], rgb_hex(t, 206, 212, 218))
                                 .child(
                                     text("Browse")
-                                        .font(type_::BODY)
+                                        .font(type_::body())
                                         .color(rgb_hex(t, 73, 80, 87)),
                                 ),
                         ),
@@ -2630,7 +2643,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .child(Spinner::new().size(13.0).color(t.text_muted).build(&kit))
                     .child(
                         text(crate::i18n::tr(&locale, "buckets.importing"))
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text_muted),
                     ),
             ),
@@ -2639,7 +2652,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     import_card = import_card.child(
         el().px(20.0).pt(16.0).pb(20.0).child(
             text(crate::i18n::tr(&locale, "buckets.importHelpNew"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -2668,7 +2681,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .fill(rgb_hex(t, 247, 247, 247))
                 .child(
                     text(crate::i18n::tr(&locale, "buckets.exportBuckets"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .px(20.0)
                         .py(12.0)
@@ -2680,7 +2693,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             el().px(20.0).pt(20.0).child(
                 text(crate::i18n::tr(&locale, "buckets.exportHelp"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted)
                     .w_full()
                     .wrap(),
@@ -2722,7 +2735,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 } else {
                                     crate::i18n::tr(&locale, "buckets.exportAllJson")
                                 })
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(rgb_hex(t, 108, 117, 125)),
                             ),
                         )
@@ -2792,12 +2805,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .gap(4.0)
                     .child(
                         text(crate::i18n::tr(&locale, "buckets.moreWatchers"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(rgb_hex(t, 12, 84, 96)),
                     )
                     .child(
                         text(crate::i18n::tr(&locale, "buckets.docsLink"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.primary)
                             .cursor(Cursor::Pointer)
                             .role("link")
@@ -2808,7 +2821,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 );
                             }),
                     )
-                    .child(text(".").font(type_::BODY).color(rgb_hex(t, 12, 84, 96))),
+                    .child(text(".").font(type_::body()).color(rgb_hex(t, 12, 84, 96))),
             ),
     );
 
@@ -2830,14 +2843,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     crate::i18n::tr(&locale, "buckets.deleteConfirm"),
                     &[("id", bucket_id.as_str())],
                 ))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text),
             )
             .child(
                 text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
                     .font(rune::tok::TextStyle {
                         weight: 700.0,
-                        ..type_::BODY
+                        ..type_::body()
                     })
                     .color(t.text),
             );
@@ -2852,7 +2865,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .border(1.0, rgb_hex(t, 245, 198, 203))
                     .child(
                         text(err.clone())
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(rgb_hex(t, 114, 28, 36)),
                     ),
             );
@@ -2914,20 +2927,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         &[("hostname", selection.hostname.as_str())],
                     )
                 ))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text),
             )
             .child(
                 text(crate::i18n::tr(&locale, "buckets.deletePermanent"))
                     .font(rune::tok::TextStyle {
                         weight: 700.0,
-                        ..type_::BODY
+                        ..type_::body()
                     })
                     .color(t.text),
             )
             .child(
                 text(crate::i18n::tr(&locale, "buckets.bucketsToDelete"))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted),
             );
         let mut id_list = col().w_full().pl(24.0);
@@ -2937,10 +2950,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .w_full()
                     .center_y()
                     .gap(6.0)
-                    .child(text("•").font(type_::SMALL).color(t.text_muted))
+                    .child(text("•").font(type_::small()).color(t.text_muted))
                     .child(
                         text(id.clone())
-                            .font(type_::MONO_SMALL)
+                            .font(type_::mono_small())
                             .color(rgb_hex(t, 189, 65, 71)),
                     ),
             );
@@ -2962,7 +2975,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .border(1.0, rgb_hex(t, 245, 198, 203))
                     .child(
                         text(err.clone())
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(rgb_hex(t, 114, 28, 36)),
                     ),
             );

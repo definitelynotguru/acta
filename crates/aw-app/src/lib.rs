@@ -921,7 +921,7 @@ pub(crate) fn effective_locale(s: &AppState) -> String {
 
 /// Upstream accepts only whole percentages 80–150 for `textSize`; invalid
 /// persisted values fall back to 100%.
-pub(crate) fn text_size_zoom(value: f64) -> f32 {
+pub(crate) fn text_size_scale(value: f64) -> f32 {
     if value.fract() == 0.0 && (80.0..=150.0).contains(&value) {
         (value / 100.0) as f32
     } else {
@@ -930,13 +930,11 @@ pub(crate) fn text_size_zoom(value: f64) -> f32 {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    // Rune's public zoom is browser-like page zoom, not a root-font rem unit.
-    // It is still the closest framework-level approximation of upstream's
-    // html font-size percentage because Acta translated Bootstrap's rem-based
-    // density into reference-pixel layout values. Fixed-pixel upstream layout
-    // (notably container breakpoints) is a documented approximation.
+    // Upstream sets the document root font size as a percentage. Apply that
+    // only to Acta's Bootstrap-derived type ramp rather than using browser-like
+    // page zoom, so fixed reference-pixel layout dimensions do not scale.
     let text_size = crate::pages::settings::categories::effective_f64(s, "textSize", 100.0);
-    cx.zoom(text_size_zoom(text_size));
+    crate::theme::awtype::set_root_text_scale(text_size_scale(text_size));
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
     let shell = shell::shell(
         s,
@@ -1178,20 +1176,20 @@ mod tests {
     use super::{
         AppState, category_navigation_guard_needed, landing_route_for_local_path,
         next_visible_clock_wake, resolve_locale, resolved_content_width, resolved_theme_dark,
-        server_locale_for_local_cache, text_size_zoom, unsaved_category_close_response,
+        server_locale_for_local_cache, text_size_scale, unsaved_category_close_response,
         visible_clock_slot,
     };
     use crate::routes::Route;
 
     #[test]
-    fn text_size_zoom_accepts_only_upstream_integer_percentages() {
-        assert_eq!(text_size_zoom(100.0), 1.0);
-        assert_eq!(text_size_zoom(80.0), 0.8);
-        assert_eq!(text_size_zoom(150.0), 1.5);
-        assert_eq!(text_size_zoom(79.0), 1.0);
-        assert_eq!(text_size_zoom(151.0), 1.0);
-        assert_eq!(text_size_zoom(100.5), 1.0);
-        assert_eq!(text_size_zoom(f64::NAN), 1.0);
+    fn text_size_scale_accepts_only_upstream_integer_percentages() {
+        assert_eq!(text_size_scale(100.0), 1.0);
+        assert_eq!(text_size_scale(80.0), 0.8);
+        assert_eq!(text_size_scale(150.0), 1.5);
+        assert_eq!(text_size_scale(79.0), 1.0);
+        assert_eq!(text_size_scale(151.0), 1.0);
+        assert_eq!(text_size_scale(100.5), 1.0);
+        assert_eq!(text_size_scale(f64::NAN), 1.0);
     }
 
     #[test]

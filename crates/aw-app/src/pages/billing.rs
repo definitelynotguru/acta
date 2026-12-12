@@ -481,7 +481,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                                 if selected { "☑" } else { "☐" },
                                                 *host
                                             ))
-                                            .font(type_::BODY)
+                                            .font(type_::body())
                                             .color(t.text),
                                         )
                                         .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
@@ -573,7 +573,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .center()
                                         .border(1.0, t.border)
                                         .fill(t.surface_muted)
-                                        .child(text("$").font(type_::BODY).color(t.text_muted)),
+                                        .child(text("$").font(type_::body()).color(t.text_muted)),
                                 )
                                 .child(input(
                                     "billing-rate",
@@ -622,7 +622,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if loading {
         page = page.child(
             text(crate::i18n::tr(&locale, "common.loading"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted)
                 .mt(12.0),
         );
@@ -646,7 +646,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         page = page
             .child(
                 text(summary)
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted)
                     .mt(12.0)
                     .mb(5.0),
@@ -695,7 +695,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .or_insert_with(|| TextEdit::new(""))
                 })
             } else {
-                el().child(text(rate_text).font(type_::BODY).color(t.text).w(90.0))
+                el().child(text(rate_text).font(type_::body()).color(t.text).w(90.0))
             };
             page = page.child(
                 row()
@@ -704,10 +704,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .h(42.0)
                     .center_y()
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                    .child(text(label).font(type_::BODY).color(t.text).w(470.0))
-                    .child(text(hours).font(type_::BODY).color(t.text).w(120.0))
+                    .child(text(label).font(type_::body()).color(t.text).w(470.0))
+                    .child(text(hours).font(type_::body()).color(t.text).w(120.0))
                     .child(el().w(120.0).center_y().child(rate_cell))
-                    .child(text(amount_text).font(type_::BODY).color(t.text).w(120.0)),
+                    .child(text(amount_text).font(type_::body()).color(t.text).w(120.0)),
             );
         }
         let hours = format!("{:.2}", total_duration / 3600.0);

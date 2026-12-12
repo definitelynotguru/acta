@@ -64,7 +64,7 @@ pub fn button(
         disabled,
         t,
         None,
-        type_::BODY,
+        type_::body(),
         on_press,
     )
 }
@@ -132,7 +132,7 @@ pub fn icon_button(
         disabled,
         t,
         Some((icon, 13.0)),
-        type_::BODY,
+        type_::body(),
         on_press,
     )
 }
@@ -171,7 +171,7 @@ pub fn small_button(
         false,
         t,
         None,
-        type_::LABEL,
+        type_::label(),
         on_press,
     )
     .h(31.0)
@@ -193,7 +193,7 @@ pub fn alert(message: impl Into<String>, t: AwTheme) -> El {
         .border(1.0, t.danger)
         .child(
             text(message.into())
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.danger)
                 .wrap()
                 .w_full(),
@@ -201,7 +201,7 @@ pub fn alert(message: impl Into<String>, t: AwTheme) -> El {
 }
 
 pub fn form_label(label: impl Into<String>, t: AwTheme) -> El {
-    text(label.into()).font(type_::FORM_LABEL).color(t.text)
+    text(label.into()).font(type_::form_label()).color(t.text)
 }
 
 pub fn icon_chip(icon: &'static Icon, label: impl Into<String>, t: AwTheme) -> El {
@@ -219,7 +219,7 @@ pub fn icon_chip(icon: &'static Icon, label: impl Into<String>, t: AwTheme) -> E
         .fill(fill)
         .border(1.0, border)
         .child(rune::icon(icon, 12.0).color(t.text))
-        .child(text(label.into()).font(type_::LABEL).color(t.text))
+        .child(text(label.into()).font(type_::label()).color(t.text))
 }
 
 pub fn field_box(key: impl Into<String>, width: f32, height: f32, t: AwTheme, child: El) -> El {
@@ -286,12 +286,12 @@ pub fn checkbox(
                 .border(1.0, if checked { t.primary } else { t.border })
                 .center()
                 .child(if checked {
-                    text("✓").font(type_::LABEL).color(Color::WHITE)
+                    text("✓").font(type_::label()).color(Color::WHITE)
                 } else {
-                    text("").font(type_::LABEL)
+                    text("").font(type_::label())
                 }),
         )
-        .child(text(label).font(type_::BODY).color(t.text))
+        .child(text(label).font(type_::body()).color(t.text))
         .on_press(on_press)
 }
 
@@ -407,8 +407,8 @@ fn timeline_chart_impl(
         row()
             .w_full()
             .justify_between()
-            .child(text(start_label).font(type_::LABEL).color(t.text_muted))
-            .child(text(end_label).font(type_::LABEL).color(t.text_muted)),
+            .child(text(start_label).font(type_::label()).color(t.text_muted))
+            .child(text(end_label).font(type_::label()).color(t.text_muted)),
     );
     if entries.is_empty() {
         return out.child(
@@ -436,7 +436,7 @@ fn timeline_chart_impl(
                         .hover_fill(upstream_darken(color, 0.1))
                         .help(tooltip)
                         .clip_rounded(2.0)
-                        .child(text(label).font(type_::LABEL).color(ink)),
+                        .child(text(label).font(type_::label()).color(ink)),
                 ),
         );
     }

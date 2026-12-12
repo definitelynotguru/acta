@@ -507,7 +507,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         crate::i18n::tr(&locale, "ui.alerts.goalName"),
                                         goal.name
                                     ))
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text),
                                 )
                                 .child(
@@ -516,7 +516,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         crate::i18n::tr(&locale, "ui.alerts.category"),
                                         goal.category.join(" > ")
                                     ))
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text),
                                 )
                                 .child(
@@ -528,7 +528,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         crate::i18n::tr(&locale, "ui.alerts.minutes"),
                                         if done { "✓" } else { "×" }
                                     ))
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(if done {
                                         t.success
                                     } else {
@@ -617,7 +617,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ))
                     .child(
                         text(crate::i18n::tr(&locale, "ui.alerts.autoRefresh"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.text),
                     ),
             ),
@@ -629,7 +629,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 crate::i18n::tr(&locale, "ui.alerts.lastUpdated"),
                 state.last_updated.borrow()
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text_muted)
             .mt(5.0),
         );
@@ -640,10 +640,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(section_title(crate::i18n::tr(&locale, "ui.alerts.newAlert"), t).mb(8.0))
         .child(col().w_full().gap(16.0)
             .child(row().w_full().center_y()
-                .child(text(crate::i18n::tr(&locale, "ui.alerts.name")).font(type_::BODY).color(t.text).w(183.328))
+                .child(text(crate::i18n::tr(&locale, "ui.alerts.name")).font(type_::body()).color(t.text).w(183.328))
                 .child(input("alert-name", &state.name, "", 906.672, t, |s: &mut AppState| &mut s.pages.alerts.name)))
             .child(row().w_full().center_y()
-                .child(text(crate::i18n::tr(&locale, "ui.alerts.category")).font(type_::BODY).color(t.text).w(183.328))
+                .child(text(crate::i18n::tr(&locale, "ui.alerts.category")).font(type_::body()).color(t.text).w(183.328))
                 .child(select_menu(
                     "alert-category-select",
                     "",
@@ -660,9 +660,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .h(38.0)
                 .px(12.0)))
             .child(row().w_full().center_y()
-                .child(text(crate::i18n::tr(&locale, "ui.alerts.goal")).font(type_::BODY).color(t.text).w(183.328))
+                .child(text(crate::i18n::tr(&locale, "ui.alerts.goal")).font(type_::body()).color(t.text).w(183.328))
                 .child(input("alert-goal", &state.goal, "", 824.094, t, |s: &mut AppState| &mut s.pages.alerts.goal))
-                .child(el().w(83.578).h(38.0).center().border(1.0, t.border).border_layout().fill(t.surface_muted).child(text(crate::i18n::tr(&locale, "ui.alerts.minutes")).font(type_::BODY).color(t.text_muted))))
+                .child(el().w(83.578).h(38.0).center().border(1.0, t.border).border_layout().fill(t.surface_muted).child(text(crate::i18n::tr(&locale, "ui.alerts.minutes")).font(type_::body()).color(t.text_muted))))
             .child(row().child(button("alert-add", if saving {
                         crate::i18n::tr(&locale, "ui.alerts.saving").to_string()
                     } else {

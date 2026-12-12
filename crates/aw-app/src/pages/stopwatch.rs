@@ -425,7 +425,7 @@ fn timer_row(
     let event_id = event.id.unwrap_or(0);
     // Upstream StopwatchEntry is one flex line: bold label, a muted "|"
     // separator, the time sentence, then the action buttons flush right.
-    let mut time_el = text(time_text_value).font(type_::BODY).color(t.text);
+    let mut time_el = text(time_text_value).font(type_::body()).color(t.text);
     if let Some(live) = live {
         time_el = time_el.live_text_reflow(&live);
     }
@@ -442,14 +442,14 @@ fn timer_row(
             text(label)
                 .font(rune::tok::TextStyle {
                     weight: 700.0,
-                    ..type_::BODY
+                    ..type_::body()
                 })
                 .color(t.text)
                 .shrink()
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(text(" | ").font(type_::BODY).color(t.text_muted))
+        .child(text(" | ").font(type_::body()).color(t.text_muted))
         .child(time_el.shrink().min_w(0.0).truncate())
         .child(spacer())
         .child(if running {
@@ -531,9 +531,9 @@ fn sw_meta_row(label: &'static str, value: impl Into<String>, mono: bool, t: AwT
         .child(
             text(value.into())
                 .font(if mono {
-                    type_::BODY.mono()
+                    type_::body().mono()
                 } else {
-                    type_::BODY
+                    type_::body()
                 })
                 .color(t.text),
         )
@@ -567,9 +567,9 @@ fn sw_data_editor(
                     .border(1.0, if checked { t.primary } else { t.border })
                     .center()
                     .child(if checked {
-                        text("✓").font(type_::LABEL).color(Color::WHITE)
+                        text("✓").font(type_::label()).color(Color::WHITE)
                     } else {
-                        text("").font(type_::LABEL)
+                        text("").font(type_::label())
                     }),
             )
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -586,7 +586,7 @@ fn sw_data_editor(
         .radius(3.0)
         .px(4.0)
         .child(
-            text_input(value_edit, type_::BODY)
+            text_input(value_edit, type_::body())
                 .key(format!("stopwatch-edit-data-{key}"))
                 .label(format!("{key} value"))
                 .single_line()
@@ -633,7 +633,7 @@ fn sw_editor_button(
         .fill(fill.unwrap_or(t.surface))
         .hover_fill(t.surface_muted)
         .border(1.0, t.border)
-        .child(text(label).font(type_::BODY).color(if fill.is_some() {
+        .child(text(label).font(type_::body()).color(if fill.is_some() {
             Color::WHITE
         } else {
             t.text
@@ -653,7 +653,7 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
     ));
     rows = rows.child(sw_meta_row("ID", draft.event_id.to_string(), false, t));
     if let Some(err) = &draft.error {
-        rows = rows.child(text(err.clone()).font(type_::BODY).color(t.danger).wrap());
+        rows = rows.child(text(err.clone()).font(type_::body()).color(t.danger).wrap());
     }
     rows = rows.child(
         row()
@@ -672,7 +672,7 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
                     .radius(3.0)
                     .px(4.0)
                     .child(
-                        text_input(&draft.start, type_::BODY)
+                        text_input(&draft.start, type_::body())
                             .key("stopwatch-edit-start")
                             .on_edit(|s: &mut AppState| {
                                 &mut s
@@ -703,7 +703,7 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
                     .radius(3.0)
                     .px(4.0)
                     .child(
-                        text_input(&draft.end, type_::BODY)
+                        text_input(&draft.end, type_::body())
                             .key("stopwatch-edit-end")
                             .on_edit(|s: &mut AppState| {
                                 &mut s
@@ -753,14 +753,14 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
                 .py(2.0)
                 .child(
                     text(key.clone())
-                        .font(type_::BODY.mono())
+                        .font(type_::body().mono())
                         .color(t.text_muted)
                         .w(110.0),
                 )
                 .child(sw_data_editor(field_index, key, value_edit, original, t))
                 .child(
                     text(format!(" ({})", sw_type_name(original)))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted),
                 ),
         );
@@ -859,7 +859,7 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
                         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                         .child(
                             text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                                .font(type_::H5)
+                                .font(type_::h5())
                                 .color(t.text),
                         ),
                 )
@@ -924,7 +924,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(page_title(crate::i18n::tr(&locale, "stopwatch.title"), t))
                 .child(
                     text("?")
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text_muted)
                         .role("button")
                         .label(crate::i18n::tr(&locale, "stopwatch.aboutTitle"))
@@ -963,7 +963,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if loading {
         page = page.child(
             text(crate::i18n::tr(&locale, "common.loading"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted),
         );
     } else {
@@ -971,7 +971,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if running.is_empty() {
             page = page.child(
                 text(crate::i18n::tr(&locale, "stopwatch.noRunning"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted)
                     .mt(6.0),
             );
@@ -1019,7 +1019,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .push(event);
             }
             for (date, day_events) in grouped.iter().rev() {
-                page = page.child(text(date).font(type_::LABEL).color(t.text).mt(8.0));
+                page = page.child(text(date).font(type_::label()).color(t.text).mt(8.0));
                 for event in day_events {
                     let live = live_for(state, event.id);
                     page = page.child(timer_row(event.clone(), now, live, &locale, t));

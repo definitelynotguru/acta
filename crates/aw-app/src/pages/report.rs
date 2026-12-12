@@ -1303,7 +1303,7 @@ fn report_timeline_canvas(
         if bar_w > 44.0 && !label.is_empty() {
             overlay = overlay.child(
                 text(label.clone())
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(ink)
                     .absolute(x + 5.0, y + lane_h / 2.0 - 7.0)
                     .w(bar_w - 8.0)
@@ -1350,7 +1350,7 @@ fn report_timeline_canvas(
                 if x < width - 20.0 {
                     overlay = overlay.child(
                         text(ts.with_timezone(&Local).format("%H:%M").to_string())
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(axis_text)
                             .absolute(x - 18.0, plot_h + 5.0)
                             .w(42.0),
@@ -1377,7 +1377,7 @@ fn report_timeline_canvas(
                 if x.is_finite() && x < width - 40.0 {
                     overlay = overlay.child(
                         text(label)
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(axis_text)
                             .absolute(x, plot_h + 29.0),
                     );
@@ -1404,7 +1404,7 @@ fn report_timeline_canvas(
             if x.is_finite() && x < width - 40.0 {
                 overlay = overlay.child(
                     text(day.format("%a %-d %B").to_string())
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(axis_text)
                         .absolute(x, plot_h + 29.0),
                 );
@@ -1423,7 +1423,7 @@ fn report_timeline_canvas(
                 .border(1.0, t.border)
                 .child(
                     text(selected.clone())
-                        .font(type_::MONO_CAPTION)
+                        .font(type_::mono_caption())
                         .color(t.text),
                 ),
         );
@@ -1760,7 +1760,7 @@ fn report_barchart(
         let y = plot_h - ((*value / y_max).clamp(0.0, 1.0) as f32 * (plot_h - 8.0));
         out = out.child(
             text(hour_tick_label(*value))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text_muted)
                 .absolute(2.0, y - 7.0)
                 .w(31.0),
@@ -1777,7 +1777,7 @@ fn report_barchart(
         let center = plot_x + index as f32 * band + band / 2.0;
         out = out.child(
             text(report_bucket_label(*bucket_start, hourly))
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text_muted)
                 .absolute((center - 31.0).max(plot_x), plot_h + 5.0)
                 .w(72.0)
@@ -2092,7 +2092,7 @@ fn report_event_list(events: &[serde_json::Value], state: &State, locale: &str, 
                 .fill(t.surface_muted)
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventList.title"))
-                        .font(type_::H4)
+                        .font(type_::h4())
                         .color(t.text),
                 )
                 .child({
@@ -2102,7 +2102,7 @@ fn report_event_list(events: &[serde_json::Value], state: &State, locale: &str, 
                         crate::i18n::tr(locale, "ui.eventList.showing"),
                         &[("shown", &shown_count), ("total", &total_count)],
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted)
                 })
                 .child(spacer())
@@ -2198,7 +2198,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(page_title(crate::i18n::tr(&locale, "report.title"), t))
         .child(
             text(crate::i18n::tr(&locale, "report.description"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .mt(8.0),
         )
@@ -2280,7 +2280,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .fill(crate::theme::rgb(23, 162, 184))
                     .child(
                         text(format!("{label} ×"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(rune::Color::WHITE),
                     )
                     .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
@@ -2308,7 +2308,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     "{}: {hostname}",
                     crate::i18n::tr(&locale, "ui.search.hostname")
                 ))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
             )
             .child(spacer())
@@ -2318,7 +2318,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 } else {
                     format!("▾ {}", crate::i18n::tr(&locale, "ui.search.showOptions"))
                 })
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text)
                 .key("report-toggle-options")
                 .role("button")
@@ -2438,7 +2438,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(Spinner::new().size(16.0).color(t.text).build(&kit))
                 .child(
                     text(crate::i18n::tr(&locale, "ui.search.searching"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text),
                 ),
         );
@@ -2464,13 +2464,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             crate::i18n::tr(&locale, "report.foundEvents"),
                             &[("count", &count), ("seconds", &seconds)],
                         ))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                     })
                     .child(spacer())
                     .child(
                         text(crate::i18n::tr(&locale, "ui.report.exportAs"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text_muted),
                     )
                     .child(outline_button(
@@ -2534,7 +2534,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             &[("shown", "500"), ("total", &total)],
                         )
                     })
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted)
                     .mt(4.0),
                 );
@@ -2675,7 +2675,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .radius(4.0)
                         .child(
                             text(report_events_json(&events))
-                                .font(type_::MONO_CAPTION)
+                                .font(type_::mono_caption())
                                 .color(t.text)
                                 .w_full(),
                         ),
@@ -2690,7 +2690,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(2.0)
                 .child(
                     text(crate::i18n::tr(&locale, "search.notFound"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text),
                 )
                 .child(
@@ -2699,7 +2699,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .center_y()
                         .child(
                             text(crate::i18n::tr(&locale, "search.addWeek"))
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(t.text),
                         )
                         .child(outline_button(

@@ -871,7 +871,12 @@ fn wrapping_icon_chip(icon: &'static rune::Icon, label: String, t: AwTheme) -> E
         .shrink()
         .min_w(0.0)
         .child(rune::icon(icon, 12.0).color(t.text))
-        .child(text(label).font(type_::LABEL).color(t.text).wrap_anywhere())
+        .child(
+            text(label)
+                .font(type_::label())
+                .color(t.text)
+                .wrap_anywhere(),
+        )
 }
 
 fn event_list(
@@ -965,7 +970,7 @@ fn event_list(
                 .fill(t.surface_muted)
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventList.title"))
-                        .font(type_::H4)
+                        .font(type_::h4())
                         .color(t.text),
                 )
                 .child(
@@ -973,7 +978,7 @@ fn event_list(
                         crate::i18n::tr(locale, "ui.eventList.showing"),
                         &[("shown", &shown.to_string()), ("total", &total.to_string())],
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted),
                 )
                 .child(rune::spacer())
@@ -1820,7 +1825,7 @@ fn summary_view(
             "query-summary-key-box",
             38.0,
             t,
-            text_input(&state.summary_key, type_::BODY)
+            text_input(&state.summary_key, type_::body())
                 .key("query-summary-key")
                 .label(crate::i18n::tr(locale, "ui.eventView.dataKey"))
                 .placeholder(
@@ -1950,7 +1955,7 @@ fn raw_result(value: &Value, t: AwTheme) -> El {
     // scroll pane. Long lines overflow just as they do upstream.
     col().key("query-raw-result").w_full().pb(16.0).child(
         text(format_query_result(value))
-            .font(type_::MONO_CAPTION)
+            .font(type_::mono_caption())
             .color(t.text),
     )
 }
@@ -1977,7 +1982,7 @@ fn input_line(
         width,
         38.0,
         t,
-        text_input(edit, type_::BODY)
+        text_input(edit, type_::body())
             .key(key)
             .label(placeholder)
             .placeholder(placeholder, t.text_muted)
@@ -2044,13 +2049,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(page_title(crate::i18n::tr(&locale, "query.title"), t))
         .child(
             row().flex_wrap().items_baseline().gap(3.0)
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpPrefix")).font(type_::BODY).color(t.text))
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpLink")).font(type_::BODY).color(t.primary).cursor(rune::Cursor::Pointer)
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpPrefix")).font(type_::body()).color(t.text))
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpLink")).font(type_::body()).color(t.primary).cursor(rune::Cursor::Pointer)
                     .role("link").label(crate::i18n::tr(&locale, "query.docsHelpLink")).focusable(true).press_on_return()
                     .on_press(|_s: &mut AppState, tx: &mut Tx| {
                         let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
                     }))
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpSuffix")).font(type_::BODY).color(t.text)),
+                .child(text(crate::i18n::tr(&locale, "query.docsHelpSuffix")).font(type_::body()).color(t.text)),
         )
         .child(divider(t).mt(6.0).mb(6.0));
 
@@ -2238,7 +2243,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             "Update Query",
             "Update Query",
             text(format!("Update saved query \"{selected_name}\"?"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .wrap()
                 .w_full(),
@@ -2313,7 +2318,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(6.0)
             .child(
                 text(crate::i18n::tr(&locale, "ui.query.savedNameLabel"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text),
             )
             .child(input_line(
@@ -2396,7 +2401,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .gap(6.0)
             .child(
                 text(crate::i18n::tr(&locale, "ui.query.newNameLabel"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text),
             )
             .child(input_line(
@@ -2474,7 +2479,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             text(format!(
                 "Delete saved query \"{delete_name}\"? This cannot be undone."
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text)
             .wrap()
             .w_full(),
@@ -2532,7 +2537,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         editor_box(
             "query-editor-box",
             t,
-            text_input(&state.query_code, type_::MONO)
+            text_input(&state.query_code, type_::mono())
                 .key("query-editor")
                 .label(crate::i18n::tr(&locale, "ui.query.run"))
                 .color(t.text)
@@ -2570,7 +2575,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(if state.query_loader.is_busy() {
                 text(crate::i18n::tr(&locale, "ui.query.running"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted)
             } else {
                 text(
@@ -2583,7 +2588,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         })
                         .unwrap_or_default(),
                 )
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
             }),
     );

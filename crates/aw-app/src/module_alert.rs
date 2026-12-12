@@ -99,7 +99,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     if rows.is_empty() {
         list = list.child(
             text("No status updates yet.")
-                .font(awtype::SMALL)
+                .font(awtype::small())
                 .color(t.text_muted),
         );
     } else {

@@ -94,7 +94,7 @@ fn checkbox(checked: bool, t: AwTheme) -> El {
     if checked {
         box_el.fill(t.primary).child(
             text("✓")
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(Color::WHITE)
                 .absolute(2.0, -3.0),
         )

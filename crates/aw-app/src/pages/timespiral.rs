@@ -371,7 +371,7 @@ fn timespiral_shape(
     let Some((events, scales)) = spiral_model(events, width) else {
         return el().w_full().h(80.0).center().child(
             text(crate::i18n::tr(locale, "timespiral.noEvents"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted),
         );
     };
@@ -595,7 +595,7 @@ fn timespiral_shape(
                 .radius(4.0)
                 .fill(t.surface)
                 .border(1.0, t.border)
-                .child(text(selected).font(type_::MONO_CAPTION).color(t.text)),
+                .child(text(selected).font(type_::mono_caption()).color(t.text)),
         );
     }
 
@@ -683,7 +683,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(page_title(crate::i18n::tr(&locale, "timespiral.title"), t))
             .child(
                 text(crate::i18n::tr(&locale, "common.loading"))
-                    .font(type_::SECTION)
+                    .font(type_::section())
                     .color(t.text_muted)
                     .mt(20.0),
             );
@@ -719,12 +719,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(4.0)
                 .child(
                     text(crate::i18n::tr(&locale, "timespiral.bucketLabel"))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.text_muted),
                 )
                 .child(
                     text(bucket.id.clone())
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(rgb(255, 45, 146)),
                 )
                 .child(
@@ -732,12 +732,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         "· {}",
                         crate::i18n::tr(&locale, "timespiral.eventsLabel")
                     ))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted),
                 )
                 .child(
                     text(events.len().to_string())
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.text_muted),
                 ),
         );
@@ -759,10 +759,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .center_y()
                     .gap(8.0)
                     .mt(8.0)
-                    .child(text("◌").font(type_::BODY).color(t.text_muted))
+                    .child(text("◌").font(type_::body()).color(t.text_muted))
                     .child(
                         text(crate::i18n::tr(&locale, "timespiral.loading"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text_muted),
                     ),
             );
@@ -802,7 +802,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 crate::i18n::tr(&locale, "timespiral.noAfkBucket"),
                 crate::i18n::tr(&locale, "timespiral.noAfkBucketSuffix")
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text_muted)
             .mt(16.0),
         );

@@ -354,7 +354,7 @@ fn nav_item(
     row()
         .center_y()
         .child(icon(glyph, 16.0).color(t.nav_text).ml(4.0).mr(4.0))
-        .child(text(label).font(type_::NAV).color(t.nav_text))
+        .child(text(label).font(type_::nav()).color(t.nav_text))
         .key(key)
         .role("link")
         .label(label)
@@ -382,7 +382,12 @@ fn brand(t: AwTheme) -> El {
         .press_on_return()
         .cursor(Cursor::Pointer)
         .child(el().size(30.0, 30.0).pixels(logo_pixels()))
-        .child(text("Acta").font(type_::BRAND).color(t.brand_text).ml(8.0))
+        .child(
+            text("Acta")
+                .font(type_::brand())
+                .color(t.brand_text)
+                .ml(8.0),
+        )
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             s.set_route(Route::Home);
         })
@@ -398,7 +403,7 @@ fn nav_menu_trigger(
     row()
         .center_y()
         .child(icon(glyph, 16.0).color(t.nav_text).ml(4.0).mr(4.0))
-        .child(text(label).font(type_::NAV).color(t.nav_text))
+        .child(text(label).font(type_::nav()).color(t.nav_text))
         .child(icon(&CARET_DOWN, 10.0).color(t.nav_text).ml(4.0))
         .key(key)
         .role("button")
@@ -654,7 +659,7 @@ fn footer_link(label: &'static str, url: &'static str, glyph: &'static Icon, t: 
     row()
         .center_y()
         .child(icon(glyph, 16.0).color(color).ml(4.0).mr(4.0))
-        .child(text(label).font(type_::FOOTER_LINK).color(color))
+        .child(text(label).font(type_::footer_link()).color(color))
         .cursor(Cursor::Pointer)
         .role("link")
         .label(label)
@@ -684,7 +689,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                 .center_y()
                 .child(
                     text(localized_shell_label(&locale, "footer.madeWith"))
-                        .font(type_::FOOTER)
+                        .font(type_::footer())
                         .color(t.footer_text),
                 )
                 .child(
@@ -704,7 +709,7 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                 )
                 .child(
                     text(localized_shell_label(&locale, "footer.byDevs"))
-                        .font(type_::FOOTER)
+                        .font(type_::footer())
                         .color(t.footer_text),
                 ),
         )
@@ -715,23 +720,23 @@ pub fn footer(s: &AppState, t: AwTheme) -> El {
                 .pt(9.0)
                 .child(
                     text(localized_shell_label(&locale, "footer.host"))
-                        .font(type_::FOOTER_META_BOLD)
+                        .font(type_::footer_meta_bold())
                         .color(t.footer_muted),
                 )
                 .child(
                     text(format!(" {host}"))
-                        .font(type_::FOOTER_META)
+                        .font(type_::footer_meta())
                         .color(t.footer_muted),
                 )
                 .child(el().w(8.0).h(1.0))
                 .child(
                     text(localized_shell_label(&locale, "footer.version"))
-                        .font(type_::FOOTER_META_BOLD)
+                        .font(type_::footer_meta_bold())
                         .color(t.footer_muted),
                 )
                 .child(
                     text(format!(" {version}"))
-                        .font(type_::FOOTER_META)
+                        .font(type_::footer_meta())
                         .color(t.footer_muted),
                 ),
         )
@@ -861,11 +866,11 @@ pub fn page_card(key: &'static str, t: AwTheme) -> El {
 }
 
 pub fn page_title(title: impl Into<String>, t: AwTheme) -> El {
-    text(title.into()).font(type_::H3).color(t.text)
+    text(title.into()).font(type_::h3()).color(t.text)
 }
 
 pub fn section_title(title: impl Into<String>, t: AwTheme) -> El {
-    text(title.into()).font(type_::H4).color(t.text)
+    text(title.into()).font(type_::h4()).color(t.text)
 }
 
 pub fn divider(t: AwTheme) -> El {

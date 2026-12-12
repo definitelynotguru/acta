@@ -1607,7 +1607,7 @@ fn small_button(
         .border(1.0, if accent { t.primary } else { t.border })
         .child(
             text(label)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(if accent { Color::WHITE } else { t.text }),
         )
         .on_press(on_press)
@@ -1693,7 +1693,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             .pl(indent)
             .child(
                 text(expander)
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(if *has_children { t.text } else { t.text_muted })
                     .key(format!("exp-{key}"))
                     .cursor(if *has_children {
@@ -1708,14 +1708,14 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         }
                     }),
             )
-            .child(text(name).font(type_::BODY).color(t.text));
+            .child(text(name).font(type_::body()).color(t.text));
         if let Some(dot) = color_dot {
             name_row = name_row.child(dot);
         }
         name_row = name_row
             .child(
                 text(rule_label)
-                    .font(type_::MONO_CAPTION)
+                    .font(type_::mono_caption())
                     .color(t.text_muted)
                     .pl(10.0),
             )
@@ -1807,7 +1807,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         .gap(8.0)
                         .child(
                             text(crate::i18n::tr(&locale, "ui.categoryEditor.name"))
-                                .font(type_::LABEL)
+                                .font(type_::label())
                                 .color(t.text_muted)
                                 .w(46.0),
                         )
@@ -1818,7 +1818,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .py(4.0)
                                 .w(280.0)
                                 .child(
-                                    rune::text_input(&editor.edit_name, type_::BODY)
+                                    rune::text_input(&editor.edit_name, type_::body())
                                         .key(format!("edit-name-{key}"))
                                         .label(crate::i18n::tr(&locale, "ui.categoryEditor.name"))
                                         .single_line()
@@ -1834,7 +1834,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         .gap(8.0)
                         .child(
                             text(crate::i18n::tr(&locale, "ui.categoryEditor.rule"))
-                                .font(type_::LABEL)
+                                .font(type_::label())
                                 .color(t.text_muted)
                                 .w(46.0),
                         )
@@ -1859,7 +1859,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .py(4.0)
                                 .w(280.0)
                                 .child(
-                                    rune::text_input(&editor.edit_regex, type_::BODY)
+                                    rune::text_input(&editor.edit_regex, type_::body())
                                         .key(format!("edit-rule-{key}"))
                                         .label(crate::i18n::tr(
                                             &locale,
@@ -1888,7 +1888,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 &locale,
                                 "ui.categoryEditor.caseInsensitive",
                             ))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text_muted),
                         ),
                 );
@@ -1904,7 +1904,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 }
                 let mut fields_row = row().center_y().gap(6.0).child(
                     text(crate::i18n::tr(&locale, "ui.categoryEditor.matchFields"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(46.0),
                 );
@@ -1934,7 +1934,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "ui.categoryEditor.matchFieldsHelp",
                     ))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted),
                 );
 
@@ -1944,7 +1944,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         .gap(8.0)
                         .child(
                             text(crate::i18n::tr(&locale, "settings.categorization.priority"))
-                                .font(type_::LABEL)
+                                .font(type_::label())
                                 .color(t.text_muted)
                                 .w(46.0),
                         )
@@ -1955,7 +1955,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 .py(4.0)
                                 .w(90.0)
                                 .child(
-                                    rune::text_input(&editor.edit_priority, type_::BODY)
+                                    rune::text_input(&editor.edit_priority, type_::body())
                                         .key(format!("edit-priority-{key}"))
                                         .label(crate::i18n::tr(
                                             &locale,
@@ -1972,7 +1972,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                                 &locale,
                                 "settings.categorization.priorityDefault",
                             ))
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text_muted),
                         ),
                 );
@@ -1982,7 +1982,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             &locale,
                             "settings.categorization.priorityInteger",
                         ))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.danger),
                     );
                 }
@@ -1996,7 +1996,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "ui.categoryEditor.score"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(46.0),
                 )
@@ -2011,7 +2011,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 ))
                 .child(
                     text(crate::i18n::tr(&locale, "ui.categoryEditor.inheritScore"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted),
                 );
             if !inherit_score {
@@ -2022,7 +2022,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                         .py(4.0)
                         .w(90.0)
                         .child(
-                            rune::text_input(&editor.edit_score, type_::BODY)
+                            rune::text_input(&editor.edit_score, type_::body())
                                 .key(format!("edit-score-{key}"))
                                 .label(crate::i18n::tr(&locale, "ui.categoryEditor.score"))
                                 .single_line()
@@ -2036,7 +2036,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             // Color palette
             let mut palette_row = row().center_y().gap(5.0).child(
                 text(crate::i18n::tr(&locale, "ui.categoryEditor.color"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted)
                     .w(46.0),
             );
@@ -2065,7 +2065,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     .py(3.0)
                     .w(105.0)
                     .child(
-                        rune::text_input(&editor.edit_color, type_::BODY)
+                        rune::text_input(&editor.edit_color, type_::body())
                             .key(format!("edit-color-{key}"))
                             .label(crate::i18n::tr(&locale, "ui.categoryEditor.color"))
                             .single_line()
@@ -2090,7 +2090,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             {
                 edit_col = edit_col.child(
                     text(crate::i18n::tr(&locale, "settings.activePattern.invalid"))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.danger),
                 );
             } else if !editor.edit_rule_none
@@ -2099,7 +2099,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             {
                 edit_col = edit_col.child(
                     text(crate::i18n::tr(&locale, "settings.activePattern.tooBroad"))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.warning),
                 );
             }
@@ -2241,7 +2241,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             &locale,
             "settings.categorization.categories",
         ))
-        .font(type_::SECTION)
+        .font(type_::section())
         .color(t.text),
     );
     if dirty {
@@ -2250,7 +2250,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 &locale,
                 "settings.categorization.unsavedChanges",
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.warning),
         );
     }
@@ -2426,10 +2426,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             row()
                 .center_y()
                 .gap(6.0)
-                .child(text("◌").font(type_::LABEL).color(t.text_muted))
+                .child(text("◌").font(type_::label()).color(t.text_muted))
                 .child(
                     text("Saving categories…")
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted),
                 ),
         );
@@ -2437,7 +2437,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
     if !editor.status.is_empty() {
         root = root.child(
             text(editor.status.clone())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
         );
     }

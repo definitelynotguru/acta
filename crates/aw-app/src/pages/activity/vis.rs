@@ -283,7 +283,7 @@ fn busy_text(state: &super::State, locale: &str, t: AwTheme) -> El {
     } else {
         ""
     };
-    text(label).font(type_::LABEL).color(t.text_muted)
+    text(label).font(type_::label()).color(t.text_muted)
 }
 
 fn danger(message: impl Into<String>, _t: AwTheme) -> El {
@@ -296,7 +296,7 @@ fn danger(message: impl Into<String>, _t: AwTheme) -> El {
         .py(7.0)
         .child(
             text(message.into())
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(rgb(114, 28, 36)),
         )
 }
@@ -311,7 +311,7 @@ fn info(message: impl Into<String>, t: AwTheme) -> El {
         .py(7.0)
         .child(
             text(message.into())
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .wrap()
                 .w_full(),
@@ -329,7 +329,7 @@ fn warning(message: impl Into<String>, t: AwTheme) -> El {
         .py(4.0)
         .child(
             text(message.into())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(crate::theme::rgb(133, 100, 4))
                 .wrap()
                 .w_full(),
@@ -376,7 +376,7 @@ fn action_button(
         .fill(fill)
         .hover_fill(fill.alpha((fill.a * 0.88).max(0.0)))
         .border(1.0, border)
-        .child(text(label).font(type_::LABEL).color(foreground))
+        .child(text(label).font(type_::label()).color(foreground))
         .on_press(on_press)
 }
 
@@ -411,7 +411,7 @@ fn mini_button(
         .border(1.0, t.border)
         .child(
             text(label)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(if enabled { t.text } else { t.text_muted }),
         )
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -437,7 +437,7 @@ fn input_box(
         .fill(t.surface)
         .border(1.0, t.border)
         .child(
-            text_input(edit, type_::BODY)
+            text_input(edit, type_::body())
                 .key(key)
                 .label(placeholder)
                 .placeholder(placeholder, t.text_muted)
@@ -678,7 +678,7 @@ fn category_bars(data: &ActivityData<'_>, state: &super::State, t: AwTheme) -> E
 fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     if data.category_usage.is_empty() {
         return text(crate::i18n::tr(data.locale, "visualizations.noData"))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text_muted)
             .py(6.0);
     }
@@ -725,7 +725,7 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
                 "{} selected period",
                 crate::i18n::tr(data.locale, "ui.score.for")
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text_muted)
             .align(Align::Center)
             .w_full(),
@@ -752,7 +752,7 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
                 productive_time / total_time * 100.0,
                 crate::i18n::tr(data.locale, "ui.score.productive")
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text_muted)
             .align(Align::Center)
             .w_full(),
@@ -760,13 +760,13 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     }
     out = out.child(hairline(t.border_light).w_full()).child(
         text(crate::i18n::tr(data.locale, "ui.score.topProductive"))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text),
     );
     if productive.is_empty() {
         out = out.child(
             text(crate::i18n::tr(data.locale, "ui.score.noProductive"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
         );
     }
@@ -775,13 +775,13 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     }
     out = out.child(hairline(t.border_light).w_full()).child(
         text(crate::i18n::tr(data.locale, "ui.score.topDistracting"))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text),
     );
     if distracting.is_empty() {
         out = out.child(
             text(crate::i18n::tr(data.locale, "ui.score.noDistracting"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
         );
     }
@@ -816,7 +816,7 @@ fn score_row(
                         || crate::i18n::tr(locale, "common.uncategorized").to_string(),
                         |segment| super::categorize::category_segment_label(locale, segment),
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text),
                 )
                 .child(
@@ -828,7 +828,7 @@ fn score_row(
         .child(spacer())
         .child(
             text(format!("{}{:.1}", if positive { "+" } else { "" }, score))
-                .font(type_::H5)
+                .font(type_::h5())
                 .color(if positive {
                     rgb(25, 135, 84)
                 } else {
@@ -2062,7 +2062,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             if width > 12.0 {
                 overlay = overlay.child(
                     text(title.clone())
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(rgb(26, 26, 26))
                         .size((width - 10.0).max(1.0), 24.0)
                         .absolute(x + 5.0, y + 6.0),
@@ -2099,7 +2099,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             let x = x_for_ms(tick.timestamp_millis());
             overlay = overlay.child(
                 text(tick.with_timezone(&Local).format("%H:%M").to_string())
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(axis_text)
                     .absolute(x - 18.0, plot_h + 7.0)
                     .w(42.0),
@@ -2126,7 +2126,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         if x.is_finite() && x < WIDTH - 20.0 {
             overlay = overlay.child(
                 text(day.format("%a %-d %B").to_string())
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(axis_text)
                     .absolute(x, plot_h + 36.0),
             );
@@ -2138,7 +2138,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     if data.core.buckets.len() != 1 {
         out = out.child(
             text(crate::i18n::tr(data.locale, "ui.timeline.bucketsNoEvents"))
-                .font(type_::SMALL.italic())
+                .font(type_::small().italic())
                 .color(t.text_muted)
                 .my(8.0),
         );
@@ -2385,7 +2385,7 @@ fn bucket_data_body(
                 .fill(t.surface)
                 .border(1.0, t.border)
                 .child(
-                    text_input(&edit_snapshot, type_::BODY)
+                    text_input(&edit_snapshot, type_::body())
                         .key(edit_key)
                         .label(crate::i18n::tr(data.locale, "ui.topBucket.customField"))
                         .placeholder(
@@ -2889,7 +2889,7 @@ fn custom_vis_body(
                 crate::i18n::tr(data.locale, "ui.activity.customVisualizationWatcher"),
                 &[("watcher", watcher)],
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text_muted),
         )
         .child(warning(
@@ -2900,7 +2900,7 @@ fn custom_vis_body(
             let open_link = link.clone();
             let open_label = crate::i18n::tr(data.locale, "ui.activity.openCustomVisualization");
             text(open_label)
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.primary)
                 .role("link")
                 .label(open_label)
@@ -3135,7 +3135,7 @@ fn visualization_card(
     let large = views::is_large(&element.kind);
     let mut title_row = row().w_full().center_y().gap(5.0);
     if editing {
-        title_row = title_row.child(text("☰").font(type_::BODY).color(t.text_muted));
+        title_row = title_row.child(text("☰").font(type_::body()).color(t.text_muted));
     }
     title_row = title_row.child(vis_title(
         views::visualization_title(data.locale, &element.kind),
@@ -3253,7 +3253,7 @@ pub fn render_activity_view(
                 ),
                 &[("name", view.name.as_str())],
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text_muted)
             .py(8.0),
         );
@@ -3385,14 +3385,14 @@ pub fn missing_view_panel(view_id: &str, locale: &str, t: AwTheme) -> El {
                 crate::i18n::tr(locale, "ui.activity.missingView"),
                 &[("view", view_id)],
             ))
-            .font(type_::BODY)
+            .font(type_::body())
             .color(t.text)
             .wrap()
             .w_full(),
         )
         .child(
             text(crate::i18n::tr(locale, "ui.activity.goDefault"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.primary)
                 .key("activity-go-default-view")
                 .role("link")
@@ -3491,7 +3491,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             .fill(t.surface)
             .border(1.0, t.border)
             .child(
-                text_input(&state.edit_view_name, type_::BODY)
+                text_input(&state.edit_view_name, type_::body())
                     .key(format!("view-rename-{}", view.id))
                     .label(crate::i18n::tr(locale, "activity.viewName"))
                     .placeholder(crate::i18n::tr(locale, "activity.viewName"), t.text_muted)
@@ -3522,7 +3522,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             .gap(8.0)
             .child(
                 text(crate::i18n::tr(locale, "activity.viewName"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted),
             )
             .child(name_input)
@@ -3630,7 +3630,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                             crate::i18n::tr(locale, "activityView.removeViewConfirm"),
                             view.name
                         ))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(rgb(114, 28, 36)),
                     )
                     .child(
@@ -3728,7 +3728,7 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(locale, "activity.viewId"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(50.0),
                 )
@@ -3747,7 +3747,7 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(locale, "activity.viewName"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(50.0),
                 )
@@ -3857,7 +3857,7 @@ pub fn custom_vis_panel(
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(locale, "ui.activity.watcherName"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(120.0),
                 )
@@ -3876,7 +3876,7 @@ pub fn custom_vis_panel(
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(locale, "ui.activity.visualizationTitle"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(120.0),
                 )

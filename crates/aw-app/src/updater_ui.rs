@@ -364,7 +364,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
                 .child(spacer())
                 .child(
                     text(version.unwrap_or_default())
-                        .font(awtype::SMALL)
+                        .font(awtype::small())
                         .color(t.text_muted),
                 ),
         )
@@ -387,7 +387,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
             } else {
                 "You will be asked to restart when it is ready."
             })
-            .font(awtype::SMALL)
+            .font(awtype::small())
             .color(t.text_muted),
         );
     }

@@ -87,7 +87,7 @@ pub fn top_usage(
 
 fn show_more_button(t: AwTheme) -> El {
     text("⌄ Show more")
-        .font(type_::LABEL)
+        .font(type_::label())
         .color(t.text)
         .h(30.0)
         .min_w(105.0)

@@ -97,7 +97,7 @@ fn form_legend(label: &'static str, t: AwTheme) -> El {
     text(label)
         .font(rune::tok::TextStyle {
             weight: 700.0,
-            ..type_::BODY
+            ..type_::body()
         })
         .color(t.text)
         .w_full()
@@ -1260,7 +1260,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         &locale,
                                         "ui.aiSummary.excludeUncategorized",
                                     ))
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text),
                                 ),
                         )
@@ -1283,7 +1283,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 ))
                                 .child(
                                     text(crate::i18n::tr(&locale, "ui.aiSummary.excludePrivate"))
-                                        .font(type_::BODY)
+                                        .font(type_::body())
                                         .color(t.text),
                                 )
                                 .child(
@@ -1305,7 +1305,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                                 .join(", ")
                                         )
                                     })
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text_muted),
                                 ),
                         ),
@@ -1329,7 +1329,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     t,
                 ))
                 .child(
-                    rune::text_input(&state.prompt, type_::BODY)
+                    rune::text_input(&state.prompt, type_::body())
                         .color(t.text)
                         .key("ai-prompt")
                         .role("textbox")
@@ -1401,11 +1401,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .radius(4.0)
                 .child(
                     text(crate::i18n::tr(&locale, "ui.aiSummary.rawData"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text)
                         .mb(6.0),
                 )
-                .child(text(aggregated).font(type_::MONO_CAPTION).color(t.text)),
+                .child(text(aggregated).font(type_::mono_caption()).color(t.text)),
         );
     }
     if !response.is_empty() {
@@ -1442,7 +1442,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             },
                         )),
                 )
-                .child(text(response).font(type_::BODY).color(t.text).mt(8.0)),
+                .child(text(response).font(type_::body()).color(t.text).mt(8.0)),
         );
     }
     page

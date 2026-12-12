@@ -17,12 +17,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(page_title(crate::i18n::tr(&locale, "ui.dev.title"), t))
         .child(
             text(crate::i18n::tr(&locale, "ui.dev.intro"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text),
         )
         .child(
             text(crate::i18n::tr(&locale, "ui.dev.empty"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .mt(8.0),
         )

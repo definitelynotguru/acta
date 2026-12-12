@@ -46,7 +46,7 @@ pub fn button(
                 a: fill.a * 0.65,
             }
         })
-        .child(text(label).font(type_::BODY).color(Color::WHITE));
+        .child(text(label).font(type_::body()).color(Color::WHITE));
     if enabled {
         e = e.focus_on_press().press_on_return().on_press(on_press);
     }
@@ -82,7 +82,7 @@ pub fn outline_button(
         .border_layout()
         .child(
             text(label)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(if enabled { t.text } else { t.text_muted }),
         );
     if enabled {
@@ -106,7 +106,7 @@ pub fn input(
     } else {
         placeholder
     };
-    text_input(edit, type_::BODY)
+    text_input(edit, type_::body())
         .color(t.text)
         .key(key)
         .role("textbox")
@@ -175,7 +175,7 @@ pub fn alert(kind: &str, message: impl Into<String>, _t: AwTheme) -> El {
         .fill(bg)
         .border(1.0, border)
         .border_layout()
-        .child(text(message).font(type_::BODY).color(fg).w_full().wrap())
+        .child(text(message).font(type_::body()).color(fg).w_full().wrap())
         .mb(16.0)
 }
 
@@ -189,9 +189,9 @@ pub fn field_label(label: &'static str, help: Option<&'static str>, t: AwTheme) 
         .shrink()
         .min_w(0.0)
         .gap(5.0)
-        .child(text(label).font(type_::LABEL).color(t.text).w_full());
+        .child(text(label).font(type_::label()).color(t.text).w_full());
     if let Some(help) = help {
-        c = c.child(text(help).font(type_::LABEL).color(t.text_muted).w_full());
+        c = c.child(text(help).font(type_::label()).color(t.text_muted).w_full());
     }
     c
 }
@@ -208,7 +208,7 @@ pub fn choice_row(
         let active = index == selected;
         r = r.child(
             text(*option)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(if active { Color::WHITE } else { t.text })
                 .key(format!("{key}-{index}"))
                 .role("button")
@@ -244,13 +244,13 @@ pub fn select_box(key: impl Into<String>, value: impl Into<String>, width: f32, 
                 .center_y()
                 .child(
                     text(value)
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text)
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0),
                 )
-                .child(text("⌄").font(type_::LABEL).color(t.text)),
+                .child(text("⌄").font(type_::label()).color(t.text)),
         )
 }
 
@@ -284,12 +284,12 @@ pub fn select_menu(
 }
 
 pub fn small_heading(label: &'static str, t: AwTheme) -> El {
-    text(label).font(type_::SMALL).color(t.text)
+    text(label).font(type_::small()).color(t.text)
 }
 
 pub fn help_text(message: &'static str, t: AwTheme) -> El {
     text(message)
-        .font(type_::SMALL)
+        .font(type_::small())
         .color(t.text_muted)
         .w_full()
         .wrap()
@@ -302,7 +302,7 @@ pub fn table_header(columns: &[(&str, f32, bool)], t: AwTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
     for (name, width, _right) in columns {
-        let cell = text(*name).font(type_::LABEL).color(t.text);
+        let cell = text(*name).font(type_::label()).color(t.text);
         r = r.child(cell.w(*width));
     }
     r
@@ -316,7 +316,7 @@ pub fn table_row(key: String, cells: &[(&str, f32, bool)], t: AwTheme) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
     for (value, width, _right) in cells {
-        let cell = text(*value).font(type_::BODY).color(t.text);
+        let cell = text(*value).font(type_::body()).color(t.text);
         r = r.child(cell.w(*width));
     }
     r

@@ -11,7 +11,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme, _path: &str) -> El
         .child(page_title(crate::i18n::tr(&locale, "notFound.title"), t))
         .child(
             text(crate::i18n::tr(&locale, "notFound.hint"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted)
                 .mt(14.0),
         )

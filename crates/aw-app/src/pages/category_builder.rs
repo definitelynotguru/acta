@@ -648,7 +648,7 @@ fn word_button(
         .border(1.0, border)
         .fill(fill)
         .hover_fill(hover_fill)
-        .child(text(label).font(type_::LABEL).color(text_color))
+        .child(text(label).font(type_::label()).color(text_color))
         .on_press(on_press)
 }
 
@@ -683,7 +683,7 @@ fn link_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .child(text(label).font(type_::LABEL).color(t.primary))
+        .child(text(label).font(type_::label()).color(t.primary))
         .on_press(on_press)
 }
 
@@ -699,7 +699,7 @@ fn disabled_outline_button(key: String, label: impl Into<String>, t: AwTheme) ->
         .radius(4.0)
         .border(1.0, rgb(52, 58, 64))
         .fill(t.surface)
-        .child(text(label).font(type_::LABEL).color(rgb(52, 58, 64)))
+        .child(text(label).font(type_::label()).color(rgb(52, 58, 64)))
 }
 
 /// Bootstrap modal OK button. When validation fails upstream sets
@@ -723,7 +723,7 @@ fn primary_modal_button(
         .radius(4.0)
         .border(1.0, t.primary)
         .fill(t.primary)
-        .child(text(label).font(type_::LABEL).color(rgb(255, 255, 255)));
+        .child(text(label).font(type_::label()).color(rgb(255, 255, 255)));
     if enabled {
         button
             .focusable(true)
@@ -767,7 +767,7 @@ fn modal_frame(
                         .justify_between()
                         .px(16.0)
                         .py(12.0)
-                        .child(text(title).font(type_::H5).color(t.text))
+                        .child(text(title).font(type_::h5()).color(t.text))
                         .child(
                             el().key("category-builder-modal-close")
                                 .role("button")
@@ -776,7 +776,7 @@ fn modal_frame(
                                 .focus_on_press()
                                 .press_on_return()
                                 .cursor(Cursor::Pointer)
-                                .child(text("×").font(type_::H5).color(t.text_muted))
+                                .child(text("×").font(type_::h5()).color(t.text_muted))
                                 .on_press(on_close),
                         ),
                 )
@@ -797,7 +797,7 @@ fn modal_text_field(
     col()
         .w_full()
         .gap(4.0)
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text))
         .child(
             el().key(key)
                 .w_full()
@@ -807,7 +807,7 @@ fn modal_text_field(
                 .px(8.0)
                 .py(4.0)
                 .child(
-                    text_input(edit, type_::BODY)
+                    text_input(edit, type_::body())
                         .color(t.text)
                         .key(format!("{key}-input"))
                         .label(label)
@@ -882,7 +882,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         list = list.child(
             text(tr("ui.categoryBuilder.noWords"))
                 .key("category-builder-no-words")
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .w_full()
                 .wrap(),
@@ -907,7 +907,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     entry.word,
                     entry.seconds.round() as i64
                 ))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .grow(1.0)
                 .shrink()
@@ -996,13 +996,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .py(4.0)
                     .child(
                         text(tr("ui.categoryBuilder.titleColumn"))
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text)
                             .grow(1.0),
                     )
                     .child(
                         text(tr("ui.categoryBuilder.duration"))
-                            .font(type_::SMALL)
+                            .font(type_::small())
                             .color(t.text),
                     ),
             );
@@ -1013,7 +1013,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .py(3.0)
                         .child(
                             text(shown)
-                                .font(type_::SMALL)
+                                .font(type_::small())
                                 .color(t.text)
                                 .grow(1.0)
                                 .shrink()
@@ -1021,7 +1021,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         )
                         .child(
                             text(format!("{}s", seconds.round() as i64))
-                                .font(type_::SMALL)
+                                .font(type_::small())
                                 .color(t.text),
                         ),
                 );
@@ -1046,7 +1046,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             ("total", entries.len().to_string().as_str()),
                         ],
                     ))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted)
                     .grow(1.0),
                 )
@@ -1086,7 +1086,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(page_title(tr("ui.categoryBuilder.title"), t))
         .child(
             text(tr("ui.categoryBuilder.intro"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text)
                 .w_full()
                 .wrap()
@@ -1128,14 +1128,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if st.show_options {
         page = page
             .child(crate::shell::divider(t))
-            .child(text(tr("search.options")).font(type_::H5).color(t.text))
+            .child(text(tr("search.options")).font(type_::h5()).color(t.text))
             .child(
                 row()
                     .center_y()
                     .gap(10.0)
                     .child(
                         text(tr("ui.queryOptions.hostname"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text)
                             .w(90.0),
                     )
@@ -1147,7 +1147,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .gap(10.0)
                     .child(
                         text(tr("query.start"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text)
                             .w(90.0),
                     )
@@ -1168,7 +1168,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .gap(10.0)
                     .child(
                         text(tr("query.end"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text)
                             .w(90.0),
                     )
@@ -1189,7 +1189,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .gap(10.0)
                     .child(
                         text(tr("ui.queryOptions.toggles"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text)
                             .w(90.0),
                     )
@@ -1204,12 +1204,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .cursor(Cursor::Pointer)
                             .child(
                                 text(if st.filter_afk { "☑" } else { "☐" })
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text),
                             )
                             .child(
                                 text(tr("ui.queryOptions.excludeAfkHelp"))
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text),
                             )
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -1230,7 +1230,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(Spinner::new().size(16.0).color(t.text).build(&kit))
                 .child(
                     text(tr("common.loading"))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(t.text_muted),
                 ),
         );
@@ -1244,7 +1244,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(
                 text(error)
                     .key("category-builder-words-error")
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.danger)
                     .w_full()
                     .wrap(),
@@ -1259,7 +1259,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         words_body = words_body.child(
             text(tr("extraViews.categoryBuilder.noActivityBuckets"))
                 .key("category-builder-no-activity-buckets")
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -1274,12 +1274,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .gap(4.0)
                     .child(
                         text(tr("extraViews.categoryBuilder.noHostPrefix"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.text_muted),
                     )
                     .child(
                         text(tr("extraViews.categoryBuilder.watcher"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.primary)
                             .key("category-builder-watcher-link")
                             .role("link")
@@ -1296,7 +1296,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     )
                     .child(
                         text(tr("extraViews.categoryBuilder.noHostSuffix"))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(t.text_muted),
                     ),
             );
@@ -1304,7 +1304,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             words_body = words_body.child(
                 text(tr("ui.categoryBuilder.selectHost"))
                     .key("category-builder-select-host")
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted)
                     .w_full()
                     .wrap(),
@@ -1321,7 +1321,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 tr("ui.categoryBuilder.commonWords"),
                 &[("category", "Uncategorized")],
             ))
-            .font(type_::H5)
+            .font(type_::h5())
             .color(t.text)
             .mt(6.0),
         )
@@ -1346,7 +1346,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         tr("extraViews.categoryBuilder.ignoredWords"),
                         &[("count", ignored.len().to_string().as_str())],
                     ))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted),
                 )
                 .child(link_button(
@@ -1383,7 +1383,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .w_full()
                         .center_y()
                         .gap(8.0)
-                        .child(text(word.clone()).font(type_::BODY).color(t.text))
+                        .child(text(word.clone()).font(type_::body()).color(t.text))
                         .child(spacer())
                         .child(outline_button(
                             format!("unignore-{word}"),
@@ -1444,7 +1444,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     },
                     tr("ui.categoryEditor.caseInsensitive")
                 ))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text)
                 .key("category-builder-ignore-case")
                 .cursor(Cursor::Pointer)
@@ -1458,20 +1458,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if !pattern_valid {
             body = body.child(
                 text(tr("settings.activePattern.invalid"))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.danger),
             );
         } else if regex_is_broad(&pattern) {
             body = body.child(
                 text(tr("settings.activePattern.tooBroad"))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.warning),
             );
         }
         if !editor.status.is_empty() {
             body = body.child(
                 text(editor.status.clone())
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.danger),
             );
         }
@@ -1564,7 +1564,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .cursor(Cursor::Pointer)
                     .fill(if selected { t.surface_muted } else { t.surface })
                     .hover_fill(t.surface_muted)
-                    .child(text(cat_label).font(type_::BODY).color(t.text))
+                    .child(text(cat_label).font(type_::body()).color(t.text))
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         s.pages.category_builder.append_category = Some(cat_key.clone());
                     }),
@@ -1577,7 +1577,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .py(14.0)
             .child(
                 text(tr("ui.categoryBuilder.rule"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted),
             )
             .child(options);
@@ -1586,7 +1586,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if st.append_category.is_none() {
             body = body.child(
                 text(tr("ui.categoryBuilder.categoryRequired"))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.danger),
             );
         }
@@ -1600,27 +1600,27 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         if draft_valid {
             body = body.child(
                 text(tr("ui.categoryBuilder.valid"))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.success),
             );
             if regex_is_broad(&draft) {
                 body = body.child(
                     text(tr("extraViews.categoryBuilder.tooBroad"))
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(t.warning),
                 );
             }
         } else {
             body = body.child(
                 text(tr("extraViews.categoryBuilder.invalid"))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.danger),
             );
         }
         if !st.editor.status.is_empty() {
             body = body.child(
                 text(st.editor.status.clone())
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.danger),
             );
         }

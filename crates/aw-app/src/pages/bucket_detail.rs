@@ -322,7 +322,7 @@ fn small_button(
                 rgb(173, 181, 189)
             },
         )
-        .child(text(label).font(type_::LABEL).color(if enabled {
+        .child(text(label).font(type_::label()).color(if enabled {
             rgb(52, 58, 64)
         } else {
             rgb(108, 117, 125)
@@ -360,7 +360,7 @@ fn secondary_button(
         .hover_fill(rgb(90, 98, 104))
         .border(1.0, rgb(108, 117, 125))
         .border_layout()
-        .child(text(label).font(type_::LABEL).color(Color::WHITE))
+        .child(text(label).font(type_::label()).color(Color::WHITE))
         .on_press(on_press)
 }
 
@@ -403,7 +403,7 @@ fn seg_button(
         .border_layout()
         .child(
             text(label)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(if selected { Color::WHITE } else { t.text }),
         )
         .on_press(on_press)
@@ -422,12 +422,12 @@ fn meta_row(label: &'static str, value: String, _mono: bool, t: AwTheme) -> El {
             text(label)
                 .font(rune::tok::TextStyle {
                     weight: 700.0,
-                    ..type_::BODY
+                    ..type_::body()
                 })
                 .color(t.text)
                 .w(124.0),
         )
-        .child(text(value).font(type_::BODY).color(t.text))
+        .child(text(value).font(type_::body()).color(t.text))
 }
 
 fn axis_step(span_seconds: f64, width_px: f32) -> f64 {
@@ -676,7 +676,7 @@ fn timeline(
         if !bar.label.is_empty() {
             overlay = overlay.child(
                 text(bar.label)
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text)
                     .absolute(bar.x0 + 4.0, bar.y + 5.0)
                     .w((bar.w - 7.0).max(1.0))
@@ -690,7 +690,7 @@ fn timeline(
         let x = x_for(ts);
         overlay = overlay.child(
             text(ts.with_timezone(&Local).format("%H:%M").to_string())
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(rgb(77, 77, 77))
                 .absolute(x - 18.0, labels_y)
                 .w(36.0),
@@ -703,7 +703,7 @@ fn timeline(
     let start_local = fit_start.with_timezone(&Local);
     overlay = overlay.child(
         text(start_local.format("%a %-d %B").to_string())
-            .font(type_::SMALL)
+            .font(type_::small())
             .color(rgb(77, 77, 77))
             .absolute(3.0, dates_y)
             .w(120.0),
@@ -718,7 +718,7 @@ fn timeline(
             if x > 110.0 && x < W - 20.0 {
                 overlay = overlay.child(
                     text(day.format("%a %-d %B").to_string())
-                        .font(type_::SMALL)
+                        .font(type_::small())
                         .color(rgb(77, 77, 77))
                         .absolute(x + 3.0, dates_y)
                         .w(120.0),
@@ -941,9 +941,9 @@ fn data_value_editor(
                     .border(1.0, if checked { t.primary } else { t.border })
                     .center()
                     .child(if checked {
-                        text("✓").font(type_::LABEL).color(Color::WHITE)
+                        text("✓").font(type_::label()).color(Color::WHITE)
                     } else {
-                        text("").font(type_::LABEL)
+                        text("").font(type_::label())
                     }),
             );
         if !busy {
@@ -977,7 +977,7 @@ fn data_value_editor(
     }
 
     let numeric = matches!(original, serde_json::Value::Number(_));
-    let mut input = text_input(value_edit, type_::BODY)
+    let mut input = text_input(value_edit, type_::body())
         .key(format!("edit-data-{key}"))
         .label(format!("{key} value"))
         .single_line()
@@ -1027,7 +1027,7 @@ fn editor_modal(
             .border(1.0, rgb(245, 198, 203))
             .child(
                 text(err.clone())
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(rgb(114, 28, 36))
                     .grow(1.0)
                     .shrink()
@@ -1062,7 +1062,7 @@ fn editor_modal(
         if draft.error.is_none() {
             rows = rows.child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text),
             );
         }
@@ -1153,7 +1153,7 @@ fn editor_modal(
                     text(crate::i18n::tr(locale, "ui.eventEditor.key"))
                         .font(rune::tok::TextStyle {
                             weight: 700.0,
-                            ..type_::BODY
+                            ..type_::body()
                         })
                         .color(t.text)
                         .w(130.0),
@@ -1162,7 +1162,7 @@ fn editor_modal(
                     text(crate::i18n::tr(locale, "ui.eventEditor.value"))
                         .font(rune::tok::TextStyle {
                             weight: 700.0,
-                            ..type_::BODY
+                            ..type_::body()
                         })
                         .color(t.text),
                 ),
@@ -1183,7 +1183,7 @@ fn editor_modal(
                             .border(1.0, rgb(206, 212, 218))
                             .child(
                                 text(key.clone())
-                                    .font(type_::SMALL.mono())
+                                    .font(type_::small().mono())
                                     .color(t.text_muted)
                                     .truncate(),
                             ),
@@ -1245,7 +1245,7 @@ fn editor_modal(
                 .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                        .font(type_::H5)
+                        .font(type_::h5())
                         .color(t.text),
                 )
                 .child(spacer())
@@ -1515,7 +1515,7 @@ fn editor_button(
                 .center_y()
                 .gap(6.0)
                 .child(icon(glyph, 13.0).color(Color::WHITE))
-                .child(text(label).font(type_::BODY).color(Color::WHITE)),
+                .child(text(label).font(type_::body()).color(Color::WHITE)),
         );
     if enabled {
         button = button
@@ -1642,7 +1642,7 @@ fn interval_label(label: &'static str, t: AwTheme) -> El {
     el().w(76.0)
         .h(31.0)
         .center_y()
-        .child(text(label).font(type_::LABEL).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text))
 }
 
 fn input_shell(child: El, width: f32, t: AwTheme) -> El {
@@ -1680,13 +1680,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             crate::i18n::tr(&locale, "ui.bucketDetail.loadError"),
                             &[("error", error.as_str())],
                         ))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(rgb(114, 28, 36)),
                     ),
             ),
             _ => page.child(
                 text(crate::i18n::tr(&locale, "ui.bucketDetail.loading"))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted)
                     .mt(14.0),
             ),
@@ -1714,12 +1714,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 crate::i18n::tr(&locale, "extraViews.bucket.notFound"),
                                 &[("id", id.as_str())],
                             ))
-                            .font(type_::BODY)
+                            .font(type_::body())
                             .color(rgb(133, 100, 4)),
                         )
                         .child(
                             text(crate::i18n::tr(&locale, "extraViews.bucket.seeAll"))
-                                .font(type_::BODY)
+                                .font(type_::body())
                                 .color(t.primary)
                                 .cursor(Cursor::Pointer)
                                 .role("link")
@@ -1912,7 +1912,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     .child(icon(&SYNC, 16.0).color(rgb(52, 58, 64)))
                                     .child(
                                         text(crate::i18n::tr(&locale, "ui.timeInterval.refresh"))
-                                            .font(type_::LABEL)
+                                            .font(type_::label())
                                             .color(rgb(52, 58, 64)),
                                     ),
                             )
@@ -1971,7 +1971,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .radius(4.0)
                     .fill(rgb(255, 243, 205))
                     .border(1.0, rgb(255, 238, 186))
-                    .child(text(warning).font(type_::BODY).color(rgb(133, 100, 4))),
+                    .child(text(warning).font(type_::body()).color(rgb(133, 100, 4))),
             );
         }
     }
@@ -2017,7 +2017,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         range_row = range_row
             .child(input_shell(
-                text_input(&state.range_start_date, type_::LABEL)
+                text_input(&state.range_start_date, type_::label())
                     .key("range-start-date")
                     .label(crate::i18n::tr(&locale, "ui.timeInterval.startDate"))
                     .single_line()
@@ -2028,7 +2028,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(el().w(4.0))
             .child(input_shell(
-                text_input(&state.range_end_date, type_::LABEL)
+                text_input(&state.range_end_date, type_::label())
                     .key("range-end-date")
                     .label(crate::i18n::tr(&locale, "ui.timeInterval.endDate"))
                     .single_line()
@@ -2059,7 +2059,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .center_y()
             .mt(8.0)
-            .child(text("Shift").font(type_::LABEL).color(t.text).w(76.0));
+            .child(text("Shift").font(type_::label()).color(t.text).w(76.0));
         for (label, days) in [("-1w", -7), ("-1d", -1)] {
             shift_row = shift_row.child(small_button(
                 format!("shift-{label}"),
@@ -2180,7 +2180,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 &[("count", events.len().to_string().as_str())],
                             )
                         ))
-                        .font(type_::BODY)
+                        .font(type_::body())
                         .color(rgb(12, 84, 96)),
                     ),
             );
@@ -2218,7 +2218,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
                     text(crate::i18n::tr(&locale, "ui.eventList.title"))
-                        .font(type_::H4)
+                        .font(type_::h4())
                         .color(t.text),
                 )
                 .child(
@@ -2232,7 +2232,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             ],
                         )
                     ))
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(rgb(102, 102, 102)),
                 )
                 .child(spacer())
@@ -2336,7 +2336,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
                                 .child(
                                     text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-                                        .font(type_::H5)
+                                        .font(type_::h5())
                                         .color(t.text),
                                 )
                                 .child(spacer())
@@ -2360,7 +2360,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(
                             row().w_full().px(16.0).py(16.0).child(
                                 text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
-                                    .font(type_::BODY)
+                                    .font(type_::body())
                                     .color(t.text),
                             ),
                         ),

@@ -123,7 +123,7 @@ fn row_layout_with_title_margin(
                 .justify_between()
                 .child(
                     text(title.into())
-                        .font(crate::theme::awtype::H5)
+                        .font(crate::theme::awtype::h5())
                         .color(t.text)
                         .mt(title_margin),
                 )
@@ -131,7 +131,7 @@ fn row_layout_with_title_margin(
         )
         .child(
             text(help.into())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -159,7 +159,7 @@ fn nav_item(
     t: AwTheme,
 ) -> El {
     text(label)
-        .font(type_::BODY)
+        .font(type_::body())
         .color(if active { Color::WHITE } else { t.text })
         .key(key)
         .role("link")
@@ -234,8 +234,8 @@ fn select_control(
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(text(current_label).font(type_::LABEL).color(t.text))
-                    .child(text("⌄").font(type_::LABEL).color(t.text_muted)),
+                    .child(text(current_label).font(type_::label()).color(t.text))
+                    .child(text("⌄").font(type_::label()).color(t.text_muted)),
             )
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 let st = &mut s.pages.settings;
@@ -272,7 +272,7 @@ fn select_control(
                         }
                     })
                     .hover_fill(t.surface_muted)
-                    .child(text(option_label).font(type_::BODY).color(t.text))
+                    .child(text(option_label).font(type_::body()).color(t.text))
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         write_setting(s, sync_key, value.clone());
                         s.pages.settings.open_select = None;
@@ -313,7 +313,7 @@ fn text_setting(
         format!("in-{dom_key}"),
         width,
         t,
-        text_input(edit, type_::LABEL)
+        text_input(edit, type_::label())
             .color(t.text)
             .key(format!("field-{dom_key}"))
             .label(dom_key)
@@ -381,14 +381,14 @@ fn nested_input_row(label: &'static str, description: &'static str, control: El,
                     col()
                         .w(282.656)
                         .shrink()
-                        .child(text(label).font(type_::LABEL).color(t.text_muted).wrap()),
+                        .child(text(label).font(type_::label()).color(t.text_muted).wrap()),
                 )
                 .child(control),
         )
         .child(
             row().w_full().child(spacer().w(282.656).h(0.0)).child(
                 text(description)
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted)
                     .wrap()
                     .w(555.343),
@@ -470,9 +470,15 @@ fn sync_fact(label: &'static str, value: String, t: AwTheme) -> El {
             col()
                 .w(150.0)
                 .shrink()
-                .child(text(label).font(type_::SMALL).color(t.text_muted).wrap()),
+                .child(text(label).font(type_::small()).color(t.text_muted).wrap()),
         )
-        .child(text(value).font(type_::SMALL).color(t.text).w(500.0).wrap())
+        .child(
+            text(value)
+                .font(type_::small())
+                .color(t.text)
+                .w(500.0)
+                .wrap(),
+        )
 }
 
 fn sync_button_chrome(key: &'static str, fill: Color, border: Option<Color>, child: El) -> El {
@@ -548,12 +554,12 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                         .gap(3.0)
                         .child(
                             text(crate::i18n::tr(&locale, "nav.syncSettings"))
-                                .font(crate::theme::awtype::H5)
+                                .font(crate::theme::awtype::h5())
                                 .color(t.text),
                         )
                         .child(
                             text("Upstream aw-sync exchanges events through a shared folder. Use Syncthing, Dropbox, Drive, rsync or another file sync tool for transport; ActivityWatch does not transport the folder itself.")
-                                .font(type_::SMALL)
+                                .font(type_::small())
                                 .color(t.text_muted)
                                 .wrap(),
                         ),
@@ -567,7 +573,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                         .live_fill(&live.status_fill)
                         .child(
                             text(status_text)
-                                .font(type_::SMALL)
+                                .font(type_::small())
                                 .color(Color::WHITE)
                                 .live_text_reflow(&live.status),
                         ),
@@ -575,7 +581,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
         )
         .child(
             text(detail_text)
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(if state.status == SyncStatus::Error {
                     t.danger
                 } else {
@@ -599,7 +605,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                 sync_fill,
                 None,
                 text(action_text)
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(Color::WHITE)
                     .live_text_reflow(&live.primary_action),
             )
@@ -620,7 +626,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                 "sync-status-check",
                 check_fill,
                 Some(t.border),
-                text("Check status").font(type_::LABEL).color(t.text),
+                text("Check status").font(type_::label()).color(t.text),
             )
             .live_fill(&live.check_fill)
             .label("Run the read-only upstream aw-sync status doctor")
@@ -638,7 +644,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                 cancel_fill,
                 None,
                 text(crate::i18n::tr(&locale, "common.cancel"))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(Color::WHITE),
             )
             .live_fill(&live.cancel_fill)
@@ -655,7 +661,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
                 "sync-rescan",
                 t.surface,
                 Some(t.border),
-                text("Rescan").font(type_::LABEL).color(t.text),
+                text("Rescan").font(type_::label()).color(t.text),
             )
             .label("Re-read sync configuration and peer databases")
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -739,7 +745,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
     if configuration.peers.is_empty() {
         root = root.child(
             text("No peer databases are visible. This is normal before another device has written to the shared folder.")
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -749,7 +755,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
         for peer in configuration.peers.iter().take(6) {
             peers = peers.child(
                 text(sync_peer_line(peer))
-                    .font(type_::MONO_CAPTION)
+                    .font(type_::mono_caption())
                     .color(if peer.selected {
                         t.text_muted
                     } else {
@@ -762,7 +768,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
         if total > 6 {
             peers = peers.child(
                 text(format!("…and {} more", total - 6))
-                    .font(type_::SMALL)
+                    .font(type_::small())
                     .color(t.text_muted),
             );
         }
@@ -771,7 +777,7 @@ fn sync_settings_section(s: &AppState, t: AwTheme) -> El {
 
     root.child(
         text("Sync mirrors events, not settings, categories, privacy filters or deletions. Each device writes only its own database in the shared folder; other devices import it read-only. Keep the folder private because activity data can be sensitive.")
-            .font(type_::SMALL)
+            .font(type_::small())
             .color(t.text_muted)
             .w_full()
             .wrap(),
@@ -816,7 +822,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
         .child(start_of_day_input)
         .child(
             text("AM")
-                .font(type_::SMALL)
+                .font(type_::small())
                 .color(t.text)
                 .absolute(65.0, 7.0),
         )
@@ -1025,7 +1031,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
                 .center()
                 .fill(t.surface_muted)
                 .border(1.0, t.border)
-                .child(text("%").font(type_::SMALL).color(t.text_muted)),
+                .child(text("%").font(type_::small()).color(t.text_muted)),
         );
         section = section
             .child(nested_input_row(
@@ -1100,7 +1106,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
     if !s.pages.settings.supporter_status.is_empty() {
         section = section.child(
             text(s.pages.settings.supporter_status.clone())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.danger)
                 .w_full()
                 .wrap(),
@@ -1221,7 +1227,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 .fill(if selected { t.surface_muted } else { t.surface })
                 .hover_fill(t.surface_muted)
                 .border(1.0, t.border)
-                .child(text(label).font(type_::LABEL).color(if selected {
+                .child(text(label).font(type_::label()).color(if selected {
                     t.primary
                 } else {
                     t.text
@@ -1238,7 +1244,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
         "in-layout-text-size".into(),
         90.0,
         t,
-        text_input(&st.in_text_size, type_::BODY)
+        text_input(&st.in_text_size, type_::body())
             .color(t.text)
             .key("field-layout-text-size")
             .label(crate::i18n::tr(&locale, "settings.layout.textSize"))
@@ -1267,7 +1273,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                     } else {
                         st.in_content_width.text.clone()
                     })
-                    .font(type_::BODY)
+                    .font(type_::body())
                     .color(t.text_muted),
                 ),
         )
@@ -1276,7 +1282,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
             "in-layout-content-width".into(),
             90.0,
             t,
-            text_input(&st.in_content_width, type_::BODY)
+            text_input(&st.in_content_width, type_::body())
                 .color(t.text)
                 .key("field-layout-content-width")
                 .label(crate::i18n::tr(&locale, "settings.layout.contentWidth"))
@@ -1315,7 +1321,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 ))
                 .child(
                     text(crate::i18n::tr(&locale, "settings.layout.automaticWidth"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text),
                 ),
         )
@@ -1337,7 +1343,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 .fill(t.primary)
                 .child(
                     text(crate::i18n::tr(&locale, "settings.layout.save"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(Color::WHITE),
                 )
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -1403,7 +1409,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
                 .border(1.0, t.border)
                 .child(
                     text(crate::i18n::tr(&locale, "settings.layout.reset"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text),
                 )
                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -1480,7 +1486,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
     if !s.pages.settings.layout_status.is_empty() {
         section = section.child(
             text(s.pages.settings.layout_status.clone())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.danger)
                 .w_full()
                 .wrap(),
@@ -1488,7 +1494,7 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
     } else if s.pages.settings.layout_saved {
         section = section.child(
             text(crate::i18n::tr(&locale, "settings.layout.saved"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.success),
         );
     }
@@ -1515,7 +1521,7 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
                 &locale,
                 "settings.categorization.rulesHelp",
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text_muted)
             .w_full()
             .wrap(),
@@ -1530,7 +1536,7 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "settings.categorization.builderIntro",
                     ))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted),
                 )
                 .child(
@@ -1538,7 +1544,7 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "settings.categorization.categoryBuilder",
                     ))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.primary)
                     .key("goto-category-builder")
                     .cursor(Cursor::Pointer)
@@ -1551,7 +1557,7 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "settings.categorization.builderOutro",
                     ))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted),
                 ),
         )
@@ -1581,7 +1587,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
     if rows.is_empty() {
         list = list.child(
             text(crate::i18n::tr(&locale, "settings.notifications.noAlerts"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted),
         );
     }
@@ -1598,7 +1604,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "settings.notifications.label"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(70.0),
                 )
@@ -1606,7 +1612,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                     format!("notify-label-{index}"),
                     200.0,
                     t,
-                    text_input(&alert.label, type_::BODY)
+                    text_input(&alert.label, type_::body())
                         .key(format!("notify-label-field-{index}"))
                         .label(crate::i18n::tr(&locale, "settings.notifications.label"))
                         .single_line()
@@ -1621,7 +1627,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "settings.notifications.category"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(70.0),
                 )
@@ -1629,7 +1635,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                     format!("notify-cat-{index}"),
                     200.0,
                     t,
-                    text_input(&alert.category, type_::BODY)
+                    text_input(&alert.category, type_::body())
                         .key(format!("notify-cat-field-{index}"))
                         .label(crate::i18n::tr(&locale, "settings.notifications.category"))
                         .single_line()
@@ -1642,7 +1648,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "settings.notifications.categoryHelp",
                     ))
-                    .font(type_::MONO_CAPTION)
+                    .font(type_::mono_caption())
                     .color(t.text_muted),
                 ),
         );
@@ -1655,7 +1661,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "settings.notifications.thresholds",
                     ))
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted)
                     .w(70.0),
                 )
@@ -1663,7 +1669,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                     format!("notify-thr-{index}"),
                     200.0,
                     t,
-                    text_input(&alert.thresholds, type_::BODY)
+                    text_input(&alert.thresholds, type_::body())
                         .key(format!("notify-thr-field-{index}"))
                         .label(crate::i18n::tr(
                             &locale,
@@ -1679,7 +1685,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         &locale,
                         "settings.notifications.thresholdsHelp",
                     ))
-                    .font(type_::MONO_CAPTION)
+                    .font(type_::mono_caption())
                     .color(t.text_muted),
                 ),
         );
@@ -1689,7 +1695,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "settings.notifications.type"))
-                        .font(type_::LABEL)
+                        .font(type_::label())
                         .color(t.text_muted)
                         .w(70.0),
                 )
@@ -1712,7 +1718,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                     } else {
                         crate::i18n::tr(&locale, "settings.notifications.goalWarning")
                     })
-                    .font(type_::LABEL)
+                    .font(type_::label())
                     .color(t.text_muted),
                 )
                 .child(spacer())
@@ -1729,7 +1735,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                                 &locale,
                                 "settings.notifications.removeAlert",
                             ))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.danger),
                         )
                         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -1748,7 +1754,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
     let mut root = col().w_full().gap(10.0)
         .child(
             text(crate::i18n::tr(&locale, "settings.notifications.alertsHelp"))
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted)
                 .w_full()
                 .wrap()
@@ -1789,7 +1795,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                                 "+ {}",
                                 crate::i18n::tr(&locale, "settings.notifications.addAlert")
                             ))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text),
                         )
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -1808,7 +1814,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                         .cursor(Cursor::Pointer)
                         .h(28.0).px(10.0).center().radius(4.0)
                         .fill(t.primary)
-                        .child(text(crate::i18n::tr(&locale, "common.save")).font(type_::LABEL).color(Color::WHITE))
+                        .child(text(crate::i18n::tr(&locale, "common.save")).font(type_::label()).color(Color::WHITE))
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             let Some(rows) = &s.pages.settings.notify_rows else { return };
                             let mut alerts = Vec::new();
@@ -1850,7 +1856,7 @@ fn notifications_group(s: &AppState, t: AwTheme) -> El {
                 ),
         );
     if !status.is_empty() {
-        root = root.child(text(status).font(type_::LABEL).color(t.text_muted));
+        root = root.child(text(status).font(type_::label()).color(t.text_muted));
     }
     root
 }
@@ -1879,7 +1885,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
         .radius(4.0)
         .padding(8.0)
         .child(
-            text_input(&st.in_privacy, type_::MONO_CAPTION)
+            text_input(&st.in_privacy, type_::mono_caption())
                 .color(t.text)
                 .key("privacy-field")
                 .label(crate::i18n::tr(&locale, "settings.privacyFilters.title"))
@@ -1910,7 +1916,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
             crate::i18n::tr(&locale, "settings.privacyFilters.serverHelp"),
             crate::i18n::tr(&locale, "settings.privacyFilters.disabledHelp")
         ))
-        .font(type_::LABEL)
+        .font(type_::label())
         .color(t.text_muted)
         .w_full()
         .wrap(),
@@ -1918,7 +1924,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
     for error in &validation.errors {
         section = section.child(
             text(error.clone())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.danger)
                 .w_full()
                 .wrap(),
@@ -1930,14 +1936,14 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                 &locale,
                 "settings.privacyFilters.unsavedChanges",
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.warning),
         );
     }
     if !st.privacy_status.is_empty() {
         section = section.child(
             text(st.privacy_status.clone())
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted),
         );
     }
@@ -1954,7 +1960,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                     .border(1.0, t.border)
                     .child(
                         text(crate::i18n::tr(&locale, "settings.privacyFilters.discard"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(t.text),
                     )
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -1981,7 +1987,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
                     .fill(crate::theme::rgb(40, 167, 69))
                     .child(
                         text(crate::i18n::tr(&locale, "settings.privacyFilters.save"))
-                            .font(type_::LABEL)
+                            .font(type_::label())
                             .color(Color::WHITE),
                     )
                     .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -2044,7 +2050,7 @@ fn privacy_group(s: &AppState, t: AwTheme) -> El {
             crate::i18n::tr(&locale, "settings.privacyFilters.redactHelp"),
             crate::i18n::tr(&locale, "settings.privacyFilters.regexHelp")
         ))
-        .font(type_::MONO_CAPTION)
+        .font(type_::mono_caption())
         .color(t.text_muted)
         .w_full()
         .wrap(),
@@ -2074,7 +2080,7 @@ fn developer_group(s: &AppState, t: AwTheme) -> El {
                 crate::i18n::tr(&locale, "settings.developer.note"),
                 crate::i18n::tr(&locale, "settings.developer.noteBody")
             ))
-            .font(type_::LABEL)
+            .font(type_::label())
             .color(t.text_muted)
             .w_full()
             .wrap(),
@@ -2432,11 +2438,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .shrink()
         .min_w(0.0)
         .gap(20.0)
-        .child(text(title).font(crate::theme::awtype::H4).color(t.text));
+        .child(text(title).font(crate::theme::awtype::h4()).color(t.text));
     if !help.is_empty() {
         section = section.child(
             text(help)
-                .font(type_::LABEL)
+                .font(type_::label())
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),

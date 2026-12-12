@@ -564,7 +564,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                                 if selected { "☑" } else { "☐" },
                                                 *host
                                             ))
-                                            .font(type_::BODY)
+                                            .font(type_::body())
                                             .color(t.text),
                                         )
                                         .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
@@ -658,7 +658,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .center()
                                         .child(
                                             text(format!("{label} ×"))
-                                                .font(type_::SMALL)
+                                                .font(type_::small())
                                                 .color(rune::Color::WHITE),
                                         )
                                         .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
@@ -694,7 +694,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .gap(6.0)
                                 .child(
                                     text("−")
-                                        .font(type_::BODY)
+                                        .font(type_::body())
                                         .color(t.text)
                                         .key("work-break-minus")
                                         .role("button")
@@ -747,7 +747,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 )
                                 .child(
                                     text("+")
-                                        .font(type_::BODY)
+                                        .font(type_::body())
                                         .color(t.text)
                                         .key("work-break-plus")
                                         .role("button")
@@ -764,7 +764,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 )
                                 .child(
                                     text(format!("{} min", state.break_minutes))
-                                        .font(type_::LABEL)
+                                        .font(type_::label())
                                         .color(t.text),
                                 ),
                         )
@@ -863,7 +863,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if loading {
         page = page.child(
             text(crate::i18n::tr(&locale, "workReport.loading"))
-                .font(type_::BODY)
+                .font(type_::body())
                 .color(t.text_muted)
                 .mt(12.0),
         );
