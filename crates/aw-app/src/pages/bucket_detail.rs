@@ -31,18 +31,6 @@ static TAGS: Icon = Icon::svg(
     "tags",
     r#"<svg viewBox="0 0 640 512"><path d="M497.9 225.9c18.7 18.7 18.7 49.1 0 67.9l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-211.9-211.9c-7.8-7.8-14.1-23-14.1-33.9v-204.1c0-26.5 21.5-48 48-48h204.1c11 0 26.2 6.3 33.9 14.1zM112 160c26.5 0 48-21.5 48-48s-21.5-48-48-48-48 21.5-48 48 21.5 48 48 48zM625.9 293.8l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-0.4-0.4 174.1-174.1c17-17 26.4-39.6 26.4-63.6s-9.4-46.6-26.4-63.6l-196.2-196.2h48.7c11 0 26.2 6.3 33.9 14.1l211.9 211.9c18.7 18.7 18.7 49.1 0 67.9z" fill="currentColor"/></svg>"#,
 );
-static TRASH: Icon = Icon::svg(
-    "trash",
-    r#"<svg viewBox="0 0 448 512"><path d="M432 32h-120l-9.4-18.7c-3.5-7.3-10.9-13.3-22.6-13.3h-112c-11.7 0-19.1 6-22.6 13.3l-9.4 18.7h-120c-8.8 0-16 7.2-16 16v32c0 8.8 7.2 16 16 16h416c8.8 0 16-7.2 16-16v-32c0-8.8-7.2-16-16-16zM53.2 467c1.6 25.4 22.9 45 48.4 45h244.8c21.5 0 46.8-19.6 48.4-45l27.2-371h-368l27.2 371z" fill="currentColor"/></svg>"#,
-);
-static TIMES: Icon = Icon::svg(
-    "times",
-    r#"<svg viewBox="0 0 352 512"><path d="M242.7 256l100.1-100.1c12.3-12.3 12.3-32.2 0-44.5l-22.3-22.3c-12.3-12.3-32.2-12.3-44.5 0l-100 100-100.1-100.1c-12.3-12.3-32.2-12.3-44.5 0l-22.3 22.3c-12.3 12.3-12.3 32.2 0 44.5l100.1 100.1-100.1 100.1c-12.3 12.3-12.3 32.2 0 44.5l22.3 22.3c12.3 12.3 32.2 12.3 44.5 0l100.1-100.1 100.1 100.1c12.3 12.3 32.2 12.3 44.5 0l22.3-22.3c12.3-12.3 12.3-32.2 0-44.5l-100.1-100.1z" fill="currentColor"/></svg>"#,
-);
-static SAVE: Icon = Icon::svg(
-    "save",
-    r#"<svg viewBox="0 0 448 512"><path d="M433.9 129.9l-83.9-83.9c-4-4-9.4-6-14.1-6h-304c-17.7 0-32 14.3-32 32v368c0 17.7 14.3 32 32 32h352c17.7 0 32-14.3 32-32v-304c0-4.7-2-10.1-6.1-14.1zM224 416c-35.3 0-64-28.7-64-64s28.7-64 64-64 64 28.7 64 64-28.7 64-64 64zm96-304v96c0 8.8-7.2 16-16 16h-192c-8.8 0-16-7.2-16-16v-96c0-8.8 7.2-16 16-16h192c8.8 0 16 7.2 16 16z" fill="currentColor"/></svg>"#,
-);
 
 /// Quick durations of the upstream input-timeinterval, in hours.
 const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
@@ -1200,7 +1188,7 @@ fn editor_modal(
             .child(editor_button(
                 "event-delete",
                 crate::i18n::tr(locale, "common.delete").into(),
-                &TRASH,
+                &crate::pages::event_editor::TRASH_ICON,
                 t.danger,
                 rgb(200, 35, 51),
                 !busy,
@@ -1233,7 +1221,7 @@ fn editor_modal(
                         editor_button(
                             "event-cancel",
                             crate::i18n::tr(locale, "common.cancel").into(),
-                            &TIMES,
+                            &crate::pages::event_editor::TIMES_ICON,
                             rgb(108, 117, 125),
                             rgb(90, 98, 104),
                             !busy,
@@ -1251,7 +1239,7 @@ fn editor_modal(
                     .child(editor_button(
                         "event-save",
                         crate::i18n::tr(locale, "common.save").into(),
-                        &SAVE,
+                        &crate::pages::event_editor::SAVE_ICON,
                         t.primary,
                         rgb(0, 105, 217),
                         !busy,
@@ -1611,7 +1599,10 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
                                         .cursor(Cursor::Pointer)
                                         .px(3.0)
                                         .py(1.0)
-                                        .child(icon(&TIMES, 13.0).color(t.text))
+                                        .child(
+                                            icon(&crate::pages::event_editor::TIMES_ICON, 13.0)
+                                                .color(t.text),
+                                        )
                                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                                             s.pages.bucket_detail.edit_load_loader.cancel();
                                             s.pages.bucket_detail.edit_loading = false;

@@ -1,6 +1,6 @@
 //! Shared scalar-edit semantics of upstream `EventEditor.vue`.
 
-use rune::{Color, El, TextEdit, el, text, text_input};
+use rune::{Color, Cursor, El, Icon, TextEdit, Tx, el, icon, row, text, text_input};
 
 use crate::AppState;
 use crate::theme::{AwTheme, awtype as type_, rgb};
@@ -22,6 +22,69 @@ fn input_shell(width: f32, disabled: bool, t: AwTheme) -> El {
         .border(1.0, input_border())
         .px(8.0)
         .disabled(disabled)
+}
+
+pub(crate) static TRASH_ICON: Icon = Icon::svg(
+    "trash",
+    r#"<svg viewBox="0 0 448 512"><path d="M432 32c8.8 0 16 7.2 16 16v32c0 8.8-7.2 16-16 16h-416c-8.8 0-16-7.2-16-16v-32c0-8.8 7.2-16 16-16h120l9.4-18.7c3.6-7.3 13.1-13.3 21.3-13.3h0.1 114.3 0c8.2 0 17.8 6 21.5 13.3l9.4 18.7h120zM53.2 467l-21.2-339h384l-21.2 339c-1.6 24.8-23 45-47.9 45h-245.8c-24.9 0-46.3-20.2-47.9-45z" fill="currentColor"/></svg>"#,
+);
+pub(crate) static TIMES_ICON: Icon = Icon::svg(
+    "times",
+    r#"<svg viewBox="0 0 352 512"><path d="M242.7 256l100.1 100.1c12.3 12.3 12.3 32.2 0 44.5l-22.2 22.2c-12.3 12.3-32.2 12.3-44.5 0l-100.1-100.1-100.1 100.1c-12.3 12.3-32.2 12.3-44.5 0l-22.2-22.2c-12.3-12.3-12.3-32.2 0-44.5l100.1-100.1-100.1-100.1c-12.3-12.3-12.3-32.2 0-44.5l22.2-22.2c12.3-12.3 32.2-12.3 44.5 0l100.1 100.1 100.1-100.1c12.3-12.3 32.2-12.3 44.5 0l22.2 22.2c12.3 12.3 12.3 32.2 0 44.5z" fill="currentColor"/></svg>"#,
+);
+pub(crate) static SAVE_ICON: Icon = Icon::svg(
+    "save",
+    r#"<svg viewBox="0 0 448 512"><path d="M433.9 129.9c7.8 7.8 14.1 23 14.1 33.9v268.1c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h268.1c11 0 26.2 6.3 33.9 14.1zM224 416c35.3 0 64-28.7 64-64s-28.7-64-64-64-64 28.7-64 64 28.7 64 64 64zM320 111.5c0-2.7-1.6-6.5-3.5-8.5l-3.5-3.5c-2.3-2.3-5.3-3.5-8.5-3.5h-228.5c-6.6 0-12 5.4-12 12v104c0 6.6 5.4 12 12 12h232c6.6 0 12-5.4 12-12v-100.5z" fill="currentColor"/></svg>"#,
+);
+
+/// Bootstrap 4's solid EventEditor buttons, including vue-awesome's 1em icon
+/// and its `mx-1` horizontal icon margin.
+pub(crate) fn editor_button(
+    key: &'static str,
+    label: impl Into<String>,
+    glyph: &'static Icon,
+    fill: Color,
+    hover: Color,
+    enabled: bool,
+    on_press: impl Fn(&mut crate::AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let mut button = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .disabled(!enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .px(12.0)
+        .py(6.0)
+        .radius(4.0)
+        .fill(fill)
+        .opacity(if enabled { 1.0 } else { 0.65 })
+        .child(
+            row()
+                .center_y()
+                .child(el().w(4.0))
+                .child(icon(glyph, 16.0).color(Color::WHITE))
+                .child(el().w(4.0))
+                .child(
+                    text(label)
+                        .font(crate::theme::awtype::body())
+                        .color(Color::WHITE),
+                ),
+        );
+    if enabled {
+        button = button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(hover)
+            .on_press(on_press);
+    }
+    button
 }
 
 /// One equal-width cell of EventEditor's unclassed data table. Bootstrap

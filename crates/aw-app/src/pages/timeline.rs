@@ -421,47 +421,6 @@ fn build_edit_event(
     })
 }
 
-fn editor_button(
-    key: &'static str,
-    label: impl Into<String>,
-    fill: Option<Color>,
-    enabled: bool,
-    t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let label = label.into();
-    let mut button = el()
-        .key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(enabled)
-        .disabled(!enabled)
-        .cursor(if enabled {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
-        .px(12.0)
-        .py(6.0)
-        .radius(4.0)
-        .fill(fill.unwrap_or(t.surface))
-        .opacity(if enabled { 1.0 } else { 0.65 })
-        .border(1.0, t.border)
-        .child(text(label).font(type_::body()).color(if fill.is_some() {
-            Color::WHITE
-        } else {
-            t.text
-        }));
-    if enabled {
-        button = button
-            .focus_on_press()
-            .press_on_return()
-            .hover_fill(t.surface_muted)
-            .on_press(on_press);
-    }
-    button
-}
-
 fn timeline_editor_modal(
     draft: &EditDraft,
     busy: bool,
@@ -699,12 +658,13 @@ fn timeline_editor_modal(
         .justify_between()
         .px(16.0)
         .py(12.0)
-        .child(editor_button(
+        .child(crate::pages::event_editor::editor_button(
             "timeline-event-delete",
-            format!("✕ {}", crate::i18n::tr(locale, "common.delete")),
-            Some(t.danger),
+            crate::i18n::tr(locale, "common.delete"),
+            &crate::pages::event_editor::TRASH_ICON,
+            t.danger,
+            rgb(200, 35, 51),
             !busy,
-            t,
             |s, _tx| {
                 if s.pages.timeline.edit_busy {
                     return;
@@ -726,12 +686,13 @@ fn timeline_editor_modal(
             row()
                 .gap(8.0)
                 .child(
-                    editor_button(
+                    crate::pages::event_editor::editor_button(
                         "timeline-event-cancel",
-                        format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
-                        None,
+                        crate::i18n::tr(locale, "common.cancel"),
+                        &crate::pages::event_editor::TIMES_ICON,
+                        t.text_muted,
+                        rgb(90, 98, 104),
                         !busy,
-                        t,
                         |s, _tx| {
                             if !s.pages.timeline.edit_busy {
                                 s.pages.timeline.edit = None;
@@ -741,12 +702,13 @@ fn timeline_editor_modal(
                     )
                     .autofocus(),
                 )
-                .child(editor_button(
+                .child(crate::pages::event_editor::editor_button(
                     "timeline-event-save",
-                    format!("▣ {}", crate::i18n::tr(locale, "common.save")),
-                    Some(t.primary),
+                    crate::i18n::tr(locale, "common.save"),
+                    &crate::pages::event_editor::SAVE_ICON,
+                    t.primary,
+                    rgb(0, 105, 217),
                     !busy,
-                    t,
                     |s, _tx| {
                         if s.pages.timeline.edit_busy {
                             return;
