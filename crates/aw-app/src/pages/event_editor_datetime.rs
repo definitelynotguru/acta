@@ -55,6 +55,8 @@ thread_local! {
         RefCell::new(HashMap::new());
     static MONTH_DAY_FORMATTERS: RefCell<HashMap<String, MonthDayFormatter>> =
         RefCell::new(HashMap::new());
+    static SHORT_MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> =
+        RefCell::new(HashMap::new());
 }
 
 fn picker_locale(locale_tag: &str) -> Locale {
@@ -111,6 +113,27 @@ fn localized_month_day(date: NaiveDate, locale_tag: &str) -> String {
                     .map(|date| formatter.format(&date).to_string())
             })
             .unwrap_or_else(|| date.format("%B %-d").to_string())
+    })
+}
+
+pub(crate) fn localized_short_month_name(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    SHORT_MONTH_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) = MonthFormatter::try_new(locale.into(), fieldsets::M::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, 1)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%b").to_string())
     })
 }
 

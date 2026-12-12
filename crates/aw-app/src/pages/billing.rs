@@ -16,8 +16,8 @@ use crate::theme::{AwTheme, rgb};
 mod productivity_ui;
 use productivity_ui::{
     alert, billing_duration, download_button, help_text, input, input_fill,
-    save_text_file_localized, select_menu_fill, select_menu_fill_md, small_heading, sync_button,
-    table_header, table_row,
+    save_text_file_localized, select_menu_fill_md, small_heading, sync_button, table_header,
+    table_row,
 };
 
 #[derive(Clone)]
@@ -32,7 +32,6 @@ pub(crate) struct BillingRow {
 pub(crate) struct BillingData {
     rows: Vec<BillingRow>,
     total_duration: f64,
-    period: String,
     start: chrono::DateTime<Utc>,
     end: chrono::DateTime<Utc>,
 }
@@ -58,7 +57,6 @@ pub struct State {
     total_duration: RefCell<f64>,
     error: RefCell<String>,
     loading: RefCell<bool>,
-    period: RefCell<String>,
     period_range: RefCell<Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>>,
     pub(crate) loader: Latest<(String, Result<BillingData, String>)>,
 }
@@ -77,7 +75,6 @@ impl Default for State {
             total_duration: RefCell::new(0.0),
             error: RefCell::new(String::new()),
             loading: RefCell::new(false),
-            period: RefCell::new(String::new()),
             period_range: RefCell::new(None),
             loader: Latest::default(),
         }
@@ -313,15 +310,9 @@ fn run_query(input: BillingQueryInput) -> Result<BillingData, String> {
         .get("duration")
         .and_then(|v| v.as_f64())
         .unwrap_or_else(|| rows.iter().map(|r| r.duration).sum());
-    let period = format!(
-        "{} – {}",
-        input.start.with_timezone(&Local).format("%b %-d"),
-        input.end.with_timezone(&Local).format("%b %-d, %Y")
-    );
     Ok(BillingData {
         rows,
         total_duration,
-        period,
         start: input.start,
         end: input.end,
     })
@@ -349,7 +340,6 @@ pub(crate) fn apply_result(s: &mut AppState, key: String, result: Result<Billing
                     .collect::<Vec<_>>();
                 *state.rows.borrow_mut() = data.rows;
                 *state.total_duration.borrow_mut() = data.total_duration;
-                *state.period.borrow_mut() = data.period;
                 *state.period_range.borrow_mut() = Some((data.start, data.end));
                 for category in row_categories {
                     state
@@ -395,6 +385,20 @@ fn calculate(s: &mut AppState) {
     state.loader.request(input, execute_query);
 }
 
+fn billing_period_label(start: chrono::NaiveDate, end: chrono::NaiveDate, locale: &str) -> String {
+    let start_month =
+        crate::pages::event_editor_datetime::localized_short_month_name(start, locale);
+    let end_month = crate::pages::event_editor_datetime::localized_short_month_name(end, locale);
+    format!(
+        "{} {} – {} {}, {}",
+        start_month,
+        start.day(),
+        end_month,
+        end.day(),
+        end.year()
+    )
+}
+
 fn neutralize_csv_formula(value: &str) -> String {
     if value
         .trim_start_matches([' ', '\t', '\r', '\n'])
@@ -426,7 +430,6 @@ fn billing_csv(
         "# Billable Hours Export
 # Period: {} to {}
 # Generated: {}
-
 ",
         start.with_timezone(&Local).format("%Y-%m-%d"),
         end.with_timezone(&Local).format("%Y-%m-%d"),
@@ -476,16 +479,26 @@ fn billing_csv(
 }
 
 fn parse_rate(text: &str) -> f64 {
-    text.trim().parse::<f64>().unwrap_or(0.0).max(0.0)
+    text.trim().parse::<f64>().unwrap_or(f64::NAN)
 }
 
 fn effective_rate(state: &State, category: &str, default_rate: f64) -> f64 {
-    state
-        .rate_overrides
-        .get(category)
-        .filter(|edit| !edit.text.trim().is_empty())
-        .map(|edit| parse_rate(&edit.text))
-        .unwrap_or(default_rate)
+    let Some(edit) = state.rate_overrides.get(category) else {
+        return default_rate;
+    };
+    if edit.text.is_empty() {
+        default_rate
+    } else {
+        parse_rate(&edit.text)
+    }
+}
+
+fn format_amount(amount: f64) -> String {
+    if amount == 0.0 || amount.is_nan() {
+        "—".into()
+    } else {
+        format!("${amount:.2}")
+    }
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -499,7 +512,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let error = state.error.borrow().clone();
     let loading = *state.loading.borrow();
     let total_duration = *state.total_duration.borrow();
-    let period_label = state.period.borrow().clone();
+    let period_label = state
+        .period_range
+        .borrow()
+        .map(|(start, end)| {
+            billing_period_label(
+                start.with_timezone(&Local).date_naive(),
+                end.with_timezone(&Local).date_naive(),
+                &locale,
+            )
+        })
+        .unwrap_or_default();
     let rate = parse_rate(&state.default_rate.text);
     let total_amount = rows
         .iter()
@@ -802,18 +825,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         for (index, row_data) in rows.iter().enumerate() {
             let label = row_data.label.clone();
             let hours = format!("{:.2}", row_data.duration / 3600.0);
-            let row_rate = effective_rate(state, &row_data.category, rate);
+            let row_rate = effective_rate(state, &row_data.key, rate);
             let rate_text = if row_rate > 0.0 {
                 format!("{row_rate:.2}")
             } else {
                 "0.00".into()
             };
             let amount = row_data.duration / 3600.0 * row_rate;
-            let amount_text = if amount > 0.0 {
-                format!("${amount:.2}")
-            } else {
-                "—".into()
-            };
+            let amount_text = format_amount(amount);
             let category_key = row_data.key.clone();
             let input_key = format!("billing-row-rate-{index}");
             let placeholder = if rate > 0.0 {
@@ -871,11 +890,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             );
         }
         let hours = format!("{:.2}", total_duration / 3600.0);
-        let amount = if total_amount > 0.0 {
-            format!("${total_amount:.2}")
-        } else {
-            "—".into()
-        };
+        let amount = format_amount(total_amount);
         page = page.child(table_row(
             "billing-total".into(),
             &[
@@ -1063,7 +1078,6 @@ mod tests {
                 "# Billable Hours Export\n",
                 "# Period: 2026-12-01 to 2026-12-10\n",
                 "# Generated: 2026-12-09 13:45\n",
-                "\n",
                 "Category,Hours,Rate ($/h),Amount ($)\n",
                 "\"'=evil\",1.00,,\n",
                 "\"Work\",1.00,50.00,50.00\n",
@@ -1074,6 +1088,20 @@ mod tests {
         assert_eq!(
             super::billing_export_filename(start),
             "billable-hours-2026-12.csv"
+        );
+    }
+
+    #[test]
+    fn period_label_uses_localized_month_names_in_moment_token_order() {
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let end = chrono::NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        assert_eq!(
+            super::billing_period_label(start, end, "en"),
+            "Dec 1 – Dec 10, 2026"
+        );
+        assert_eq!(
+            super::billing_period_label(start, end, "fr"),
+            "déc. 1 – déc. 10, 2026"
         );
     }
 
@@ -1096,10 +1124,11 @@ mod tests {
             depth: 1,
             duration: 3600.0,
         }]);
-        app.pages
-            .billing
-            .rate_overrides
-            .insert(serde_json::json!(["A", "B"]).to_string(), TextEdit::new(""));
+        app.pages.billing.default_rate = TextEdit::new("10");
+        app.pages.billing.rate_overrides.insert(
+            serde_json::json!(["A", "B"]).to_string(),
+            TextEdit::new("20"),
+        );
         app.route = crate::Route::Billing;
         let mut rt = rune::Runtime::new(
             app,
@@ -1123,13 +1152,28 @@ mod tests {
             !texts.contains(&"A > B"),
             "row label is not the joined category path: {texts:?}"
         );
+        assert!(
+            texts.contains(&"$20.00"),
+            "the JSON category key rate override drives the row amount: {texts:?}"
+        );
     }
 
     #[test]
-    fn rates_are_nonnegative_and_invalid_input_falls_back_to_zero() {
+    fn numeric_rates_preserve_sign_and_invalid_input_is_nan() {
         assert_eq!(parse_rate("12.5"), 12.5);
-        assert_eq!(parse_rate("bad"), 0.0);
-        assert_eq!(parse_rate("-5"), 0.0);
+        assert!(parse_rate("bad").is_nan());
+        assert_eq!(parse_rate("-5"), -5.0);
+    }
+
+    #[test]
+    fn explicit_nonpositive_category_rate_wins_like_upstream() {
+        let mut state = State::default();
+        state.rate_overrides.insert("k".into(), TextEdit::new("0"));
+        assert_eq!(effective_rate(&state, "k", 50.0), 0.0);
+        state.rate_overrides.insert("k".into(), TextEdit::new("-2"));
+        assert_eq!(effective_rate(&state, "k", 50.0), -2.0);
+        state.rate_overrides.insert("k".into(), TextEdit::new(""));
+        assert_eq!(effective_rate(&state, "k", 50.0), 50.0);
     }
 
     #[test]
@@ -1175,7 +1219,6 @@ mod tests {
                 duration: 3600.0,
             }],
             total_duration: 3600.0,
-            period: "test period".into(),
             start: Utc::now(),
             end: Utc::now(),
         }
