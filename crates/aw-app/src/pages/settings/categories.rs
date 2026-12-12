@@ -1117,9 +1117,10 @@ pub(crate) fn category_edit_modal(
             parent_select,
             t,
         ))
-        .child(crate::shell::divider(t))
+        .child(crate::shell::divider(t).key(format!("{key_prefix}-rule-divider")))
         .child(
             text(tr("ui.categoryEditor.rule"))
+                .key(format!("{key_prefix}-rule-heading"))
                 .font(rune::tok::TextStyle::new(16.0, 700.0))
                 .color(t.text),
         )
@@ -1241,6 +1242,7 @@ pub(crate) fn category_edit_modal(
         if priority_from_input(&editor.edit_priority.text).is_none() {
             body = body.child(
                 text(tr("settings.categorization.priorityInteger"))
+                    .key(format!("{key_prefix}-priority-error"))
                     .font(type_::small())
                     .color(t.danger),
             );
@@ -1248,14 +1250,16 @@ pub(crate) fn category_edit_modal(
     }
 
     body = body
-        .child(crate::shell::divider(t))
+        .child(crate::shell::divider(t).key(format!("{key_prefix}-color-divider")))
         .child(
             text(tr("ui.categoryEditor.color"))
+                .key(format!("{key_prefix}-color-heading"))
                 .font(rune::tok::TextStyle::new(16.0, 700.0))
                 .color(t.text),
         )
         .child(
             row()
+                .key(format!("{key_prefix}-inherit-color-row"))
                 .center_y()
                 .gap(8.0)
                 .child(toggle_switch(
@@ -1395,14 +1399,16 @@ pub(crate) fn category_edit_modal(
     }
 
     body = body
-        .child(crate::shell::divider(t))
+        .child(crate::shell::divider(t).key(format!("{key_prefix}-score-divider")))
         .child(
             text(tr("ui.categoryEditor.productivityScore"))
+                .key(format!("{key_prefix}-score-heading"))
                 .font(rune::tok::TextStyle::new(16.0, 700.0))
                 .color(t.text),
         )
         .child(
             row()
+                .key(format!("{key_prefix}-inherit-score-row"))
                 .center_y()
                 .gap(8.0)
                 .child(toggle_switch(
@@ -1434,19 +1440,22 @@ pub(crate) fn category_edit_modal(
     if !editor.status.is_empty() {
         body = body.child(
             text(editor.status.clone())
+                .key(format!("{key_prefix}-status"))
                 .font(type_::small())
                 .color(t.danger),
         );
     }
-    body = body.child(crate::shell::divider(t)).child(word_button(
-        format!("{key_prefix}-remove-created"),
-        tr("ui.categoryEditor.remove"),
-        rgb(220, 53, 69),
-        rgb(220, 53, 69),
-        rgb(255, 255, 255),
-        rgb(200, 35, 51),
-        move |s: &mut AppState, _tx: &mut Tx| remove(s),
-    ));
+    body = body
+        .child(crate::shell::divider(t).key(format!("{key_prefix}-remove-divider")))
+        .child(word_button(
+            format!("{key_prefix}-remove-created"),
+            tr("ui.categoryEditor.remove"),
+            rgb(220, 53, 69),
+            rgb(220, 53, 69),
+            rgb(255, 255, 255),
+            rgb(200, 35, 51),
+            move |s: &mut AppState, _tx: &mut Tx| remove(s),
+        ));
 
     body = body.key_layer(move |s: &mut AppState, ev, _tx| {
         if ev.key == Key::Enter && can_submit {
