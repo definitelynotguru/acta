@@ -20,9 +20,9 @@ Latest central results on this VM:
 
 - `cargo fmt --all -- --check`: passed after the final formatting cleanup.
 - `cargo check --workspace`: passed.
-- `cargo test --workspace`: **1393 passed, 0 failed, 16 ignored** across 40 test suites.
-- `cargo test -p aw-app --lib`: **543 passed, 0 failed**.
-- `cargo test -p aw-app --test embedded_server`: **19 passed, 0 failed**.
+- `cargo test --workspace`: **1411 passed, 0 failed, 16 ignored** across 40 test suites.
+- `cargo test -p aw-app --lib`: **557 passed, 0 failed**.
+- `cargo test -p aw-app --test embedded_server`: **20 passed, 0 failed**.
 - `cargo test -p aw-app --test api_matrix`: **8 passed, 0 failed**.
 - `tools/check-i18n.py`: passed with **689 direct keys, 67 interpolation calls, and 16 locale catalogs** (`en.json` has 902 keys; translated upstream catalogs have 844, with English fallback for Acta/native additions).
 - `make -C packaging validate`: passed with ShellCheck/actionlint available locally, including source-path-aware script checks, desktop-file validation, Windows archive/signing fixtures, and structural/package-layout checks.
