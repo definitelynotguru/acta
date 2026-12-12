@@ -651,11 +651,8 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                         error: None,
                     }
                 });
-                draft.error = Some(if is_save {
-                    format!("Failed to save event: {error}")
-                } else {
-                    format!("Failed to delete event: {error}")
-                });
+                let _ = is_save;
+                draft.error = Some(error);
                 state.edit = Some(draft);
             }
         }
@@ -683,11 +680,8 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                         error: None,
                     }
                 });
-                draft.error = Some(if is_save {
-                    format!("Failed to save event: {error}")
-                } else {
-                    format!("Failed to delete event: {error}")
-                });
+                let _ = is_save;
+                draft.error = Some(error);
                 state.edit = Some(draft);
             }
         }
