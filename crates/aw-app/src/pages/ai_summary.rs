@@ -784,57 +784,52 @@ pub fn build_context(
     }
 }
 
-fn call_llm(provider: usize, api_key: &str, model: &str, prompt: &str) -> Result<String, String> {
-    let (url, body, auth_headers) = if provider == 1 {
-        (
-            "https://api.anthropic.com/v1/messages",
-            json!({"model": if model.trim().is_empty() { "claude-haiku-4-5-20251001" } else { model.trim() }, "max_tokens": 1024, "messages": [{"role":"user","content":prompt}]}).to_string(),
-            vec!["-H".into(), format!("x-api-key: {api_key}"), "-H".into(), "anthropic-version: 2023-06-01".into()],
-        )
-    } else {
-        (
-            "https://api.openai.com/v1/chat/completions",
-            json!({"model": if model.trim().is_empty() { "gpt-4o-mini" } else { model.trim() }, "messages": [{"role":"user","content":prompt}], "max_tokens": 1024}).to_string(),
-            vec!["-H".into(), format!("Authorization: Bearer {api_key}")],
-        )
-    };
-    let mut args = vec![
-        "-sS".into(),
-        "-X".into(),
-        "POST".into(),
-        "-H".into(),
-        "Content-Type: application/json".into(),
-    ];
-    args.extend(auth_headers);
-    args.extend(["-d".into(), body, url.into()]);
-    let output = std::process::Command::new("curl")
-        .args(args)
-        .output()
-        .map_err(|err| err.to_string())?;
-    let text = String::from_utf8_lossy(&output.stdout).to_string();
-    if !output.status.success() {
-        return Err(format!(
-            "LLM request failed: {}",
-            text.chars().take(200).collect::<String>()
-        ));
-    }
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
-    if let Some(error) = value.get("error") {
-        return Err(format!("LLM request failed: {error}"));
-    }
-    if provider == 1 {
-        value
-            .pointer("/content/0/text")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "LLM response had no text".into())
+fn parse_llm_response(provider: usize, text: &str) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
+    let content = if provider == 1 {
+        value.pointer("/content/0/text").and_then(|v| v.as_str())
     } else {
         value
             .pointer("/choices/0/message/content")
             .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "LLM response had no text".into())
+    };
+    // Upstream uses `?? ''` for both provider response shapes: malformed but
+    // successful JSON is an empty completion, not a local synthetic error.
+    Ok(content.unwrap_or_default().to_string())
+}
+
+fn call_llm(provider: usize, api_key: &str, model: &str, prompt: &str) -> Result<String, String> {
+    let body = if provider == 1 {
+        json!({"model": if model.trim().is_empty() { "claude-haiku-4-5-20251001" } else { model.trim() }, "max_tokens": 1024, "messages": [{"role":"user","content":prompt}]})
+    } else {
+        json!({"model": if model.trim().is_empty() { "gpt-4o-mini" } else { model.trim() }, "messages": [{"role":"user","content":prompt}], "max_tokens": 1024})
+    };
+    let client = reqwest::blocking::Client::new();
+    let request = if provider == 1 {
+        client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        client
+            .post("https://api.openai.com/v1/chat/completions")
+            .header("Authorization", format!("Bearer {api_key}"))
+    };
+    let response = request
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .map_err(|err| err.to_string())?;
+    let status = response.status();
+    let text = response.text().map_err(|err| err.to_string())?;
+    if !status.is_success() {
+        return Err(format!(
+            "LLM request failed ({}): {}",
+            status.as_u16(),
+            text.chars().take(200).collect::<String>()
+        ));
     }
+    parse_llm_response(provider, &text)
 }
 
 fn invocation_categories(settings: &serde_json::Value) -> serde_json::Value {
@@ -1637,6 +1632,18 @@ mod tests {
         assert_eq!(
             super::invocation_categories(&settings),
             json!([[["Work"], {"type":"regex","regex":"work","select_keys":["app"]}]])
+        );
+    }
+
+    #[test]
+    fn llm_success_json_without_text_uses_upstream_empty_fallback() {
+        assert_eq!(
+            super::parse_llm_response(0, r#"{"choices":[{"message":{}}]}"#).unwrap(),
+            ""
+        );
+        assert_eq!(
+            super::parse_llm_response(1, r#"{"content":[{}]}"#).unwrap(),
+            ""
         );
     }
 
