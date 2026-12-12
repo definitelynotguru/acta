@@ -350,6 +350,21 @@ pub fn refresh_trends(s: &mut AppState) {
     );
 }
 
+fn busiest_day(days: &[(NaiveDate, PeriodBucket)]) -> Option<(NaiveDate, f64)> {
+    // Upstream's JavaScript loop keeps the first day when later days tie: it
+    // replaces the best entry only for a strictly larger duration.
+    let mut best: Option<(NaiveDate, f64)> = None;
+    for (date, bucket) in days {
+        if bucket.total <= 0.0 {
+            continue;
+        }
+        if best.is_none_or(|(_, seconds)| bucket.total > seconds) {
+            best = Some((*date, bucket.total));
+        }
+    }
+    best
+}
+
 fn delta_class_color(delta: f64, t: AwTheme) -> Color {
     if delta > 0.0 {
         t.success
@@ -860,11 +875,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     );
     let avg = current.total / period_days as f64;
     let avg_prev = previous.total / period_days as f64;
-    let busiest = days
-        .iter()
-        .filter(|(_, bucket)| bucket.total > 0.0)
-        .max_by(|a, b| a.1.total.total_cmp(&b.1.total))
-        .map(|(date, bucket)| (*date, bucket.total));
+    let busiest = busiest_day(&days);
 
     let mut period_buttons = row().center_y().gap(0.0);
     for (days_value, label) in [
@@ -1158,4 +1169,35 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     );
     root = root.child(trends_table(&current, &previous, &locale, t));
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busiest_day_keeps_first_tie_like_upstream() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let second = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let mut tied = PeriodBucket::default();
+        tied.total = 120.0;
+        assert_eq!(
+            busiest_day(&[(first, tied.clone()), (second, tied)]),
+            Some((first, 120.0))
+        );
+    }
+
+    #[test]
+    fn busiest_day_uses_strictly_later_maximum() {
+        let first = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let second = NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+        let mut low = PeriodBucket::default();
+        low.total = 120.0;
+        let mut high = PeriodBucket::default();
+        high.total = 121.0;
+        assert_eq!(
+            busiest_day(&[(first, low), (second, high)]),
+            Some((second, 121.0))
+        );
+    }
 }
