@@ -696,9 +696,10 @@ fn read_tail(mut pipe: impl Read) -> Vec<u8> {
 
 #[cfg(unix)]
 fn terminate_pid(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-s", "TERM", &format!("-{pid}")])
-        .status();
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+
+    let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGTERM);
 }
 
 #[cfg(windows)]
@@ -788,8 +789,10 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::io::Write;
 
+    #[cfg(unix)]
     fn executable(dir: &Path, name: &str, script: &str) -> PathBuf {
         let path = dir.join(name);
         let mut file = std::fs::File::create(&path).unwrap();
@@ -806,6 +809,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn manager_with(dir: &Path, script: &str) -> ModuleManager {
         let path = executable(dir, "aw-watcher-test", script);
         let mut modules = BTreeMap::new();
@@ -815,6 +819,7 @@ mod tests {
         manager
     }
 
+    #[cfg(unix)]
     fn wait_for(mut predicate: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
@@ -826,6 +831,7 @@ mod tests {
         panic!("condition not reached");
     }
 
+    #[cfg(unix)]
     #[test]
     fn start_and_clean_exit_update_snapshot() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -838,6 +844,7 @@ mod tests {
         assert_eq!(manager.snapshot()[0].restart_count, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn crash_restarts_then_stops_at_retry_cap() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -854,6 +861,7 @@ mod tests {
         assert_eq!(manager.snapshot()[0].state, ModuleRunState::Stopped);
     }
 
+    #[cfg(unix)]
     #[test]
     fn manual_start_resets_crash_retry_count() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -869,6 +877,7 @@ mod tests {
         assert_eq!(snapshot[0].restart_count, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn stop_suppresses_automatic_restart() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -888,6 +897,29 @@ mod tests {
         assert_eq!(manager.snapshot()[0].restart_count, 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn terminate_pid_targets_only_the_module_process_group() {
+        use std::os::unix::process::CommandExt;
+
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        terminate_pid(child.id());
+        let mut exited = false;
+        for _ in 0..100 {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(exited, "module process group did not terminate");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn discovery_finds_executables_and_excludes_shell_binaries() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -900,6 +932,7 @@ mod tests {
         assert!(!found.contains_key("aw-not-executable"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn output_tail_is_bounded() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -917,6 +950,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&stderr).contains("tail-marker"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn configured_default_args_are_used_for_start_and_restart() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -938,6 +972,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn notify_module_uses_output_only_and_streams_notifications() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -969,6 +1004,7 @@ mod tests {
         assert_eq!(notifications[0].title, "Focus");
         assert_eq!(notifications[0].message, "Back to work");
     }
+    #[cfg(unix)]
     #[test]
     fn crash_restart_emits_warning_and_recovery_status_events() {
         let tempdir = tempfile::tempdir().unwrap();
@@ -994,6 +1030,7 @@ mod tests {
         )));
     }
 
+    #[cfg(unix)]
     #[test]
     fn restart_limit_emits_stopped_status_event() {
         let tempdir = tempfile::tempdir().unwrap();

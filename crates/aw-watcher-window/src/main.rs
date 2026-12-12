@@ -759,6 +759,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn swift_command_matches_upstream_argument_shape() {
         let command = build_swift_command(

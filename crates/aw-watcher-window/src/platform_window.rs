@@ -429,7 +429,7 @@ mod linux_x11 {
 
         #[test]
         fn invalid_utf8_is_ignored_like_python() {
-            assert_eq!(utf8_ignore(b"a\xff\xf0\x28b"), "ab");
+            assert_eq!(utf8_ignore(b"a\xff\xf0\x28b"), "a(b");
         }
     }
 }

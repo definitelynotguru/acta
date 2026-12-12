@@ -554,6 +554,7 @@ dependencies = [
  "fern 0.7.1",
  "log",
  "minisign-verify",
+ "nix 0.32.0",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
