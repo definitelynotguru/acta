@@ -64,17 +64,38 @@ aw_version() {
     printf '%s' "${AW_VERSION:-0.0.0}"
 }
 
-target_release_dir() {
+cargo_target_dir() {
     local target_dir
     target_dir="${CARGO_TARGET_DIR:-$(repo_root)/target}"
     case "$target_dir" in
         /*) ;;
         *) target_dir="$(repo_root)/$target_dir" ;;
     esac
+    printf '%s' "$target_dir"
+}
+
+target_release_dir() {
     if [[ -n "${CARGO_TARGET_TRIPLE:-}" ]]; then
-        printf '%s/%s/release' "$target_dir" "$CARGO_TARGET_TRIPLE"
+        printf '%s/%s/release' "$(cargo_target_dir)" "$CARGO_TARGET_TRIPLE"
     else
-        printf '%s/release' "$target_dir"
+        printf '%s/release' "$(cargo_target_dir)"
+    fi
+}
+
+awatcher_target_dir() {
+    # awatcher is a separate workspace whose lockfile/feature resolution can
+    # differ from Acta's while still sharing the vendored aw-server crates.
+    # Cargo caches build scripts and metadata per target directory, so sharing
+    # the main directory makes a second packaging build fail with duplicate
+    # chrono versions. Give the nested workspace its own target root.
+    printf '%s/awatcher' "$(cargo_target_dir)"
+}
+
+awatcher_release_dir() {
+    if [[ -n "${CARGO_TARGET_TRIPLE:-}" ]]; then
+        printf '%s/%s/release' "$(awatcher_target_dir)" "$CARGO_TARGET_TRIPLE"
+    else
+        printf '%s/release' "$(awatcher_target_dir)"
     fi
 }
 
@@ -121,7 +142,7 @@ build_linux_awatcher() {
         build
         --release
         --manifest-path "$(repo_root)/vendor/awatcher/Cargo.toml"
-        --target-dir "$(repo_root)/target"
+        --target-dir "$(awatcher_target_dir)"
     )
     if [[ -n "${CARGO_TARGET_TRIPLE:-}" ]]; then
         args+=(--target "$CARGO_TARGET_TRIPLE")

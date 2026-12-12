@@ -86,6 +86,10 @@ for name in aw-app aw-server aw-sync aw-notify aw-watcher-afk aw-watcher-window 
     printf 'fixture PE\n' > "$FIXTURE_TARGET/release/$name.exe"
     chmod 755 "$FIXTURE_TARGET/release/$name.exe"
 done
+rm "$FIXTURE_TARGET/release/awatcher"
+mkdir -p "$FIXTURE_TARGET/awatcher/release"
+printf '#!/bin/sh\nexit 0\n' > "$FIXTURE_TARGET/awatcher/release/awatcher"
+chmod 755 "$FIXTURE_TARGET/awatcher/release/awatcher"
 
 export AW_SKIP_BUILD=1
 export AW_ALLOW_CROSS_LAYOUT=1
@@ -177,7 +181,16 @@ control = control_tar.extractfile("./control").read().decode("utf-8")
 assert "Package: activitywatch\n" in control
 assert "Architecture: amd64\n" in control
 assert "Version: 9.9.9-test\n" in control
-for dependency in ("libx11-6", "libxtst6", "libxcb1"):
+for dependency in (
+    "libx11-6",
+    "libxtst6",
+    "libxcb1",
+    "libx11-xcb1",
+    "libxcursor1",
+    "libxi6",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+):
     assert dependency in control
 data_tar = tarfile.open(fileobj=io.BytesIO(gzip.decompress(members["data.tar.gz"])))
 assert "./opt/activitywatch/aw-app" in data_tar.getnames()
@@ -248,6 +261,15 @@ for dependency in (
     "libX11.so.6()(64bit)",
     "libXtst.so.6()(64bit)",
     "libxcb.so.1()(64bit)",
+    "libX11-xcb.so.1()(64bit)",
+    "libXcursor.so.1()(64bit)",
+    "libXi.so.6()(64bit)",
+    "libxkbcommon.so.0()(64bit)",
+    "libxkbcommon-x11.so.0()(64bit)",
+    "libwayland-client.so.0()(64bit)",
+    "libwayland-cursor.so.0()(64bit)",
+    "libwayland-egl.so.1()(64bit)",
+    "libgio-2.0.so.0()(64bit)",
     "libc.so.6()(64bit)",
     "libm.so.6()(64bit)",
     "libgcc_s.so.1()(64bit)",

@@ -36,7 +36,7 @@ copy_required_binary aw-watcher-afk "" "$APPDIR"
 copy_required_binary aw-watcher-window "" "$APPDIR"
 copy_required_binary aw-watcher-input "" "$APPDIR"
 # Upstream stages the awatcher binary under the module-manager name aw-awatcher.
-AWATCHER_SOURCE="$(target_release_dir)/awatcher"
+AWATCHER_SOURCE="$(awatcher_release_dir)/awatcher"
 [[ -f "$AWATCHER_SOURCE" ]] || die "required binary missing: $AWATCHER_SOURCE (Linux packages require awatcher for Wayland support)"
 install -m 0755 "$AWATCHER_SOURCE" "$APPDIR/aw-awatcher"
 
