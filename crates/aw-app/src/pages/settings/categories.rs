@@ -725,6 +725,8 @@ pub struct EditorState {
     /// Whether color is inherited upstream-style; when false the color input
     /// is explicit even if it is blank.
     pub edit_inherit_color: bool,
+    /// Whether the Compact color picker dropdown is visible.
+    pub edit_color_picker_open: bool,
     pub edit_parent_select_state: SelectState,
     pub edit_rule_type_select_state: SelectState,
     pub edit_rule_none: bool,
@@ -762,6 +764,7 @@ impl Default for EditorState {
             edit_name: TextEdit::new(""),
             edit_parent: Vec::new(),
             edit_inherit_color: true,
+            edit_color_picker_open: false,
             edit_parent_select_state: SelectState::default(),
             edit_rule_type_select_state: SelectState::default(),
             edit_rule_none: true,
@@ -836,6 +839,7 @@ impl EditorState {
         self.edit_color = TextEdit::new(cat.color.clone().unwrap_or_default());
         // JavaScript's `!color` treats both absent and empty strings as inherited.
         self.edit_inherit_color = cat.color.as_deref().is_none_or(str::is_empty);
+        self.edit_color_picker_open = false;
         let stored_score = cat.extra_data.get("score");
         self.edit_inherit_score = match stored_score {
             None | Some(Value::Null) => true,
@@ -848,6 +852,68 @@ impl EditorState {
         self.edit_score = TextEdit::new(score_text);
         self.editing = Some(id);
     }
+}
+
+/// vue-color Compact's exact default palette (`vue-color` 2.8.x), uppercase
+/// like the upstream picker normalizes it.
+const COMPACT_PICKER_COLORS: &[&str] = &[
+    "#4D4D4D", "#999999", "#FFFFFF", "#F44E3B", "#FE9200", "#FCDC00", "#DBDF00", "#A4DD00",
+    "#68CCCA", "#73D8FF", "#AEA1FF", "#FDA1FF", "#333333", "#808080", "#CCCCCC", "#D33115",
+    "#E27300", "#FCC400", "#B0BC00", "#68BC00", "#16A5A5", "#009CE0", "#7B64FF", "#FA28FF",
+    "#000000", "#666666", "#B3B3B3", "#9F0500", "#C45100", "#FB9E00", "#808900", "#194D33",
+    "#0C797D", "#0062B1", "#653294", "#AB149E",
+];
+
+fn random_picker_color() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let mut seed = STATE.load(Ordering::Relaxed);
+    if seed == 0 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0x9e3779b97f4a7c15);
+        seed = nanos ^ 0x9e3779b97f4a7c15;
+    }
+    // xorshift64*: deterministic mutation once seeded, with process-time entropy.
+    seed ^= seed >> 12;
+    seed ^= seed << 25;
+    seed ^= seed >> 27;
+    STATE.store(seed, Ordering::Relaxed);
+    let value = seed.wrapping_mul(0x2545f4914f6cdd1d) % 0xff_ff_ff;
+    format!("#{:06x}", value)
+}
+
+fn compact_swatch(hex: &str, selected: bool, key_prefix: &'static str) -> El {
+    let hex = hex.to_string();
+    let pressed_hex = hex.clone();
+    let dot_color = if hex == "#FFFFFF" {
+        rgb(0, 0, 0)
+    } else {
+        rgb(255, 255, 255)
+    };
+    let mut swatch = el()
+        .key(format!("{key_prefix}-color-swatch-{hex}"))
+        .role("option")
+        .label(format!("color:{hex}"))
+        .size(15.0, 15.0)
+        .fill(swatch_color(&hex))
+        .cursor(Cursor::Pointer)
+        .center()
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            let editor = &mut s.pages.category_builder.editor;
+            editor.edit_color = TextEdit::new(pressed_hex.clone());
+            // Upstream's document click handler hides the Compact picker after
+            // the swatch click because the popup is outside the input group.
+            editor.edit_color_picker_open = false;
+        });
+    if hex == "#FFFFFF" {
+        swatch = swatch.border(1.0, rgb(221, 221, 221));
+    }
+    if selected {
+        swatch = swatch.child(el().size(5.0, 5.0).radius(3.0).fill(dot_color));
+    }
+    swatch
 }
 
 /// Shared upstream `CategoryEditModal`. The editor state itself is already
@@ -1094,33 +1160,124 @@ pub(crate) fn category_edit_modal(
                 ),
         );
     if !editor.edit_inherit_color {
-        let mut palette_row = row().center_y().gap(5.0);
-        for hex in PALETTE {
-            let hex = *hex;
-            let selected = editor.edit_color.text == hex;
-            palette_row = palette_row.child(
-                el().key(format!("{key_prefix}-swatch-{hex}"))
-                    .size(18.0, 18.0)
-                    .radius(4.0)
-                    .fill(swatch_color(hex))
-                    .border(
-                        if selected { 2.0 } else { 1.0 },
-                        if selected { t.text } else { t.border },
+        let mut input = text_input(&editor.edit_color, type_::body())
+            .color(t.text)
+            .key(format!("{key_prefix}-color-input"))
+            .label(tr("ui.categoryEditor.color"))
+            .placeholder("#FF00FF", t.text_muted)
+            .single_line()
+            .on_edit(rune::edit_access(|s: &mut AppState| {
+                &mut s.pages.category_builder.editor.edit_color
+            }))
+            .on_focus_change(|s: &mut AppState, focused, _tx| {
+                if focused {
+                    s.pages.category_builder.editor.edit_color_picker_open = true;
+                }
+            });
+        input = input.on_input_key(move |s: &mut AppState, ev, _tx| {
+            if ev.key == Key::Enter {
+                submit(s);
+                true
+            } else {
+                false
+            }
+        });
+        let current_color = color_from_css(&editor.edit_color.text).unwrap_or(rgb(0, 0, 0));
+        let mut input_group = el()
+            .key(format!("{key_prefix}-color-input-group"))
+            .w_full()
+            .h(31.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .child(
+                        el().grow(1.0)
+                            .h(31.0)
+                            .border(1.0, rgb(170, 170, 170))
+                            .px(7.0)
+                            .py(3.0)
+                            .child(input),
                     )
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.category_builder.editor.edit_color = TextEdit::new(hex);
-                    }),
+                    .child(
+                        el().key(format!("{key_prefix}-color-toggle"))
+                            .role("button")
+                            .label(tr("ui.categoryEditor.color"))
+                            .focusable(true)
+                            .focus_on_press()
+                            .press_on_return()
+                            .w(38.0)
+                            .h(31.0)
+                            .center()
+                            .border(1.0, rgb(170, 170, 170))
+                            .cursor(Cursor::Pointer)
+                            .child(el().size(22.0, 22.0).radius(11.0).fill(current_color))
+                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                let editor = &mut s.pages.category_builder.editor;
+                                editor.edit_color_picker_open = !editor.edit_color_picker_open;
+                            }),
+                    )
+                    .child(
+                        el().key(format!("{key_prefix}-color-randomize"))
+                            .role("button")
+                            .label(tr("ui.colorPicker.randomize"))
+                            .focusable(true)
+                            .focus_on_press()
+                            .press_on_return()
+                            .w(34.0)
+                            .h(31.0)
+                            .center()
+                            .border(1.0, rgb(170, 170, 170))
+                            .cursor(Cursor::Pointer)
+                            .child(text("⟳").font(type_::body()).color(t.text))
+                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                                s.pages.category_builder.editor.edit_color =
+                                    TextEdit::new(random_picker_color());
+                            }),
+                    ),
+            )
+            .on_any_press(|s: &mut AppState, _button, p, _tx: &mut Tx| {
+                // Upstream registers a document click listener and hides the
+                // picker unless the click landed inside the input group.
+                if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
+                    s.pages.category_builder.editor.edit_color_picker_open = false;
+                }
+            });
+        if editor.edit_color_picker_open {
+            let selected_hex = editor.edit_color.text.to_uppercase();
+            let mut swatches = row().w_full().flex_wrap().gap(5.0);
+            for hex in COMPACT_PICKER_COLORS {
+                swatches = swatches.child(compact_swatch(hex, *hex == selected_hex, key_prefix));
+            }
+            input_group = input_group.child(
+                el().key(format!("{key_prefix}-color-picker-anchor"))
+                    .w_full()
+                    .h(0.0)
+                    .child(
+                        col()
+                            .key(format!("{key_prefix}-color-picker"))
+                            .pin(Some(0.0), Some(0.0), None, None)
+                            .w(245.0)
+                            .pt(5.0)
+                            .pl(5.0)
+                            .pb(5.0)
+                            .radius(2.0)
+                            .fill(rgb(255, 255, 255))
+                            .shadow(
+                                2.0,
+                                10.0,
+                                Color {
+                                    r: 0.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                    a: 0.16,
+                                },
+                            )
+                            .child(swatches),
+                    ),
             );
         }
-        body = body.child(palette_row).child(modal_text_field(
-            format!("{key_prefix}-color"),
-            tr("ui.categoryEditor.color"),
-            &editor.edit_color,
-            |s: &mut AppState| &mut s.pages.category_builder.editor.edit_color,
-            Some(submit),
-            t,
-        ));
+        body = body.child(input_group);
     }
 
     body = body
@@ -1398,8 +1555,41 @@ fn color_from_hex(hex: &str) -> Option<Color> {
     }
 }
 
-pub fn swatch_color(hex: &str) -> Color {
-    color_from_hex(hex).unwrap_or(rgb(204, 204, 204))
+fn color_from_css(value: &str) -> Option<Color> {
+    let value = value.trim();
+    if value.starts_with('#') {
+        return color_from_hex(value);
+    }
+    let lower = value.to_ascii_lowercase();
+    let (inner, rgba) = if let Some(inner) = lower.strip_prefix("rgba(") {
+        (inner, true)
+    } else if let Some(inner) = lower.strip_prefix("rgb(") {
+        (inner, false)
+    } else {
+        return None;
+    };
+    let inner = inner.strip_suffix(')')?;
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    if parts.len() != if rgba { 4 } else { 3 } {
+        return None;
+    }
+    let channel = |part: &str| -> Option<u8> {
+        let value = part.parse::<f32>().ok()?;
+        (value.is_finite() && (0.0..=255.0).contains(&value)).then(|| value.round() as u8)
+    };
+    let mut color = rgb(channel(parts[0])?, channel(parts[1])?, channel(parts[2])?);
+    if rgba {
+        let alpha = parts[3].parse::<f32>().ok()?;
+        if !alpha.is_finite() {
+            return None;
+        }
+        color.a = alpha.clamp(0.0, 1.0);
+    }
+    Some(color)
+}
+
+pub fn swatch_color(value: &str) -> Color {
+    color_from_css(value).unwrap_or(rgb(204, 204, 204))
 }
 
 /// Validation used by category rule editors. Empty means rule type `none` and
@@ -2231,11 +2421,6 @@ fn small_button(
         )
         .on_press(on_press)
 }
-
-pub(crate) const PALETTE: &[&str] = &[
-    "#4ADE80", "#A3E635", "#FACC15", "#FB923C", "#F87171", "#F472B6", "#C084FC", "#818CF8",
-    "#60A5FA", "#67E8F9", "#2dd36f", "#54d1ea", "#CCC",
-];
 
 /// The category tree editor, used in the Categorization settings group.
 /// Mirrors `CategorizationSettings.vue` + `CategoryEditTree.vue` +
@@ -3648,6 +3833,81 @@ mod tests {
         let editor = &rt.state.pages.category_builder.editor;
         let classes = editor.classes.as_ref().expect("classes loaded");
         assert!(classes.iter().any(|cat| cat.name == vec!["Programming"]));
+    }
+
+    #[test]
+    fn css_rgba_colors_parse_with_alpha_for_color_swatches() {
+        let color = super::swatch_color("rgba(255, 0, 0, 0.5)");
+        assert_eq!(color.a, 0.5);
+        assert_eq!(color.r, crate::theme::rgb(255, 0, 0).r);
+        assert_eq!(color.g, crate::theme::rgb(255, 0, 0).g);
+        assert_eq!(color.b, crate::theme::rgb(255, 0, 0).b);
+    }
+
+    #[test]
+    fn settings_category_color_picker_opens_from_input_and_toggle() {
+        let mut rt = settings_modal_runtime();
+        rt.state.pages.category_builder.editor.edit_inherit_color = false;
+        rt.frame(0.0);
+        assert!(rt.find("settings-category-color-input").is_some());
+        assert!(rt.find("settings-category-color-picker").is_none());
+
+        rt.click("settings-category-color-input");
+        rt.frame(0.016);
+        assert!(rt.find("settings-category-color-picker").is_some());
+
+        rt.click("settings-category-color-toggle");
+        rt.frame(0.016);
+        assert!(rt.find("settings-category-color-picker").is_none());
+        rt.click("settings-category-color-toggle");
+        rt.frame(0.016);
+        assert!(rt.find("settings-category-color-picker").is_some());
+    }
+
+    #[test]
+    fn settings_category_color_picker_document_click_closes_outside_input_group() {
+        let mut rt = settings_modal_runtime();
+        rt.state.pages.category_builder.editor.edit_inherit_color = false;
+        rt.frame(0.0);
+        rt.click("settings-category-color-toggle");
+        rt.frame(0.016);
+        assert!(rt.find("settings-category-color-picker").is_some());
+
+        rt.click("settings-category-name-input");
+        rt.frame(0.016);
+        assert!(rt.find("settings-category-color-picker").is_none());
+    }
+
+    #[test]
+    fn settings_category_color_swatch_commits_and_randomize_writes_hex() {
+        let mut rt = settings_modal_runtime();
+        rt.state.pages.category_builder.editor.edit_inherit_color = false;
+        rt.frame(0.0);
+        rt.click("settings-category-color-toggle");
+        rt.frame(0.016);
+        rt.click("settings-category-color-swatch-#F44E3B");
+        for _ in 0..3 {
+            rt.frame(0.016);
+        }
+        assert_eq!(
+            rt.state.pages.category_builder.editor.edit_color.text,
+            "#F44E3B"
+        );
+        assert!(rt.find("settings-category-color-picker").is_none());
+
+        rt.click("settings-category-color-randomize");
+        rt.frame(0.016);
+        let color = rt
+            .state
+            .pages
+            .category_builder
+            .editor
+            .edit_color
+            .text
+            .clone();
+        assert!(color.starts_with('#'));
+        assert_eq!(color.len(), 7);
+        assert!(color[1..].chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
