@@ -164,7 +164,7 @@ jobs:
             platform: macos
             artifact_arch: arm64
             bundle_type: app
-          - os: macos-13
+          - os: macos-15-intel
             platform: macos
             artifact_arch: x86_64
             bundle_type: app
