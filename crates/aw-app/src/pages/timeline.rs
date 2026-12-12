@@ -583,7 +583,7 @@ fn timeline_editor_modal(
                         ..type_::body()
                     })
                     .color(t.text)
-                    .w(130.0),
+                    .w(233.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.value"))
@@ -609,14 +609,14 @@ fn timeline_editor_modal(
                     Cursor::Pointer
                 })
                 .size(16.0, 16.0)
-                .radius(3.0)
+                .radius(4.0)
                 .fill(if checked { t.primary } else { t.surface })
                 .border(
                     1.0,
                     if checked {
                         t.primary
                     } else {
-                        rgb(206, 212, 218)
+                        rgb(173, 181, 189)
                     },
                 )
                 .center()
@@ -645,13 +645,13 @@ fn timeline_editor_modal(
             original,
             serde_json::Value::String(_) | serde_json::Value::Number(_)
         ) {
-            crate::pages::event_editor::unsupported_value_input("timeline-edit", key, 340.0, t)
+            crate::pages::event_editor::unsupported_value_input("timeline-edit", key, 231.0, t)
         } else {
             crate::pages::event_editor::scalar_value_input(
                 "timeline-edit",
                 key,
                 value_edit,
-                340.0,
+                231.0,
                 matches!(original, serde_json::Value::Number(_)),
                 busy,
                 t,
@@ -671,15 +671,14 @@ fn timeline_editor_modal(
             row()
                 .w_full()
                 .center_y()
-                .py(2.0)
-                .child(crate::pages::event_editor::key_input(
-                    "timeline-edit",
-                    key,
-                    130.0,
-                    t,
+                .child(crate::pages::event_editor::data_input_cell(
+                    crate::pages::event_editor::key_input("timeline-edit", key, 231.0, t),
                 ))
-                .child(el().w(4.0))
-                .child(value_control),
+                .child(if original.is_boolean() {
+                    crate::pages::event_editor::data_checkbox_cell(value_control)
+                } else {
+                    crate::pages::event_editor::data_input_cell(value_control)
+                }),
         );
     }
 
@@ -3715,7 +3714,13 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("timeline-editor-dialog").is_some());
         assert!(rt.find("timeline-editor-close").is_some());
-        assert!(rt.find("timeline-edit-key-title").is_some());
+        let key_input = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-edit-key-title"))
+            .expect("key input");
+        assert_eq!(key_input.rect[2], 231.0);
+        assert_eq!(key_input.rect[3], 31.0);
         assert!(rt.find("timeline-edit-data-title").is_some());
         assert!(rt.find("timeline-edit-unsupported-nested").is_some());
         assert!(rt.find("timeline-edit-data-nested").is_none());

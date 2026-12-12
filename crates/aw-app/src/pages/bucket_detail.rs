@@ -925,22 +925,23 @@ fn data_value_editor(
             } else {
                 Cursor::Pointer
             })
-            .w(331.0)
-            .h(31.0)
-            .center_y()
-            .px(4.0)
-            .child(
-                el().size(15.0, 15.0)
-                    .radius(2.0)
-                    .fill(if checked { t.primary } else { t.surface })
-                    .border(1.0, if checked { t.primary } else { t.border })
-                    .center()
-                    .child(if checked {
-                        text("✓").font(type_::label()).color(Color::WHITE)
-                    } else {
-                        text("").font(type_::label())
-                    }),
-            );
+            .size(16.0, 16.0)
+            .radius(4.0)
+            .fill(if checked { t.primary } else { t.surface })
+            .border(
+                1.0,
+                if checked {
+                    t.primary
+                } else {
+                    rgb(173, 181, 189)
+                },
+            )
+            .center()
+            .child(if checked {
+                text("✓").font(type_::label()).color(Color::WHITE)
+            } else {
+                text("").font(type_::label())
+            });
         if !busy {
             checkbox = checkbox.focus_on_press().press_on_return().on_press(
                 move |s: &mut AppState, _tx: &mut Tx| {
@@ -963,14 +964,14 @@ fn data_value_editor(
         original,
         serde_json::Value::String(_) | serde_json::Value::Number(_)
     ) {
-        return crate::pages::event_editor::unsupported_value_input("edit", key, 331.0, t);
+        return crate::pages::event_editor::unsupported_value_input("edit", key, 231.0, t);
     }
 
     crate::pages::event_editor::scalar_value_input(
         "edit",
         key,
         value_edit,
-        331.0,
+        231.0,
         matches!(original, serde_json::Value::Number(_)),
         busy,
         t,
@@ -1101,7 +1102,7 @@ fn editor_modal(
                             ..type_::body()
                         })
                         .color(t.text)
-                        .w(130.0),
+                        .w(233.0),
                 )
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventEditor.value"))
@@ -1117,17 +1118,28 @@ fn editor_modal(
                 row()
                     .w_full()
                     .center_y()
-                    .py(2.0)
-                    .child(crate::pages::event_editor::key_input("edit", key, 130.0, t))
-                    .child(el().w(4.0))
-                    .child(data_value_editor(
-                        field_index,
-                        key,
-                        value_edit,
-                        original,
-                        busy,
-                        t,
-                    )),
+                    .child(crate::pages::event_editor::data_input_cell(
+                        crate::pages::event_editor::key_input("edit", key, 231.0, t),
+                    ))
+                    .child(if original.is_boolean() {
+                        crate::pages::event_editor::data_checkbox_cell(data_value_editor(
+                            field_index,
+                            key,
+                            value_edit,
+                            original,
+                            busy,
+                            t,
+                        ))
+                    } else {
+                        crate::pages::event_editor::data_input_cell(data_value_editor(
+                            field_index,
+                            key,
+                            value_edit,
+                            original,
+                            busy,
+                            t,
+                        ))
+                    }),
             );
         }
     }

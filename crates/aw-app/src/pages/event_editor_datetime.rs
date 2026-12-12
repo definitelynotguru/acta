@@ -665,7 +665,6 @@ pub(crate) fn datetime_input_row(
     row()
         .w_full()
         .center_y()
-        .py(2.0)
         .child(
             text(label)
                 .font(rune::tok::TextStyle {

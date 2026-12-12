@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::theme::awtype as type_;
+use crate::theme::{AwTheme, awtype as type_, rgb};
 use aw_models::Event;
 use chrono::{DateTime, Local, Utc};
 use rune::{
@@ -16,7 +16,6 @@ use crate::model::event_seconds;
 use crate::pages::buckets::util;
 use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
 use crate::shell::{page_card, page_title, section_title};
-use crate::theme::AwTheme;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
@@ -568,22 +567,23 @@ fn sw_data_editor(
             .focus_on_press()
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .w(340.0)
-            .h(31.0)
-            .center_y()
-            .px(4.0)
-            .child(
-                el().size(15.0, 15.0)
-                    .radius(2.0)
-                    .fill(if checked { t.primary } else { t.surface })
-                    .border(1.0, if checked { t.primary } else { t.border })
-                    .center()
-                    .child(if checked {
-                        text("✓").font(type_::label()).color(Color::WHITE)
-                    } else {
-                        text("").font(type_::label())
-                    }),
+            .size(16.0, 16.0)
+            .radius(4.0)
+            .fill(if checked { t.primary } else { t.surface })
+            .border(
+                1.0,
+                if checked {
+                    t.primary
+                } else {
+                    rgb(173, 181, 189)
+                },
             )
+            .center()
+            .child(if checked {
+                text("✓").font(type_::label()).color(Color::WHITE)
+            } else {
+                text("").font(type_::label())
+            })
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 if let Some(draft) = s.pages.stopwatch.edit.as_mut()
                     && let Some((_, value, _)) = draft.data_fields.get_mut(field_index)
@@ -600,7 +600,7 @@ fn sw_data_editor(
         return crate::pages::event_editor::unsupported_value_input(
             "stopwatch-edit",
             key,
-            340.0,
+            231.0,
             t,
         );
     }
@@ -608,7 +608,7 @@ fn sw_data_editor(
         "stopwatch-edit",
         key,
         value_edit,
-        340.0,
+        231.0,
         matches!(original, serde_json::Value::Number(_)),
         false,
         t,
@@ -723,11 +723,14 @@ fn editor_modal(
                         ..type_::body()
                     })
                     .color(t.text)
-                    .w(110.0),
+                    .w(233.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "ui.eventEditor.value"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
+                    .font(rune::tok::TextStyle {
+                        weight: 700.0,
+                        ..type_::body()
+                    })
                     .color(t.text),
             ),
     );
@@ -736,15 +739,26 @@ fn editor_modal(
             row()
                 .w_full()
                 .center_y()
-                .py(2.0)
-                .child(crate::pages::event_editor::key_input(
-                    "stopwatch-edit",
-                    key,
-                    110.0,
-                    t,
+                .child(crate::pages::event_editor::data_input_cell(
+                    crate::pages::event_editor::key_input("stopwatch-edit", key, 231.0, t),
                 ))
-                .child(el().w(8.0))
-                .child(sw_data_editor(field_index, key, value_edit, original, t)),
+                .child(if original.is_boolean() {
+                    crate::pages::event_editor::data_checkbox_cell(sw_data_editor(
+                        field_index,
+                        key,
+                        value_edit,
+                        original,
+                        t,
+                    ))
+                } else {
+                    crate::pages::event_editor::data_input_cell(sw_data_editor(
+                        field_index,
+                        key,
+                        value_edit,
+                        original,
+                        t,
+                    ))
+                }),
         );
     }
 

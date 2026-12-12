@@ -24,6 +24,18 @@ fn input_shell(width: f32, disabled: bool, t: AwTheme) -> El {
         .disabled(disabled)
 }
 
+/// One equal-width cell of EventEditor's unclassed data table. Bootstrap
+/// inputs are width:100%; Chrome's native input box leaves one layout pixel at
+/// each side of the 233px cell in the default 500px modal.
+pub(crate) fn data_input_cell(child: El) -> El {
+    el().w(233.0).center_y().px(1.0).child(child)
+}
+
+/// BootstrapVue's b-checkbox root has `margin: 0.25em` in EventEditor.
+pub(crate) fn data_checkbox_cell(child: El) -> El {
+    el().w(233.0).center_y().px(4.0).child(child)
+}
+
 /// The permanently disabled key input upstream renders in every data row.
 pub(crate) fn key_input(prefix: &str, key: &str, width: f32, t: AwTheme) -> El {
     input_shell(width, true, t)
