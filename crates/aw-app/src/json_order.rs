@@ -75,11 +75,6 @@ pub(crate) fn upstream_json_value_pretty(value: &Value) -> String {
     write_pretty(value, &mut out, 0);
     out
 }
-
-pub(crate) fn upstream_json_string_pretty(object: &Map<String, Value>) -> String {
-    upstream_json_value_pretty(&Value::Object(object.clone()))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -100,7 +95,7 @@ mod tests {
         let object = json!({"10": {"2": 1, "1": 2}, "2": true, "z": []});
 
         assert_eq!(
-            super::upstream_json_string_pretty(object.as_object().unwrap()),
+            super::upstream_json_value_pretty(&object),
             concat!(
                 "{\n",
                 "  \"2\": true,\n",

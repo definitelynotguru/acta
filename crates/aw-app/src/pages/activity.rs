@@ -17,7 +17,7 @@ use rune::{
     Align, Color, Cursor, Cx, El, Icon, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el,
     icon, row, spacer, text,
 };
-use rune_kit::{ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectState};
+use rune_kit::{ControlSize, Select, SelectAppearance, SelectOption, SelectState};
 
 use crate::AppState;
 use crate::model::{

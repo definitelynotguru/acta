@@ -8,7 +8,7 @@ use rune::{
     Color, Cursor, Cx, El, Key, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, row, spacer,
     text,
 };
-use rune_kit::{Kit, Spinner};
+use rune_kit::Spinner;
 use serde_json::json;
 
 use crate::AppState;

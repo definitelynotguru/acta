@@ -7,7 +7,7 @@ use aw_models::{Bucket, Event};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, ScrollSpec, Tx, col, el, hairline, icon, row, spacer, text,
 };
-use rune_kit::{Kit, Spinner};
+use rune_kit::Spinner;
 
 use crate::AppState;
 use crate::routes::Route;

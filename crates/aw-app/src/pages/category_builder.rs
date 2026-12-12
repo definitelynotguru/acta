@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use crate::theme::awtype as type_;
 use rune::{Cursor, Cx, El, Latest, TextEdit, Tx, col, el, row, spacer, text};
 use rune_kit::{
-    ControlSize, DateField, DateFieldState, Kit, Select, SelectAppearance, SelectOption,
-    SelectState, Spinner,
+    ControlSize, DateField, DateFieldState, Select, SelectAppearance, SelectOption, SelectState,
+    Spinner,
 };
 use serde_json::json;
 

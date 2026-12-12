@@ -5,11 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use rune::{
     Color, Cursor, Cx, El, Key, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row,
-    spacer, text, text_input,
+    spacer, text,
 };
+
+use rune_kit::{DateField, DateFieldState, DateValue, TimeField, TimeFieldState, TimeValue};
 
 use crate::AppState;
 use crate::model::{CoreData, Load, event_seconds};
@@ -106,10 +108,10 @@ pub struct State {
     pub expanded_groups: Vec<String>,
     /// Positive values pan the visible window backwards from the natural end anchor.
     pub pan_offset_seconds: f64,
-    pub range_start_date: TextEdit,
-    pub range_start_time: TextEdit,
-    pub range_end_date: TextEdit,
-    pub range_end_time: TextEdit,
+    pub range_start_date: DateFieldState,
+    pub range_start_time: TimeFieldState,
+    pub range_end_date: DateFieldState,
+    pub range_end_time: TimeFieldState,
     pub range_start: Option<DateTime<Utc>>,
     pub range_end: Option<DateTime<Utc>>,
     /// InputTimeInterval's last valid `input` emission time. It updates whenever
@@ -188,10 +190,10 @@ impl Default for State {
             edit_busy_backup: None,
             expanded_groups: Vec::new(),
             pan_offset_seconds: 0.0,
-            range_start_date: TextEdit::new(""),
-            range_start_time: TextEdit::new(""),
-            range_end_date: TextEdit::new(""),
-            range_end_time: TextEdit::new(""),
+            range_start_date: DateFieldState::empty(),
+            range_start_time: TimeFieldState::empty(),
+            range_end_date: DateFieldState::empty(),
+            range_end_time: TimeFieldState::empty(),
             range_start: None,
             range_end: None,
             interval_last_update: None,
@@ -1712,15 +1714,26 @@ fn apply_event_grouping(
     }
 }
 
-fn input_shell(child: El, width: f32, t: AwTheme) -> El {
-    el().w(width)
-        .h(32.0)
-        .px(8.0)
-        .center_y()
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, t.border)
-        .child(child)
+fn date_value_from_naive(date: NaiveDate) -> DateValue {
+    DateValue::new(date.year(), date.month() as u8, date.day() as u8).expect("valid date")
+}
+
+fn naive_date_from_value(value: DateValue) -> NaiveDate {
+    NaiveDate::from_ymd_opt(value.year(), value.month() as u32, value.day() as u32)
+        .expect("validated date")
+}
+
+fn time_value_from_naive(time: NaiveTime) -> TimeValue {
+    TimeValue::new(time.hour() as u8, time.minute() as u8, time.second() as u8).expect("valid time")
+}
+
+fn naive_time_from_value(value: TimeValue) -> NaiveTime {
+    NaiveTime::from_hms_opt(
+        value.hour() as u32,
+        value.minute() as u32,
+        value.second() as u32,
+    )
+    .expect("validated time")
 }
 
 fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Utc>> {
@@ -1750,37 +1763,16 @@ enum TimelineRangeStatus {
 fn analyze_timeline_range(
     state: &State,
 ) -> (TimelineRangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
-    let start_text = state.range_start_date.text.trim();
-    if start_text.is_empty() {
+    let Some(start_date) = state.range_start_date.value().map(naive_date_from_value) else {
         return (TimelineRangeStatus::Empty, None);
-    }
-    let Ok(start_date) = NaiveDate::parse_from_str(start_text, "%Y-%m-%d") else {
-        return (TimelineRangeStatus::Invalid, None);
     };
-    let start_time = if state.range_start_time.text.trim().is_empty() {
-        None
-    } else {
-        match NaiveTime::parse_from_str(state.range_start_time.text.trim(), "%H:%M") {
-            Ok(time) => Some(time),
-            Err(_) => return (TimelineRangeStatus::Invalid, None),
-        }
-    };
-    let end_date = if state.range_end_date.text.trim().is_empty() {
-        start_date
-    } else {
-        match NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d") {
-            Ok(date) => date,
-            Err(_) => return (TimelineRangeStatus::Invalid, None),
-        }
-    };
-    let end_time = if state.range_end_time.text.trim().is_empty() {
-        None
-    } else {
-        match NaiveTime::parse_from_str(state.range_end_time.text.trim(), "%H:%M") {
-            Ok(time) => Some(time),
-            Err(_) => return (TimelineRangeStatus::Invalid, None),
-        }
-    };
+    let start_time = state.range_start_time.value().map(naive_time_from_value);
+    let end_date = state
+        .range_end_date
+        .value()
+        .map(naive_date_from_value)
+        .unwrap_or(start_date);
+    let end_time = state.range_end_time.value().map(naive_time_from_value);
 
     let has_time = start_time.is_some() || end_time.is_some();
     if !has_time && end_date < start_date {
@@ -1833,24 +1825,14 @@ fn apply_timeline_range_inputs(state: &mut State) -> Option<(DateTime<Utc>, Date
 /// inputs form a valid interval; empty or end-only input does not fall back to
 /// the previously applied range.
 fn shift_timeline_inputs(state: &mut State, days: i64) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let start_date =
-        NaiveDate::parse_from_str(state.range_start_date.text.trim(), "%Y-%m-%d").ok()?;
-    let end_text = state.range_end_date.text.trim();
-    let end_date = if end_text.is_empty() {
-        None
-    } else {
-        NaiveDate::parse_from_str(end_text, "%Y-%m-%d").ok()
-    };
+    let start_date = state.range_start_date.value().map(naive_date_from_value)?;
+    let end_date = state.range_end_date.value().map(naive_date_from_value);
 
-    state.range_start_date = TextEdit::new(
-        (start_date + Duration::days(days))
-            .format("%Y-%m-%d")
-            .to_string(),
-    );
-    state.range_end_date = TextEdit::new(
-        end_date
-            .map(|date| (date + Duration::days(days)).format("%Y-%m-%d").to_string())
-            .unwrap_or_default(),
+    state.range_start_date = DateFieldState::new(Some(date_value_from_naive(
+        start_date + Duration::days(days),
+    )));
+    state.range_end_date = DateFieldState::new(
+        end_date.map(|date| date_value_from_naive(date + Duration::days(days))),
     );
 
     apply_timeline_range_inputs(state)
@@ -1860,9 +1842,9 @@ fn shift_timeline_inputs(state: &mut State, days: i64) -> Option<(DateTime<Utc>,
 /// optional time inputs are untouched, so entering an exact sub-day range and
 /// pressing Today keeps those endpoint times rather than resetting them.
 fn set_timeline_today(state: &mut State) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
-    state.range_start_date = TextEdit::new(today.clone());
-    state.range_end_date = TextEdit::new(today);
+    let today = date_value_from_naive(Local::now().date_naive());
+    state.range_start_date = DateFieldState::new(Some(today));
+    state.range_end_date = DateFieldState::new(Some(today));
     apply_timeline_range_inputs(state)
 }
 
@@ -2937,9 +2919,15 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     overlay
 }
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let locale = locale.as_str();
+    // Browser-native date/time inputs follow the host locale and hour-cycle,
+    // not ActivityWatch's selected interface language.
+    let browser_locale = cx.locale().unwrap_or("").to_string();
+    let browser_hour_cycle = cx.system_hour_cycle();
+    let kit = crate::theme::control_kit();
+    let mut control_overlays = Vec::new();
     let state = &s.pages.timeline;
     let Some(core) = (match &s.core {
         Load::Ready(core) => Some(core),
@@ -3076,7 +3064,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     // The upstream radio only emits when the edited range inputs
                     // are valid. Empty input does not fall back to the prior
                     // applied custom range or reload the page.
-                    if !s.pages.timeline.range_start_date.text.trim().is_empty()
+                    if s.pages.timeline.range_start_date.value().is_some()
                         && let Some((start, end)) =
                             apply_timeline_range_inputs(&mut s.pages.timeline)
                     {
@@ -3162,50 +3150,54 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
     } else {
         range_row = range_row
-            .child(input_shell(
-                text_input(&state.range_start_date, type_::body())
+            .child(
+                DateField::new(&state.range_start_date)
                     .key("timeline-range-start-date")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.startDate"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_date),
-                100.0,
-                t,
-            ))
-            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
-            .child(input_shell(
-                text_input(&state.range_start_time, type_::body())
+                    .locale(&browser_locale)
+                    .width(Some(112.0))
+                    .height(31.0)
+                    .text_style(type_::label())
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_date)
+                    .build(&kit, &mut control_overlays),
+            )
+            .child(el().w(4.0))
+            .child(
+                TimeField::new(&state.range_start_time)
                     .key("timeline-range-start-time")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.startTime"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_time),
-                72.0,
-                t,
-            ))
-            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
-            .child(input_shell(
-                text_input(&state.range_end_date, type_::body())
+                    .hour_cycle(browser_hour_cycle)
+                    .width(Some(92.0))
+                    .height(31.0)
+                    .text_style(type_::label())
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_start_time)
+                    .build(&kit),
+            )
+            .child(el().w(4.0))
+            .child(
+                DateField::new(&state.range_end_date)
                     .key("timeline-range-end-date")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.endDate"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_date),
-                100.0,
-                t,
-            ))
-            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
-            .child(input_shell(
-                text_input(&state.range_end_time, type_::body())
+                    .locale(&browser_locale)
+                    .width(Some(112.0))
+                    .height(31.0)
+                    .text_style(type_::label())
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_date)
+                    .build(&kit, &mut control_overlays),
+            )
+            .child(el().w(4.0))
+            .child(
+                TimeField::new(&state.range_end_time)
                     .key("timeline-range-end-time")
                     .label(crate::i18n::tr(locale, "ui.timeInterval.endTime"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_time),
-                72.0,
-                t,
-            ))
-            .child(text(" ").font(type_::label()).color(t.text_muted).w(6.0))
+                    .hour_cycle(browser_hour_cycle)
+                    .width(Some(92.0))
+                    .height(31.0)
+                    .text_style(type_::label())
+                    .on_edit(|s: &mut AppState| &mut s.pages.timeline.range_end_time)
+                    .build(&kit),
+            )
+            .child(el().w(6.0))
             .child(button_dark_enabled(
                 "timeline-apply-range",
                 crate::i18n::tr(locale, "ui.timeInterval.apply"),
@@ -3518,6 +3510,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(5.0),
         );
     }
+    for overlay in control_overlays {
+        root = root.child(overlay);
+    }
     root.on_mount(|s: &mut AppState, _tx: &mut Tx| {
         if !s.pages.timeline.duration_configured {
             s.pages.timeline.duration_hours = crate::pages::settings::categories::effective_f64(
@@ -3542,33 +3537,65 @@ mod tests {
         DateTime::from_timestamp(seconds, 0).unwrap()
     }
 
+    fn set_date(state: &mut DateFieldState, text: &str) {
+        *state = if text.is_empty() {
+            DateFieldState::empty()
+        } else {
+            let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("test date");
+            DateFieldState::new(Some(date_value_from_naive(date)))
+        };
+    }
+
+    fn set_time(state: &mut TimeFieldState, text: &str) {
+        *state = if text.is_empty() {
+            TimeFieldState::empty()
+        } else {
+            let time = NaiveTime::parse_from_str(text, "%H:%M").expect("test time");
+            TimeFieldState::new(Some(time_value_from_naive(time)))
+        };
+    }
+
+    fn date_text(state: &DateFieldState) -> String {
+        state
+            .value()
+            .map(|value| naive_date_from_value(value).format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
+    }
+
+    fn time_text(state: &TimeFieldState) -> String {
+        state
+            .value()
+            .map(|value| naive_time_from_value(value).format("%H:%M").to_string())
+            .unwrap_or_default()
+    }
+
     #[test]
     fn range_input_status_distinguishes_empty_invalid_too_long_and_valid() {
         let mut state = State::default();
         assert_eq!(analyze_timeline_range(&state).0, TimelineRangeStatus::Empty);
 
-        state.range_start_date.replace_text("2026-10-17");
-        state.range_end_date.replace_text("2026-10-16");
+        set_date(&mut state.range_start_date, "2026-10-17");
+        set_date(&mut state.range_end_date, "2026-10-16");
         assert_eq!(
             analyze_timeline_range(&state).0,
             TimelineRangeStatus::Invalid
         );
 
-        state.range_end_date.replace_text("2026-11-18");
+        set_date(&mut state.range_end_date, "2026-11-18");
         assert_eq!(
             analyze_timeline_range(&state).0,
             TimelineRangeStatus::TooLong
         );
 
-        state.range_end_date.replace_text("2026-10-17");
-        state.range_start_time.replace_text("09:30");
-        state.range_end_time.replace_text("09:30");
+        set_date(&mut state.range_end_date, "2026-10-17");
+        set_time(&mut state.range_start_time, "09:30");
+        set_time(&mut state.range_end_time, "09:30");
         assert_eq!(
             analyze_timeline_range(&state).0,
             TimelineRangeStatus::Invalid
         );
 
-        state.range_end_time.replace_text("17:45");
+        set_time(&mut state.range_end_time, "17:45");
         let (status, range) = analyze_timeline_range(&state);
         assert_eq!(status, TimelineRangeStatus::Valid);
         assert!(range.is_some());
@@ -3577,10 +3604,10 @@ mod tests {
     #[test]
     fn applying_range_inputs_updates_selection_and_invalid_input_is_rejected() {
         let mut state = State::default();
-        state.range_start_date.replace_text("2026-10-17");
-        state.range_end_date.replace_text("2026-10-17");
-        state.range_start_time.replace_text("09:30");
-        state.range_end_time.replace_text("17:45");
+        set_date(&mut state.range_start_date, "2026-10-17");
+        set_date(&mut state.range_end_date, "2026-10-17");
+        set_time(&mut state.range_start_time, "09:30");
+        set_time(&mut state.range_end_time, "17:45");
 
         let valid = apply_timeline_range_inputs(&mut state).expect("valid exact range");
         assert_eq!(state.range_start, Some(valid.0));
@@ -3594,7 +3621,7 @@ mod tests {
 
         let applied = (state.range_start, state.range_end);
         let update = state.interval_last_update;
-        state.range_end_time.replace_text("08:45");
+        set_time(&mut state.range_end_time, "08:45");
         assert_eq!(apply_timeline_range_inputs(&mut state), None);
         assert_eq!((state.range_start, state.range_end), applied);
         assert_eq!(state.interval_last_update, update);
@@ -3603,16 +3630,16 @@ mod tests {
     #[test]
     fn today_control_writes_both_dates_and_preserves_time_inputs() {
         let mut state = State::default();
-        state.range_start_time.replace_text("09:30");
-        state.range_end_time.replace_text("17:45");
+        set_time(&mut state.range_start_time, "09:30");
+        set_time(&mut state.range_end_time, "17:45");
         let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
 
         let range = set_timeline_today(&mut state).expect("valid today range");
 
-        assert_eq!(state.range_start_date.text, today);
-        assert_eq!(state.range_end_date.text, today);
-        assert_eq!(state.range_start_time.text, "09:30");
-        assert_eq!(state.range_end_time.text, "17:45");
+        assert_eq!(date_text(&state.range_start_date), today);
+        assert_eq!(date_text(&state.range_end_date), today);
+        assert_eq!(time_text(&state.range_start_time), "09:30");
+        assert_eq!(time_text(&state.range_end_time), "17:45");
         assert_eq!(state.range_start, Some(range.0));
         assert_eq!(state.range_end, Some(range.1));
     }
@@ -3626,37 +3653,68 @@ mod tests {
         state.range_end = Some(prior_end);
 
         assert_eq!(shift_timeline_inputs(&mut state, 1), None);
-        assert_eq!(state.range_start_date.text, "");
-        assert_eq!(state.range_end_date.text, "");
+        assert_eq!(date_text(&state.range_start_date), "");
+        assert_eq!(date_text(&state.range_end_date), "");
         assert_eq!(state.range_start, Some(prior_start));
         assert_eq!(state.range_end, Some(prior_end));
 
-        state.range_end_date.replace_text("2026-10-17");
+        set_date(&mut state.range_end_date, "2026-10-17");
         assert_eq!(shift_timeline_inputs(&mut state, 1), None);
-        assert_eq!(state.range_start_date.text, "");
-        assert_eq!(state.range_end_date.text, "2026-10-17");
+        assert_eq!(date_text(&state.range_start_date), "");
+        assert_eq!(date_text(&state.range_end_date), "2026-10-17");
     }
 
     #[test]
     fn shift_controls_preserve_optional_end_and_time_inputs() {
         let mut state = State::default();
-        state.range_start_date.replace_text("2026-10-17");
-        state.range_start_time.replace_text("09:30");
-        state.range_end_time.replace_text("17:45");
+        set_date(&mut state.range_start_date, "2026-10-17");
+        set_time(&mut state.range_start_time, "09:30");
+        set_time(&mut state.range_end_time, "17:45");
 
         let shifted = shift_timeline_inputs(&mut state, -7).expect("valid shifted range");
 
-        assert_eq!(state.range_start_date.text, "2026-10-10");
-        assert_eq!(state.range_end_date.text, "");
-        assert_eq!(state.range_start_time.text, "09:30");
-        assert_eq!(state.range_end_time.text, "17:45");
+        assert_eq!(date_text(&state.range_start_date), "2026-10-10");
+        assert_eq!(date_text(&state.range_end_date), "");
+        assert_eq!(time_text(&state.range_start_time), "09:30");
+        assert_eq!(time_text(&state.range_end_time), "17:45");
         assert_eq!(state.range_start, Some(shifted.0));
         assert_eq!(state.range_end, Some(shifted.1));
 
-        state.range_end_date.replace_text("2026-10-11");
+        set_date(&mut state.range_end_date, "2026-10-11");
         assert!(shift_timeline_inputs(&mut state, 7).is_some());
-        assert_eq!(state.range_start_date.text, "2026-10-17");
-        assert_eq!(state.range_end_date.text, "2026-10-18");
+        assert_eq!(date_text(&state.range_start_date), "2026-10-17");
+        assert_eq!(date_text(&state.range_end_date), "2026-10-18");
+    }
+
+    #[test]
+    fn timeline_range_uses_native_style_segmented_date_time_controls() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Timeline;
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.timeline.last_duration_mode = false;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+            (1100.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        for key in [
+            "timeline-range-start-date-month",
+            "timeline-range-start-date-day",
+            "timeline-range-start-date-year",
+            "timeline-range-start-time-hour",
+            "timeline-range-start-time-minute",
+            "timeline-range-end-date-month",
+            "timeline-range-end-time-hour",
+        ] {
+            assert!(
+                rt.find(key).is_some(),
+                "missing segmented control part {key}"
+            );
+        }
     }
 
     #[test]
@@ -3667,11 +3725,8 @@ mod tests {
             app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
             app.pages.timeline.last_duration_mode = false;
             if valid {
-                app.pages
-                    .timeline
-                    .range_start_date
-                    .replace_text("2026-10-17");
-                app.pages.timeline.range_end_date.replace_text("2026-10-17");
+                set_date(&mut app.pages.timeline.range_start_date, "2026-10-17");
+                set_date(&mut app.pages.timeline.range_end_date, "2026-10-17");
             }
             let mut rt = rune::Runtime::new(
                 app,
@@ -3851,11 +3906,11 @@ mod tests {
         state.range_end = Some(seconds_ts(24 * 3600));
         state.view_range_start = Some(seconds_ts(3600));
         state.view_range_end = Some(seconds_ts(23 * 3600));
-        state.range_start_date.text = "2024-01-01".into();
+        set_date(&mut state.range_start_date, "2024-01-01");
         pan_timeline_window(&mut state, 4.0 * 3600.0);
         assert_eq!(state.range_start, Some(seconds_ts(0)));
         assert_eq!(state.range_end, Some(seconds_ts(24 * 3600)));
-        assert_eq!(state.range_start_date.text, "2024-01-01");
+        assert_eq!(date_text(&state.range_start_date), "2024-01-01");
         assert_eq!(state.view_range_start, Some(seconds_ts(2 * 3600)));
         assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
     }
