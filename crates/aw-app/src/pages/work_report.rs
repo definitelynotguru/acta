@@ -107,26 +107,9 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
 }
 
 fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
-    let classes = settings
-        .get("classes")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    for class in classes {
-        let name = class
-            .get("name")
-            .cloned()
-            .unwrap_or_else(|| json!(["Uncategorized"]));
-        let rule = class
-            .get("rule")
-            .cloned()
-            .unwrap_or_else(|| json!({"type":"none"}));
-        out.push(json!([name, rule]));
-    }
-    serde_json::Value::Array(out)
+    serde_json::to_value(crate::api::classes_for_query_from_settings(settings))
+        .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
-
 fn periods_for_today(
     date_range: usize,
     today: chrono::NaiveDate,
@@ -181,22 +164,13 @@ fn summarize_sessions(events: &[Event], break_seconds: f64) -> (f64, usize) {
 fn all_category_paths(settings: &serde_json::Value) -> Vec<Vec<String>> {
     let mut paths = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    if let Some(classes) = settings.get("classes").and_then(|v| v.as_array()) {
-        for class in classes {
-            let Some(name) = class.get("name").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            let parts: Vec<String> = name
-                .iter()
-                .filter_map(|part| part.as_str().map(str::to_string))
-                .collect();
-            for len in 1..=parts.len() {
-                let path = parts[..len].to_vec();
-                let key = serde_json::Value::Array(path.iter().map(|part| json!(part)).collect())
-                    .to_string();
-                if seen.insert(key) {
-                    paths.push(path);
-                }
+    for (parts, _) in crate::api::effective_categories_from_settings(settings) {
+        for len in 1..=parts.len() {
+            let path = parts[..len].to_vec();
+            let key =
+                serde_json::Value::Array(path.iter().map(|part| json!(part)).collect()).to_string();
+            if seen.insert(key) {
+                paths.push(path);
             }
         }
     }
@@ -1784,8 +1758,8 @@ mod tests {
     fn category_dropdown_uses_all_parent_paths_sorted_like_upstream() {
         let settings = json!({
             "classes": [
-                {"name":["Work","Email"]},
-                {"name":["Media"]}
+                {"name":["Work","Email"],"rule":{"type":null}},
+                {"name":["Media"],"rule":{"type":null}}
             ]
         });
         let expected: Vec<Vec<String>> = vec![
@@ -1801,6 +1775,27 @@ mod tests {
         assert_eq!(
             super::work_report_addable_categories(&settings, &[vec!["Work".into()]]),
             expected_selected
+        );
+    }
+
+    #[test]
+    fn category_dropdown_uses_active_category_sets_including_ruleless_categories() {
+        let settings = json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [{"id":"primary","categories":[
+                {"name":["Work","Email"],"rule":{"type":"regex","regex":"mail"}},
+                {"name":["Media"],"rule":{"type":null}}
+            ]}],
+            "classes": []
+        });
+        let expected: Vec<Vec<String>> = vec![
+            vec!["Media".into()],
+            vec!["Work".into()],
+            vec!["Work".into(), "Email".into()],
+        ];
+        assert_eq!(
+            super::work_report_addable_categories(&settings, &[]),
+            expected
         );
     }
 

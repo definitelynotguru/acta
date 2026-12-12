@@ -484,21 +484,25 @@ fn merged_category_sets(settings: &serde_json::Value) -> Option<Categories> {
     Some(merged)
 }
 
+/// Effective upstream category classes before query-only rule cleanup. This
+/// includes ruleless categories because upstream's category store still shows
+/// them in hierarchies and selectors.
+pub fn effective_categories_from_settings(settings: &serde_json::Value) -> Categories {
+    merged_category_sets(settings).unwrap_or_else(|| {
+        let stored = settings.get("classes").filter(|value| !value.is_null());
+        stored
+            .map(categories_from_value)
+            .unwrap_or_else(default_categories)
+    })
+}
+
 /// Port of upstream `classes_for_query`: use active category sets when they
 /// exist, fall back to the legacy flat `classes` key and then the shipped
 /// defaults, drop null rules, preserve `select_keys`, and normalize blank
 /// regexes to `none` so both server implementations treat them identically.
 pub fn classes_for_query_from_settings(settings: &serde_json::Value) -> Categories {
-    let raw = merged_category_sets(settings).unwrap_or_else(|| {
-        let classes =
-            categories_from_value(settings.get("classes").unwrap_or(&serde_json::Value::Null));
-        if classes.is_empty() {
-            default_categories()
-        } else {
-            classes
-        }
-    });
-    raw.into_iter()
+    effective_categories_from_settings(settings)
+        .into_iter()
         .filter_map(|(name, rule)| clean_rule_for_query(&rule).map(|rule| (name, rule)))
         .collect()
 }
@@ -2140,6 +2144,12 @@ mod query_data_tests {
         assert_eq!(classes[0].1["regex"], json!("Primary"));
         assert_eq!(classes[0].1["select_keys"], json!(["app"]));
         assert_eq!(classes[1].0, vec!["Media"]);
+    }
+
+    #[test]
+    fn explicit_empty_legacy_classes_stay_empty_for_query_categories() {
+        assert!(super::classes_for_query_from_settings(&json!({"classes": []})).is_empty());
+        assert!(super::effective_categories_from_settings(&json!({"classes": []})).is_empty());
     }
 
     #[test]

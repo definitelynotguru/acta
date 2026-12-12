@@ -213,30 +213,9 @@ fn start_of_day_boundary(settings: &serde_json::Value) -> chrono::DateTime<chron
 }
 
 fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
-    let classes = settings
-        .get("classes")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    serde_json::Value::Array(
-        classes
-            .into_iter()
-            .map(|class| {
-                json!([
-                    class
-                        .get("name")
-                        .cloned()
-                        .unwrap_or_else(|| json!(["Uncategorized"])),
-                    class
-                        .get("rule")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type":"none"}))
-                ])
-            })
-            .collect(),
-    )
+    serde_json::to_value(crate::api::classes_for_query_from_settings(settings))
+        .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
-
 fn query_totals(results: Vec<serde_json::Value>) -> Vec<(Vec<String>, f64)> {
     let events = results
         .into_iter()

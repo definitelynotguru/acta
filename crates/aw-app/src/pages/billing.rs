@@ -101,30 +101,9 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
 }
 
 fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
-    let classes = settings
-        .get("classes")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    serde_json::Value::Array(
-        classes
-            .into_iter()
-            .map(|class| {
-                json!([
-                    class
-                        .get("name")
-                        .cloned()
-                        .unwrap_or_else(|| json!(["Uncategorized"])),
-                    class
-                        .get("rule")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type":"none"}))
-                ])
-            })
-            .collect(),
-    )
+    serde_json::to_value(crate::api::classes_for_query_from_settings(settings))
+        .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
 }
-
 fn period_for_today(
     date_range: usize,
     today: chrono::NaiveDate,
@@ -925,6 +904,26 @@ mod tests {
     use crate::model::Load;
     use chrono::{TimeZone, Utc};
     use rune::TextEdit;
+
+    #[test]
+    fn query_categories_use_active_sets_and_upstream_rule_cleanup() {
+        let settings = serde_json::json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [{"id":"primary","categories":[
+                {"name":["Work"],"rule":{"type":"regex","regex":"Primary","select_keys":["app"]}},
+                {"name":["Blank"],"rule":{"type":"regex","regex":""}},
+                {"name":["Skip"],"rule":{"type":null}}
+            ]}],
+            "classes": []
+        });
+        assert_eq!(
+            super::classes_for_query(&settings),
+            serde_json::json!([
+                [["Work"],{"type":"regex","regex":"Primary","select_keys":["app"]}],
+                [["Blank"],{"type":"none"}]
+            ])
+        );
+    }
 
     #[test]
     fn billing_period_uses_offset_today_and_configured_week_start() {
