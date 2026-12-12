@@ -50,7 +50,7 @@ Filed as [anomalyco/rune#6599](https://github.com/anomalyco/rune/issues/6599).
 
 Evidence: Windows runtime validation observed an intermittent `0xc0000005` crash inside rune-notify's `XmlDocument` activation path. Source inspection at current `dev` showed that `post()` scopes `RoInitialize`/`RoUninitialize` to the call while successful `ToastNotification` objects and `Activated` handlers remain in the long-lived `POSTED` tracker. On a worker thread that was not already initialized, the apartment can therefore close and later recreate underneath retained toast objects.
 
-Status: open upstream. Acta has a local candidate workaround in `3b283df`: every thread that can post retains one process-lifetime WinRT reference before calling rune-notify. Windows runtime validation is stress-testing that candidate; it is not yet counted as a proven upstream fix.
+Status: open upstream. Acta has a local candidate workaround in `e3fdf52`: worker threads that can post retain one process-lifetime WinRT reference before calling rune-notify, while the UI thread is deliberately excluded because retaining an MTA reference there before WebView2 setup prevented embedded WebView2 creation in Windows validation. Windows runtime validation is stress-testing that candidate; it is not yet counted as a proven upstream fix.
 
 ## Superseded original findings
 
