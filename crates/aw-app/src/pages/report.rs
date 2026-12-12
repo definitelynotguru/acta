@@ -38,7 +38,9 @@ pub struct State {
     pub end: TextEdit,
     pub show_options: bool,
     pub filter_afk: bool,
-    pub host_index: usize,
+    /// Selected hostname, stored by identity rather than dropdown position.
+    /// Empty means upstream's initial first-known-host default.
+    pub hostname: String,
     /// 0 = existing categories, 1 = custom regular expression.
     pub mode_index: usize,
     /// Selected category paths, matching upstream's tags control.
@@ -54,6 +56,10 @@ pub struct State {
     /// resolved result's period for the timeline barchart, so the answer
     /// carries this snapshot with it.
     result_period: RefCell<Option<(DateTime<Utc>, DateTime<Utc>)>>,
+    /// Category taxonomy/colors cloned when the current result was submitted.
+    /// Upstream freezes `classes` with the other generation inputs, so later
+    /// category edits must not recolor an already generated report.
+    result_classes: RefCell<Option<Vec<crate::pages::settings::categories::CatEdit>>>,
     error: RefCell<String>,
     query_ms: RefCell<Option<u128>>,
     /// Visible report-timeline window inside `result_period`.
@@ -95,7 +101,7 @@ impl Default for State {
             end: { TextEdit::new(tomorrow) },
             show_options: false,
             filter_afk: true,
-            host_index: 0,
+            hostname: String::new(),
             mode_index: 0,
             selected_categories: Vec::new(),
             vis_method: 0,
@@ -104,6 +110,7 @@ impl Default for State {
             event_list_expanded: false,
             result: RefCell::new(Vec::new()),
             result_period: RefCell::new(None),
+            result_classes: RefCell::new(None),
             error: RefCell::new(String::new()),
             query_ms: RefCell::new(None),
             timeline_view_start: None,
@@ -162,14 +169,18 @@ fn host_buckets(core: &crate::model::CoreData, host: &str) -> Option<(String, St
     ))
 }
 
+fn effective_host(hosts: &[String], state: &State) -> String {
+    if !state.hostname.is_empty() && hosts.iter().any(|host| host == &state.hostname) {
+        state.hostname.clone()
+    } else {
+        hosts.first().cloned().unwrap_or_default()
+    }
+}
+
 fn input_key_with_core(s: &AppState, core: &crate::model::CoreData) -> Option<String> {
     let state = &s.pages.report;
     let hosts = core.hostnames();
-    let host = hosts
-        .get(state.host_index)
-        .or_else(|| hosts.first())
-        .cloned()
-        .unwrap_or_default();
+    let host = effective_host(&hosts, state);
     let (window_bucket, afk_bucket) = host_buckets(core, &host)?;
     let classes = if state.mode_index == 1 {
         serde_json::Value::Null
@@ -181,7 +192,6 @@ fn input_key_with_core(s: &AppState, core: &crate::model::CoreData) -> Option<St
     Some(
         json!({
             "server_url": s.server_url.as_str(),
-            "host_index": state.host_index,
             "host": host,
             "window_bucket": window_bucket,
             "afk_bucket": afk_bucket,
@@ -221,6 +231,46 @@ fn effective_report_classes(
     crate::pages::settings::categories::create_missing_parents(&parsed)
 }
 
+fn selected_rules(
+    specs: &[crate::pages::settings::categories::CatEdit],
+    selected_categories: &[Vec<String>],
+) -> Vec<crate::pages::settings::categories::CatEdit> {
+    specs
+        .iter()
+        .filter(|cat| {
+            !cat.rule_none
+                && selected_categories.iter().any(|path| {
+                    !path.is_empty()
+                        && path.len() <= cat.name.len()
+                        && path
+                            .iter()
+                            .enumerate()
+                            .all(|(i, part)| cat.name[i] == *part)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+fn can_generate(state: &State, specs: &[crate::pages::settings::categories::CatEdit]) -> bool {
+    if state.mode_index == 1 {
+        // Custom mode always emits one synthetic `searched` rule, even when
+        // its regex is empty or whitespace.
+        true
+    } else {
+        !selected_rules(specs, &state.selected_categories).is_empty()
+    }
+}
+
+fn display_report_classes(s: &AppState) -> Vec<crate::pages::settings::categories::CatEdit> {
+    if let Some(classes) = s.pages.report.result_classes.borrow().as_ref() {
+        return classes.clone();
+    }
+    s.core_ready()
+        .map(|core| effective_report_classes(&core.settings))
+        .unwrap_or_else(crate::pages::settings::categories::default_classes)
+}
+
 fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
     let locale = crate::effective_locale(s);
     let state = &s.pages.report;
@@ -228,11 +278,7 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
         return Err(crate::i18n::tr(&crate::effective_locale(s), "common.requestFailed").into());
     };
     let hosts = core.hostnames();
-    let host = hosts
-        .get(state.host_index)
-        .or_else(|| hosts.first())
-        .cloned()
-        .unwrap_or_default();
+    let host = effective_host(&hosts, state);
     let Some((window_bucket, afk_bucket)) = host_buckets(core, &host) else {
         return Err(crate::i18n::tr(&locale, "report.noWindowBucket").into());
     };
@@ -250,30 +296,14 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
     // `searched` category, or emits every selected category plus descendants
     // that actually have regex rules. The filter then uses all emitted paths.
     let (rules_value, filter_paths) = if state.mode_index == 1 {
-        let pattern = state.pattern.text.trim().to_string();
-        if pattern.is_empty() {
-            return Err(crate::i18n::tr(&locale, "report.chooseCategory").into());
-        }
+        let pattern = state.pattern.text.clone();
         (
             json!([[["searched"], {"type":"regex","regex":pattern}]]),
             vec![vec!["searched".to_string()]],
         )
     } else {
         let specs = effective_report_classes(&core.settings);
-        let selected = specs
-            .into_iter()
-            .filter(|cat| {
-                !cat.rule_none
-                    && state.selected_categories.iter().any(|path| {
-                        !path.is_empty()
-                            && path.len() <= cat.name.len()
-                            && path
-                                .iter()
-                                .enumerate()
-                                .all(|(i, part)| cat.name[i] == *part)
-                    })
-            })
-            .collect::<Vec<_>>();
+        let selected = selected_rules(&specs, &state.selected_categories);
         if selected.is_empty() {
             return Err(crate::i18n::tr(&locale, "report.chooseCategory").into());
         }
@@ -331,6 +361,10 @@ fn generate_report(s: &mut AppState) {
             return;
         }
     };
+    if let Some(core) = s.core_ready() {
+        *s.pages.report.result_classes.borrow_mut() =
+            Some(effective_report_classes(&core.settings));
+    }
     s.pages.report.generating = true;
     s.pages.report.loader.request(
         (
@@ -362,20 +396,16 @@ fn generate_report(s: &mut AppState) {
     );
 }
 
-/// Apply one worker answer on the UI thread. Answers whose inputs no longer
-/// match the page controls are dropped, but still end the generating state:
-/// the superseded network answer itself can never be rolled back or reused.
+/// Apply one worker answer on the UI thread. Upstream clones all input
+/// controls before awaiting, so later edits do not invalidate this generation;
+/// only a newer submission (including one failing validation) supersedes it.
 pub(crate) fn apply_result(
     s: &mut AppState,
-    key: String,
+    _key: String,
     result: Result<(Vec<Event>, u128, DateTime<Utc>, DateTime<Utc>), String>,
 ) {
-    let current_key = current_input_key(s);
     let state = &mut s.pages.report;
     state.generating = false;
-    if current_key.as_deref() != Some(key.as_str()) {
-        return;
-    }
     match result {
         Ok((events, query_ms, period_start, period_end)) => {
             let primary_window = report_timeline_window_extent(&events, 500);
@@ -2152,10 +2182,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let export_json = report_events_json(&events);
     let export_csv = report_csv(&events);
     let settings_json = s.core_ready().map(|core| core.settings.clone());
-    let category_specs = s
-        .core_ready()
-        .map(|core| effective_report_classes(&core.settings))
-        .unwrap_or_else(crate::pages::settings::categories::default_classes);
+    let category_specs = display_report_classes(s);
     let category_paths: Vec<Vec<String>> = category_specs
         .iter()
         .map(|category| category.name.clone())
@@ -2196,11 +2223,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .h(38.0)
         .px(12.0)
     };
-    let can_generate = if state.mode_index == 1 {
-        !state.pattern.text.trim().is_empty()
-    } else {
-        !state.selected_categories.is_empty()
-    };
+    let can_generate = can_generate(state, &category_specs);
 
     let mut page = page_card("page-report", t)
         .child(page_title(crate::i18n::tr(&locale, "report.title"), t))
@@ -2301,11 +2324,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         page = page.child(badges);
     }
 
-    let hostname = hosts
-        .get(state.host_index)
-        .or_else(|| hosts.first())
-        .cloned()
-        .unwrap_or_else(|| "unknown".into());
+    let hostname = if hosts.is_empty() {
+        "unknown".to_string()
+    } else {
+        effective_host(&hosts, state)
+    };
     page = page.child(
         row()
             .w_full()
@@ -2376,9 +2399,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .child(choice_row(
                                 "report-host",
                                 &options,
-                                state.host_index.min(options.len().saturating_sub(1)),
+                                hosts
+                                    .iter()
+                                    .position(|host| *host == effective_host(&hosts, state))
+                                    .unwrap_or(0),
                                 t,
-                                |index, s, _tx| s.pages.report.host_index = index,
+                                |index, s, _tx| {
+                                    let hosts = s
+                                        .core_ready()
+                                        .map(|core| core.hostnames())
+                                        .unwrap_or_default();
+                                    if let Some(host) = hosts.get(index) {
+                                        s.pages.report.hostname = host.clone();
+                                    }
+                                },
                             )),
                     )
                     .child(
@@ -2826,7 +2860,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_result_discards_answer_after_inputs_change() {
+    fn editing_inputs_does_not_discard_cloned_result_answer() {
         let mut app = fixture_app();
         let stale_key = current_input_key(&app).unwrap();
         app.pages.report.generating = true;
@@ -2847,17 +2881,17 @@ mod tests {
             Ok((vec![event.clone()], 12, period_start, period_end)),
         );
         assert!(!app.pages.report.generating);
-        assert!(app.pages.report.result.borrow().is_empty());
-        assert!(app.pages.report.query_ms.borrow().is_none());
+        assert_eq!(app.pages.report.result.borrow().len(), 1);
+        assert_eq!(*app.pages.report.query_ms.borrow(), Some(12));
 
         let current_key = current_input_key(&app).unwrap();
         apply_result(
             &mut app,
             current_key,
-            Ok((vec![event], 12, period_start, period_end)),
+            Ok((vec![event], 99, period_start, period_end)),
         );
         assert_eq!(app.pages.report.result.borrow().len(), 1);
-        assert_eq!(*app.pages.report.query_ms.borrow(), Some(12));
+        assert_eq!(*app.pages.report.query_ms.borrow(), Some(99));
         assert_eq!(
             *app.pages.report.result_period.borrow(),
             Some((period_start, period_end))
@@ -2981,6 +3015,84 @@ mod tests {
             prepare_report(&app).unwrap_err(),
             "Report end must be after its start."
         );
+    }
+
+    #[test]
+    fn selected_host_survives_host_order_changes() {
+        let mut state = super::State::default();
+        state.hostname = "host-c".into();
+        assert_eq!(
+            super::effective_host(&["host-b".into(), "host-c".into()], &state),
+            "host-c"
+        );
+        assert_eq!(
+            super::effective_host(&["host-a".into(), "host-b".into(), "host-c".into()], &state),
+            "host-c"
+        );
+    }
+
+    #[test]
+    fn generate_enablement_matches_emitted_rules_like_upstream() {
+        let mut state = super::State::default();
+        state.mode_index = 1;
+        assert!(super::can_generate(&state, &[]));
+        state.pattern.replace_text("   ".to_string());
+        assert!(super::can_generate(&state, &[]));
+
+        state.mode_index = 0;
+        state.selected_categories = vec![vec!["Plain".into()]];
+        let specs = crate::pages::settings::categories::parse_classes(&serde_json::json!([
+            {"name":["Plain"], "rule":{"type":"none"}},
+            {"name":["Work"], "rule":{"type":"regex","regex":"work"}}
+        ]));
+        assert!(!super::can_generate(&state, &specs));
+        state.selected_categories = vec![vec!["Work".into()]];
+        assert!(super::can_generate(&state, &specs));
+    }
+
+    #[test]
+    fn generated_report_keeps_category_colors_from_submission() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.report.selected_categories = vec![vec!["Work".into()]];
+        super::generate_report(&mut app);
+        assert!(app.pages.report.loader.is_busy());
+
+        let original = super::display_report_classes(&app).clone();
+        {
+            let core = match &mut app.core {
+                crate::model::Load::Ready(core) => core,
+                _ => unreachable!(),
+            };
+            core.settings["classes"][0]["color"] = serde_json::json!("#000000");
+        }
+        let current = super::display_report_classes(&app).clone();
+        assert_eq!(current[0].color, original[0].color);
+    }
+
+    #[test]
+    fn editing_controls_during_generation_does_not_discard_cloned_result_inputs() {
+        let mut app = fixture_app();
+        app.pages.report.mode_index = 1;
+        app.pages.report.pattern.replace_text("x".to_string());
+        let prepared = prepare_report(&app).unwrap();
+        app.pages
+            .report
+            .pattern
+            .replace_text("edited while loading".to_string());
+
+        apply_result(
+            &mut app,
+            prepared.key,
+            Ok((
+                vec![fixture_event(0, 10, json!({"title":"kept"}))],
+                12,
+                chrono::Utc::now(),
+                chrono::Utc::now(),
+            )),
+        );
+
+        assert_eq!(app.pages.report.result.borrow().len(), 1);
     }
 
     #[test]

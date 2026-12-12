@@ -92,14 +92,21 @@ pub(crate) fn take_browser_alerts() -> Vec<String> {
     BROWSER_ALERTS.with(|alerts| std::mem::take(&mut *alerts.borrow_mut()))
 }
 
-fn confirm_unsaved_category_leave() -> bool {
-    rune::MessageDialog::warning(
-        "Your categories have unsaved changes, are you sure you want to leave?",
-    )
-    .title("Unsaved Changes")
-    .button(rune::MessageButton::default_action("Leave"))
-    .button(rune::MessageButton::cancel("Stay"))
-    .show()
+fn confirm_unsaved_category_leave(locale: &str) -> bool {
+    rune::MessageDialog::warning(crate::i18n::tr(locale, "settings.unsavedCategoriesLeave"))
+        .title(crate::i18n::tr(
+            locale,
+            "settings.unsavedCategoriesLeaveTitle",
+        ))
+        .button(rune::MessageButton::default_action(crate::i18n::tr(
+            locale,
+            "settings.unsavedCategoriesLeaveOk",
+        )))
+        .button(rune::MessageButton::cancel(crate::i18n::tr(
+            locale,
+            "settings.unsavedCategoriesLeaveCancel",
+        )))
+        .show()
         == Some(0)
 }
 
@@ -130,7 +137,8 @@ impl AppState {
     }
 
     pub fn set_route(&mut self, route: Route) {
-        self.set_route_with_confirmation(route, confirm_unsaved_category_leave);
+        let locale = crate::effective_locale(self);
+        self.set_route_with_confirmation(route, || confirm_unsaved_category_leave(&locale));
     }
 
     fn set_route_with_confirmation(&mut self, route: Route, confirm_leave: impl FnOnce() -> bool) {
@@ -155,7 +163,34 @@ impl AppState {
         };
         let leaving_settings = matches!(self.route, Route::Settings { .. })
             && !matches!(route, Route::Settings { .. });
+        let entering_search =
+            matches!(route, Route::Search) && !matches!(self.route, Route::Search);
+        let entering_report =
+            matches!(route, Route::Report) && !matches!(self.route, Route::Report);
+        let entering_ai_summary =
+            matches!(route, Route::AISummary) && !matches!(self.route, Route::AISummary);
+        let entering_timespiral =
+            matches!(route, Route::Timespiral) && !matches!(self.route, Route::Timespiral);
         self.route = route;
+        if entering_search {
+            // Search.vue's data() is recreated when its route component mounts.
+            // Dropping the old Latest also makes any in-flight answer unobservable,
+            // matching beforeDestroy's sequence invalidation.
+            self.pages.search = Default::default();
+        }
+        if entering_report {
+            self.pages.report = Default::default();
+        }
+        if entering_ai_summary {
+            // Provider/model preferences are re-read by State::default, while
+            // the non-persistent API key and generated data are discarded.
+            self.pages.ai_summary = Default::default();
+        }
+        if entering_timespiral {
+            // TimespiralView mounts with empty events/error and fetches the
+            // trailing week again rather than reusing the prior visit's data.
+            self.pages.timespiral = Default::default();
+        }
         if !matches!(self.route, Route::Activity { .. }) {
             let mut surfaces = self.pages.activity.custom_vis_surfaces.borrow_mut();
             let mut retired = self.pages.activity.custom_vis_retired.borrow_mut();
@@ -237,9 +272,7 @@ impl AppState {
                 period_date: date.clone(),
                 filter_afk: self.pages.activity.filter_afk,
                 include_audible: self.pages.activity.include_audible,
-                // Upstream defaults the dev-mode stopwatch toggle on; the view
-                // state can narrow this once its options UI exposes the toggle.
-                include_stopwatch: true,
+                include_stopwatch: self.pages.activity.include_stopwatch,
                 filter_category: self.pages.activity.filter_category.clone(),
                 filter_categories,
             }
@@ -1483,6 +1516,76 @@ mod tests {
             state.pages.query.query_code.text,
             crate::pages::query::DEFAULT_QUERY
         );
+    }
+
+    #[test]
+    fn leaving_and_reentering_search_recreates_its_vue_component_state() {
+        let mut state = AppState::default();
+        state.set_route(Route::Search);
+        state.pages.search.pattern.replace_text("error".to_string());
+        state.pages.search.events = Some(vec![serde_json::json!({"old": true})]);
+        state.pages.search.show_options = true;
+
+        state.set_route(Route::Home);
+        state.set_route(Route::Search);
+
+        assert!(state.pages.search.pattern.text.is_empty());
+        assert!(state.pages.search.events.is_none());
+        assert!(!state.pages.search.show_options);
+    }
+
+    #[test]
+    fn reentering_query_invalidates_a_request_started_before_leaving() {
+        let mut state = AppState::default();
+        state.set_route(Route::Query { query: None });
+        state
+            .pages
+            .query
+            .query_code
+            .replace_text("RETURN = [];".to_string());
+        crate::pages::query::execute_query(&mut state);
+        assert!(state.pages.query.query_loader.is_busy());
+
+        state.set_route(Route::Home);
+        state.set_route(Route::Query { query: None });
+
+        assert!(!state.pages.query.query_loader.is_busy());
+    }
+
+    #[test]
+    fn leaving_and_reentering_report_or_ai_summary_recreates_component_state() {
+        let mut state = AppState::default();
+        state.set_route(Route::Report);
+        state.pages.report.pattern.replace_text("draft".to_string());
+        state.pages.report.generating = true;
+        state.set_route(Route::Home);
+        state.set_route(Route::Report);
+        assert!(state.pages.report.pattern.text.is_empty());
+        assert!(!state.pages.report.generating);
+
+        state.set_route(Route::AISummary);
+        state
+            .pages
+            .ai_summary
+            .api_key
+            .replace_text("sk-secret".to_string());
+        *state.pages.ai_summary.response.borrow_mut() = "old response".into();
+        state.set_route(Route::Home);
+        state.set_route(Route::AISummary);
+        assert!(state.pages.ai_summary.api_key.text.is_empty());
+        assert!(state.pages.ai_summary.response.borrow().is_empty());
+    }
+
+    #[test]
+    fn leaving_and_reentering_timespiral_recreates_its_component_state() {
+        let mut state = AppState::default();
+        state.set_route(Route::Timespiral);
+        state.pages.timespiral.events_bucket = Some("aw-watcher-afk_host".into());
+        state.pages.timespiral.error = Some("old error".into());
+        state.set_route(Route::Home);
+        state.set_route(Route::Timespiral);
+        assert_eq!(state.pages.timespiral.events_bucket, None);
+        assert_eq!(state.pages.timespiral.error, None);
     }
 
     #[test]

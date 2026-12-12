@@ -144,6 +144,12 @@ impl AwClient {
         query: &str,
         timeperiods: Vec<(DateTime<Utc>, DateTime<Utc>)>
     );
+    proxy_method!(
+        query_statements,
+        Vec<serde_json::Value>,
+        statements: Vec<String>,
+        timeperiods: Vec<(DateTime<Utc>, DateTime<Utc>)>
+    );
     proxy_method!(get_event, Option<Event>, bucketname: &str, event_id: i64);
     proxy_method!(
         query_cached,

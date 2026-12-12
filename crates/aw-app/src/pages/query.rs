@@ -182,6 +182,9 @@ impl Default for State {
 pub(crate) fn apply_route_query(s: &mut AppState, query: Option<&str>) {
     let fresh = State::default();
     let state = &mut s.pages.query;
+    // QueryExplorer increments query_request in beforeDestroy. A request that
+    // was started before leaving must not be able to populate the remounted page.
+    state.query_loader.cancel();
     state.query_code = match query.filter(|query| !query.is_empty()) {
         Some(query) => TextEdit::new(query),
         None => fresh.query_code,
@@ -533,6 +536,12 @@ fn build_saved_query_id(name: &str, existing: &[String]) -> String {
     candidate
 }
 
+fn expand_categories_once<T: serde::Serialize>(query: &str, categories: &[T]) -> String {
+    // JavaScript's string-pattern replace substitutes only the first match.
+    let replacement = serde_json::to_string(categories).unwrap_or_else(|_| "[]".into());
+    query.replacen("__CATEGORIES__", &replacement, 1)
+}
+
 pub fn execute_query(s: &mut AppState) {
     let locale = crate::effective_locale(s);
     let mut query = s.pages.query.query_code.text.clone();
@@ -552,10 +561,7 @@ pub fn execute_query(s: &mut AppState) {
             s.pages.query.error = crate::i18n::tr(&locale, "ui.query.noCategories").into();
             return;
         }
-        query = query.replace(
-            "__CATEGORIES__",
-            &serde_json::to_string(&categories).unwrap_or_else(|_| "[]".into()),
-        );
+        query = expand_categories_once(&query, &categories);
     }
     let (start, end) = match (
         parse_date_field(s.pages.query.startdate.value(), &locale),
@@ -568,25 +574,20 @@ pub fn execute_query(s: &mut AppState) {
             return;
         }
     };
-    // The Rust client API accepts one newline-delimited string and splits it
-    // server-bound lines, while upstream posts the statement array directly.
-    // Newlines are insignificant whitespace in the query language, so fold them
-    // inside each parsed statement instead of letting multiline statements be
-    // fragmented by the client's newline split.
-    let statements = querystr_to_array(&query)
-        .iter()
-        .map(|statement| statement.replace('\n', " "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    s.pages.query.events = None;
+    // Upstream posts querystr_to_array's statements directly. Newlines inside
+    // a statement are significant because `#` comments end at them and string
+    // literals may span lines, so they must not be folded or fragmented.
+    let statements = querystr_to_array(&query);
+    // Upstream keeps the previous result visible while the replacement query
+    // is in flight and after a failed request; only a successful answer swaps it.
     s.pages.query.error.clear();
     let server_url = s.server_url.clone();
     let request_error = crate::i18n::tr(&locale, "ui.query.requestError");
     s.pages.query.query_loader.request(
         (server_url, statements, start, end, request_error),
-        |(server_url, statements, start, end, request_error)| match crate::api::query(
+        |(server_url, statements, start, end, request_error)| match crate::api::query_statements(
             &server_url,
-            &statements,
+            statements,
             vec![(start, end)],
         ) {
             Ok(mut data) => (
@@ -2882,6 +2883,31 @@ mod tests {
         assert_eq!(
             locale_compare_approx("ß", "ss"),
             std::cmp::Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn starting_a_new_query_keeps_prior_results_visible_until_success() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.query.events = Some(json!([]));
+        app.pages
+            .query
+            .query_code
+            .replace_text("RETURN = [];".to_string());
+        execute_query(&mut app);
+        assert_eq!(app.pages.query.events, Some(json!([])));
+        app.pages.query.query_loader.cancel();
+    }
+
+    #[test]
+    fn categories_placeholder_replaces_only_the_first_occurrence_like_javascript() {
+        let expanded = expand_categories_once(
+            "a = __CATEGORIES__; b = __CATEGORIES__;",
+            &[(vec!["Work".to_string()], json!({"type": "none"}))],
+        );
+        assert_eq!(
+            expanded,
+            r#"a = [[["Work"],{"type":"none"}]]; b = __CATEGORIES__;"#
         );
     }
 

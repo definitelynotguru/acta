@@ -1357,6 +1357,32 @@ fn collect_rows(
             events_from_map(events_by_bucket, &bucket.id)
         };
         for original in originals {
+            // Duration/category filters run before upstream's AFK filtering.
+            // Thus a long raw event can contribute a short intersected fragment;
+            // filtering that fragment again would incorrectly hide it. Canonical
+            // server results have already been produced from prefiltered input.
+            if !server_filtered {
+                if duration_filter.is_some_and(|minimum| event_seconds(original) < minimum) {
+                    continue;
+                }
+                if !s.filter_categories.is_empty() && bucket._type != "afkstatus" {
+                    let (category, _) = categorize_event(&bucket._type, original, &core.settings);
+                    // Events from bucket types without a categorization string are always kept,
+                    // matching getCategorizationStringFromEvent returning null upstream.
+                    let categorizable = bucket._type == "currentwindow"
+                        || bucket._type == "web.tab.current"
+                        || bucket._type.starts_with("app.editor")
+                        || bucket._type.starts_with("general.stopwatch");
+                    if categorizable {
+                        let matches = s.filter_categories.iter().any(|filter| {
+                            category.len() >= filter.len() && category[..filter.len()] == filter[..]
+                        });
+                        if !matches {
+                            continue;
+                        }
+                    }
+                }
+            }
             let candidates = if s.filter_afk && bucket._type == "currentwindow" {
                 if server_filtered || server_failed {
                     // Successful canonical results are already filtered. A failed
@@ -1382,26 +1408,7 @@ fn collect_rows(
                 if event_end(&event) < start || event.timestamp > end {
                     continue;
                 }
-                if duration_filter.is_some_and(|minimum| event_seconds(&event) < minimum) {
-                    continue;
-                }
                 let (category, color) = categorize_event(&bucket._type, &event, &core.settings);
-                if !s.filter_categories.is_empty() && bucket._type != "afkstatus" {
-                    // Events from bucket types without a categorization string are always kept,
-                    // matching getCategorizationStringFromEvent returning null upstream.
-                    let categorizable = bucket._type == "currentwindow"
-                        || bucket._type == "web.tab.current"
-                        || bucket._type.starts_with("app.editor")
-                        || bucket._type.starts_with("general.stopwatch");
-                    if categorizable {
-                        let matches = s.filter_categories.iter().any(|filter| {
-                            category.len() >= filter.len() && category[..filter.len()] == filter[..]
-                        });
-                        if !matches {
-                            continue;
-                        }
-                    }
-                }
                 let title = title_for_event(&bucket._type, &event);
                 events.push(RowEvent {
                     bucket_id: bucket.id.clone(),
@@ -4112,6 +4119,47 @@ mod tests {
         zoom_timeline_window(&mut state, 4.0, 0.5);
         assert_eq!(state.view_range_start, Some(seconds_ts(0)));
         assert_eq!(state.view_range_end, Some(seconds_ts(24 * 3600)));
+    }
+
+    #[test]
+    fn duration_filter_applies_before_afk_intersection_like_upstream() {
+        let mut core = crate::fixtures::core_fixture();
+        let window_id = "aw-watcher-window_oracle-host";
+        let afk_id = "aw-watcher-afk_oracle-host";
+        let start = "2026-12-10T10:00:00Z"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        let end = start + chrono::Duration::minutes(1);
+        let mut window_data = serde_json::Map::new();
+        window_data.insert("app".into(), "Code".into());
+        window_data.insert("title".into(), "main.rs".into());
+        let window_event = aw_models::Event::new(start, chrono::Duration::seconds(10), window_data);
+        let mut afk_data = serde_json::Map::new();
+        afk_data.insert("status".into(), "not-afk".into());
+        let afk_event = aw_models::Event::new(
+            start + chrono::Duration::seconds(4),
+            chrono::Duration::seconds(1),
+            afk_data,
+        );
+        let mut state = State::default();
+        state.filter_afk = true;
+        state.duration_index = 2;
+        state.range_events_start = Some(start);
+        state.range_events_end = Some(end);
+        state
+            .range_events_by_bucket
+            .insert(window_id.into(), vec![window_event]);
+        state
+            .range_events_by_bucket
+            .insert(afk_id.into(), vec![afk_event]);
+
+        let (rows, _, _, _) = collect_rows(&core, &state, start, end);
+        let window_row = rows
+            .iter()
+            .find(|row| row.id == window_id)
+            .expect("window row");
+        assert_eq!(window_row.events.len(), 1);
+        assert_eq!(window_row.events[0].event.duration.num_seconds(), 1);
     }
 
     #[test]

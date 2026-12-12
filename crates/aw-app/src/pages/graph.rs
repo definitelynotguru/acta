@@ -146,6 +146,37 @@ fn event_category(event: &Event) -> Vec<String> {
         .unwrap_or_else(|| vec!["Uncategorized".into()])
 }
 
+fn graph_desktop_params(
+    core: &crate::model::CoreData,
+    hostname: &str,
+    filter_afk: bool,
+    classes: Vec<(Vec<String>, serde_json::Value)>,
+    filter_categories: Vec<Vec<String>>,
+) -> crate::canonical_queries::DesktopQueryParams {
+    let bid_window = crate::model::buckets_window(&core.buckets, hostname)
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("aw-watcher-window_{hostname}"));
+    let bid_afk = crate::model::buckets_afk(&core.buckets, hostname)
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("aw-watcher-afk_{hostname}"));
+    crate::canonical_queries::DesktopQueryParams {
+        bid_window,
+        bid_afk,
+        filter_afk,
+        // Graph.vue calls canonicalEvents directly and, unlike Activity, does
+        // not pass the settings' always-active pattern.
+        always_active_pattern: None,
+        base: crate::canonical_queries::BaseQueryParams {
+            categories: Some(classes),
+            filter_categories,
+            bid_browsers_omitted: true,
+            ..Default::default()
+        },
+    }
+}
+
 /// Execute Graph.vue's canonical-events query for the selected arbitrary date range and
 /// snapshot the resulting graph. CoreData only carries the current Activity day, so the
 /// graph cannot correctly use that cache for its user-selected range.
@@ -179,32 +210,13 @@ pub fn generate_graph_query(s: &mut AppState) {
         } else {
             Vec::new()
         };
-        let bid_window = crate::model::buckets_window(&core.buckets, &hostname)
-            .first()
-            .cloned()
-            .unwrap_or_else(|| format!("aw-watcher-window_{hostname}"));
-        let bid_afk = crate::model::buckets_afk(&core.buckets, &hostname)
-            .first()
-            .cloned()
-            .unwrap_or_else(|| format!("aw-watcher-afk_{hostname}"));
-        let params = crate::canonical_queries::DesktopQueryParams {
-            bid_window,
-            bid_afk,
-            filter_afk: s.pages.graph.filter_afk,
-            always_active_pattern: core
-                .settings
-                .get("always_active_pattern")
-                .or_else(|| core.settings.get("alwaysActivePattern"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|pattern| !pattern.is_empty())
-                .map(str::to_string),
-            base: crate::canonical_queries::BaseQueryParams {
-                categories: Some(classes),
-                filter_categories,
-                bid_browsers_omitted: true,
-                ..Default::default()
-            },
-        };
+        let params = graph_desktop_params(
+            core,
+            &hostname,
+            s.pages.graph.filter_afk,
+            classes,
+            filter_categories,
+        );
         let code = format!(
             "{}; RETURN = events;",
             crate::canonical_queries::canonical_events(
@@ -232,12 +244,9 @@ pub fn generate_graph_query(s: &mut AppState) {
     let exclude_uncategorized = s.pages.graph.exclude_uncategorized;
     let request_failed =
         crate::i18n::tr(&crate::effective_locale(s), "common.requestFailed").to_string();
-    s.pages.graph.events.clear();
-    s.pages.graph.nodes.clear();
-    s.pages.graph.links.clear();
+    // Graph.vue leaves the previous events/graphdata in place while a
+    // replacement request is searching; only its answer replaces or clears them.
     s.pages.graph.error = None;
-    s.pages.graph.generated = false;
-    s.pages.graph.physics_alpha = 0.0;
     s.pages.graph.zoom = 1.0;
     s.pages.graph.pan_x = 0.0;
     s.pages.graph.pan_y = 0.0;
@@ -1223,6 +1232,33 @@ mod tests {
             duration: chrono::Duration::seconds(seconds),
             data: serde_json::Map::new(),
         }
+    }
+
+    #[test]
+    fn starting_generation_keeps_prior_graph_visible_until_answer() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        app.pages.graph.events.push(aw_models::Event::new(
+            Utc::now(),
+            chrono::Duration::seconds(1),
+            serde_json::Map::new(),
+        ));
+        super::generate_graph_query(&mut app);
+        assert_eq!(app.pages.graph.events.len(), 1);
+    }
+
+    #[test]
+    fn graph_query_omits_always_active_pattern_like_upstream() {
+        let mut core = crate::fixtures::core_fixture();
+        core.settings["always_active_pattern"] = serde_json::json!("Zoom");
+        let params = super::graph_desktop_params(
+            &core,
+            "oracle-host",
+            true,
+            vec![(vec!["Work".into()], serde_json::json!({"type":"none"}))],
+            Vec::new(),
+        );
+        assert_eq!(params.always_active_pattern, None);
     }
 
     #[test]

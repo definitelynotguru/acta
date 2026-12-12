@@ -152,6 +152,34 @@ fn checkbox_line(
         .on_press(on_press)
 }
 
+fn dismissible_error_alert(message: String, t: AwTheme) -> El {
+    let bg = crate::theme::rgb(248, 215, 218);
+    let border = crate::theme::rgb(245, 198, 203);
+    let fg = crate::theme::rgb(114, 28, 36);
+    el().key(format!("ai-error-{message}"))
+        .w_full()
+        .px(20.0)
+        .py(12.0)
+        .radius(4.0)
+        .fill(bg)
+        .border(1.0, border)
+        .border_layout()
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .child(text(message).font(type_::body()).color(fg).w(900.0).wrap())
+                .child(crate::pages::event_editor_datetime::modal_close_button(
+                    "ai-error-close",
+                    t,
+                    |s: &mut AppState, _tx: &mut rune::Tx| {
+                        s.pages.ai_summary.error.borrow_mut().clear();
+                    },
+                )),
+        )
+        .mb(16.0)
+}
+
 fn desktop_hostnames(core: &crate::model::CoreData) -> Vec<String> {
     let mut hosts = core
         .buckets
@@ -1310,7 +1338,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         "ui.aiSummary.excludeUncategorized",
                                     ))
                                     .font(type_::body())
-                                    .color(t.text),
+                                    .color(t.text)
+                                    .cursor(rune::Cursor::Pointer)
+                                    .on_press(
+                                        |s: &mut AppState, _tx: &mut rune::Tx| {
+                                            let state = &mut s.pages.ai_summary;
+                                            state.exclude_uncategorized =
+                                                !state.exclude_uncategorized;
+                                            invalidate(state);
+                                            state.data_visible = false;
+                                            state.copied = false;
+                                        },
+                                    ),
                                 ),
                         )
                         .child(
@@ -1333,7 +1372,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .child(
                                     text(crate::i18n::tr(&locale, "ui.aiSummary.excludePrivate"))
                                         .font(type_::body())
-                                        .color(t.text),
+                                        .color(t.text)
+                                        .cursor(rune::Cursor::Pointer)
+                                        .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
+                                            let state = &mut s.pages.ai_summary;
+                                            state.exclude_private = !state.exclude_private;
+                                            invalidate(state);
+                                            state.data_visible = false;
+                                            state.copied = false;
+                                        }),
                                 )
                                 .child(
                                     text(if private.is_empty() {
@@ -1355,7 +1402,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         )
                                     })
                                     .font(type_::body())
-                                    .color(t.text_muted),
+                                    .color(t.text_muted)
+                                    .cursor(rune::Cursor::Pointer)
+                                    .on_press(
+                                        |s: &mut AppState, _tx: &mut rune::Tx| {
+                                            let state = &mut s.pages.ai_summary;
+                                            state.exclude_private = !state.exclude_private;
+                                            invalidate(state);
+                                            state.data_visible = false;
+                                            state.copied = false;
+                                        },
+                                    ),
                                 ),
                         ),
                 )
@@ -1437,7 +1494,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
 
     if !error.is_empty() {
-        page = page.child(alert("danger", error, t));
+        page = page.child(dismissible_error_alert(error, t));
     }
     if state.data_visible && !aggregated.is_empty() {
         page = page.child(
@@ -1694,6 +1751,30 @@ mod tests {
             super::parse_llm_response(1, r#"{"content":[{}]}"#).unwrap(),
             ""
         );
+    }
+
+    #[test]
+    fn error_alert_is_dismissible_like_upstream() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::AISummary;
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| {
+                super::view(s, cx, crate::theme::theme(false))
+            },
+            (1000.0, 1400.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        *rt.state.pages.ai_summary.error.borrow_mut() = "provider failed".into();
+        rt.invalidate();
+        rt.frame(0.032);
+        assert!(rt.find("ai-generate").is_some(), "page did not render");
+        assert!(rt.find("ai-error-close").is_some());
+        rt.click("ai-error-close");
+        assert!(rt.state.pages.ai_summary.error.borrow().is_empty());
     }
 
     #[test]

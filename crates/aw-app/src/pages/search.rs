@@ -173,8 +173,9 @@ pub fn execute_search(s: &mut AppState) {
     let filter_afk = s.pages.search.filter_afk;
     let window_error = crate::i18n::tr(&locale, "extraViews.search.windowError");
     let browser_error = crate::i18n::tr(&locale, "extraViews.search.browserError");
-    s.pages.search.events = None;
-    s.pages.search.browser_events = None;
+    // Upstream leaves the previous result set visible while a replacement
+    // search is in flight; a completed search then replaces both families,
+    // even when one side partially failed.
     s.pages.search.search_loader.request(
         (
             s.server_url.clone(),
@@ -1029,6 +1030,20 @@ mod tests {
                 .last()
                 .is_some_and(|last| last == "RETURN = browser_results;")
         );
+    }
+
+    #[test]
+    fn starting_a_search_keeps_prior_results_visible_until_success() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.search.events = Some(vec![json!({"old": true})]);
+        app.pages.search.browser_events = Some(vec![json!({"oldBrowser": true})]);
+        execute_search(&mut app);
+        assert_eq!(app.pages.search.events, Some(vec![json!({"old": true})]));
+        assert_eq!(
+            app.pages.search.browser_events,
+            Some(vec![json!({"oldBrowser": true})])
+        );
+        app.pages.search.search_loader.cancel();
     }
 
     #[test]

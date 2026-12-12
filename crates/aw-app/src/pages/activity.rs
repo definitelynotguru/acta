@@ -128,6 +128,7 @@ pub struct State {
     pub device_breakdown_open: bool,
     pub filter_afk: bool,
     pub include_audible: bool,
+    pub include_stopwatch: bool,
     pub filter_category: Option<String>,
     pub show_percent: bool,
     pub limit_apps: usize,
@@ -203,6 +204,7 @@ impl Default for State {
             // Upstream defaults "Exclude AFK time" to on.
             filter_afk: true,
             include_audible: false,
+            include_stopwatch: true,
             filter_category: None,
             show_percent: false,
             limit_apps: 5,
@@ -1602,6 +1604,13 @@ fn set_activity_host(encoded_host: String) -> impl Fn(&mut AppState, &mut Tx) {
     }
 }
 
+fn uncategorized_builder_route() -> Route {
+    Route::Settings {
+        group: crate::routes::SettingsGroup::Categorization,
+        builder_open: true,
+    }
+}
+
 fn disable_uncategorized_notification(s: &mut AppState) {
     let mut data = s
         .core_ready()
@@ -2748,7 +2757,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Filters panel.
     if state.show_options {
         let cat_filter = state.filter_category.clone();
-        let left = col()
+        let mut left = col()
             .w(360.0)
             .gap(3.0)
             .child(checkbox_row(
@@ -2773,6 +2782,34 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.force_refresh = true;
                 },
             )));
+        let devmode = s
+            .core_ready()
+            .and_then(|core| core.settings.get("devmode").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        if devmode {
+            left = left.child(
+                col()
+                    .gap(0.0)
+                    .child(checkbox_row(
+                        "filter-stopwatch",
+                        crate::i18n::tr(&locale, "activity.includeStopwatch"),
+                        state.include_stopwatch,
+                        true,
+                        t,
+                        |s: &mut AppState, _tx: &mut Tx| {
+                            s.pages.activity.include_stopwatch =
+                                !s.pages.activity.include_stopwatch;
+                            s.force_refresh = true;
+                        },
+                    ))
+                    .child(
+                        text(crate::i18n::tr(&locale, "activity.stopwatchWipNote"))
+                            .font(type_::small())
+                            .color(t.text_muted)
+                            .pl(20.0),
+                    ),
+            );
+        }
 
         // Upstream uses a single small form select populated from the
         // configured category tree, with meta entries for All and
@@ -2977,10 +3014,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .press_on_return()
                                 .cursor(Cursor::Pointer)
                                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                    s.set_route(Route::Settings {
-                                        group: crate::routes::SettingsGroup::Categorization,
-                                        builder_open: false,
-                                    });
+                                    s.set_route(uncategorized_builder_route());
                                 }),
                         )
                         .child(
@@ -3685,6 +3719,17 @@ mod tests {
     }
 
     #[test]
+    fn uncategorized_notice_opens_category_builder_not_plain_settings() {
+        assert!(matches!(
+            super::uncategorized_builder_route(),
+            crate::routes::Route::Settings {
+                group: crate::routes::SettingsGroup::Categorization,
+                builder_open: true
+            }
+        ));
+    }
+
+    #[test]
     fn malformed_custom_periods_are_invalid_without_affecting_fixed_periods() {
         assert!(invalid_period_date("2026-02-12..2026-02-10", "range"));
         assert!(invalid_period_date("not-a-range", "range"));
@@ -3733,6 +3778,36 @@ mod tests {
         }
         assert!(rt.find("remove-view-dialog").is_none());
         assert!(!rt.state.pages.activity.confirm_remove);
+    }
+
+    #[test]
+    fn devmode_options_expose_and_toggle_stopwatch_inclusion() {
+        let mut app = AppState::new("http://server".into());
+        app.route = Route::Activity {
+            host: "oracle-host".into(),
+            period_length: None,
+            date: None,
+            view_id: None,
+            category: None,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings["devmode"] = serde_json::json!(true);
+        app.core = crate::model::Load::Ready(core);
+        app.pages.activity.show_options = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("filter-stopwatch").is_some());
+        assert!(rt.state.pages.activity.include_stopwatch);
+        rt.click("filter-stopwatch");
+        assert!(!rt.state.pages.activity.include_stopwatch);
     }
 
     #[test]

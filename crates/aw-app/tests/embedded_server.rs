@@ -6,6 +6,25 @@ use aw_models::{Bucket, BucketMetadata, Event};
 use chrono::{Duration, Utc};
 
 #[test]
+fn query_statements_preserve_newlines_inside_statements() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let port = aw_app::free_port("127.0.0.1");
+    let mut options = EmbeddedServerOptions::new("testing", "127.0.0.1", port);
+    options.database_path = Some(tempdir.path().join("aw-newline-query.db"));
+    let base_url = spawn_embedded_with_options(options).expect("spawn embedded server");
+
+    let start = Utc::now() - Duration::minutes(1);
+    let end = Utc::now() + Duration::minutes(1);
+    let result = aw_app::api::query_statements(
+        &base_url,
+        vec!["# leading comment\nRETURN = 1;".to_string()],
+        vec![(start, end)],
+    )
+    .expect("newline-preserving query");
+    assert_eq!(result, vec![serde_json::json!(1.0)]);
+}
+
+#[test]
 fn daemon_shutdown_trigger_stops_embedded_server() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let port = aw_app::free_port("127.0.0.1");

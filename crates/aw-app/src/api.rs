@@ -2127,6 +2127,18 @@ pub fn query(
         .map_err(|err| err.to_string())
 }
 
+/// Query using an already split statement array, preserving newlines inside
+/// statements exactly as aw-webui posts them.
+pub fn query_statements(
+    server_url: &str,
+    statements: Vec<String>,
+    periods: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Result<Vec<serde_json::Value>, String> {
+    client_for(server_url)?
+        .query_statements(statements, periods)
+        .map_err(|err| err.to_string())
+}
+
 #[cfg(test)]
 mod query_data_tests {
     use chrono::DateTime;

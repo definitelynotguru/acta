@@ -401,9 +401,34 @@ impl AwClient {
         self.query_inner(query, timeperiods, Some(name)).await
     }
 
+    /// Query with an already split statement array. Unlike [`query`](Self::query),
+    /// newlines inside each statement are preserved exactly as posted by aw-webui.
+    pub async fn query_statements(
+        &self,
+        statements: Vec<String>,
+        timeperiods: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+    ) -> Result<Vec<serde_json::Value>, reqwest::Error> {
+        self.query_inner_statements(statements, timeperiods, None)
+            .await
+    }
+
     async fn query_inner(
         &self,
         query: &str,
+        timeperiods: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+        cache_name: Option<&str>,
+    ) -> Result<Vec<serde_json::Value>, reqwest::Error> {
+        self.query_inner_statements(
+            query.split('\n').map(str::to_string).collect(),
+            timeperiods,
+            cache_name,
+        )
+        .await
+    }
+
+    async fn query_inner_statements(
+        &self,
+        statements: Vec<String>,
         timeperiods: Vec<(DateTime<Utc>, DateTime<Utc>)>,
         cache_name: Option<&str>,
     ) -> Result<Vec<serde_json::Value>, reqwest::Error> {
@@ -423,7 +448,7 @@ impl AwClient {
 
         // Result is a sequence, one element per timeperiod
         Self::send_success(self.client.post(url).json(&json!({
-            "query": query.split('\n').collect::<Vec<&str>>(),
+            "query": statements,
             "timeperiods": timeperiods_str,
         })))
         .await?
