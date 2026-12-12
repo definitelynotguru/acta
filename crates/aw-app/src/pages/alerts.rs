@@ -146,12 +146,6 @@ fn category_paths(settings: &serde_json::Value) -> Vec<Vec<String>> {
             }
         }
     }
-    paths.sort_by(|a, b| {
-        a.join(" > ")
-            .encode_utf16()
-            .collect::<Vec<_>>()
-            .cmp(&b.join(" > ").encode_utf16().collect::<Vec<_>>())
-    });
     paths
 }
 
@@ -743,9 +737,9 @@ mod tests {
         assert_eq!(
             super::category_paths(&settings),
             vec![
-                vec!["Media".to_string()],
                 vec!["Work".to_string()],
                 vec!["Work".to_string(), "Email".to_string()],
+                vec!["Media".to_string()],
             ]
         );
     }

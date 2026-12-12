@@ -164,10 +164,9 @@ fn input_key_with_core(s: &AppState, core: &crate::model::CoreData) -> Option<St
     let classes = if state.mode_index == 1 {
         serde_json::Value::Null
     } else {
-        core.settings
-            .get("classes")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null)
+        serde_json::Value::Array(
+            crate::pages::activity::categorize::effective_category_entries(&core.settings),
+        )
     };
     Some(
         json!({
@@ -2791,6 +2790,25 @@ mod tests {
             .start
             .replace_text("2000-01-01".to_string());
         assert_ne!(key, current_input_key(&app).unwrap());
+    }
+
+    #[test]
+    fn input_key_tracks_effective_category_sets() {
+        let mut app = fixture_app();
+        if let crate::model::Load::Ready(core) = &mut app.core {
+            core.settings = json!({
+                "active_set_ids": ["primary"],
+                "category_sets": [{"id":"primary","categories":[
+                    {"name":["Work"],"rule":{"type":"regex","regex":"one"}}
+                ]}],
+                "classes": []
+            });
+        }
+        let before = current_input_key(&app).unwrap();
+        if let crate::model::Load::Ready(core) = &mut app.core {
+            core.settings["category_sets"][0]["categories"][0]["rule"]["regex"] = json!("two");
+        }
+        assert_ne!(before, current_input_key(&app).unwrap());
     }
 
     #[test]

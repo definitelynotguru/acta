@@ -212,15 +212,6 @@ fn expand_selected_categories(
     expanded
 }
 
-fn sort_paths_by_upstream_text(paths: &mut [Vec<String>]) {
-    paths.sort_by(|a, b| {
-        a.join(" > ")
-            .encode_utf16()
-            .collect::<Vec<_>>()
-            .cmp(&b.join(" > ").encode_utf16().collect::<Vec<_>>())
-    });
-}
-
 fn paths_not_covered_by_selection(
     paths: &[Vec<String>],
     selected_categories: &[Vec<String>],
@@ -244,8 +235,7 @@ fn work_report_addable_categories(
     settings: &serde_json::Value,
     selected_categories: &[Vec<String>],
 ) -> Vec<Vec<String>> {
-    let mut paths = all_category_paths(settings);
-    sort_paths_by_upstream_text(&mut paths);
+    let paths = all_category_paths(settings);
     paths_not_covered_by_selection(&paths, selected_categories)
 }
 
@@ -595,7 +585,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if let Some(core) = s.core_ready() {
         categories = all_category_paths(&core.settings);
     }
-    sort_paths_by_upstream_text(&mut categories);
     // Hide categories already covered by a selected ancestor; upstream does
     // the same because descendants are included automatically.
     let addable_categories =
@@ -1755,7 +1744,7 @@ mod tests {
     }
 
     #[test]
-    fn category_dropdown_uses_all_parent_paths_sorted_like_upstream() {
+    fn category_dropdown_preserves_upstream_category_store_order() {
         let settings = json!({
             "classes": [
                 {"name":["Work","Email"],"rule":{"type":null}},
@@ -1763,9 +1752,9 @@ mod tests {
             ]
         });
         let expected: Vec<Vec<String>> = vec![
-            vec!["Media".into()],
             vec!["Work".into()],
             vec!["Work".into(), "Email".into()],
+            vec!["Media".into()],
         ];
         assert_eq!(
             super::work_report_addable_categories(&settings, &[]),
@@ -1789,9 +1778,9 @@ mod tests {
             "classes": []
         });
         let expected: Vec<Vec<String>> = vec![
-            vec!["Media".into()],
             vec!["Work".into()],
             vec!["Work".into(), "Email".into()],
+            vec!["Media".into()],
         ];
         assert_eq!(
             super::work_report_addable_categories(&settings, &[]),
