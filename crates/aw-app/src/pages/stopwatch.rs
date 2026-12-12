@@ -1014,6 +1014,15 @@ fn live_for(state: &State, event_id: Option<i64>) -> Option<LiveText> {
         .map(|entry| entry.live.clone())
 }
 
+fn cancel_edit_loading(s: &mut AppState) {
+    s.pages.stopwatch.edit_load_loader.cancel();
+    s.pages.stopwatch.edit_loading = false;
+}
+
+fn cancel_edit_loading_tx(s: &mut AppState, _tx: &mut Tx) {
+    cancel_edit_loading(s);
+}
+
 /// Window-level Stopwatch event editor overlay.
 pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     let locale = crate::effective_locale(s);
@@ -1030,70 +1039,15 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     if !state.edit_loading {
         return None;
     }
-    let close = |s: &mut AppState| {
-        s.pages.stopwatch.edit_load_loader.cancel();
-        s.pages.stopwatch.edit_loading = false;
-    };
-    let dialog = col()
-        .key("stopwatch-editor-loading-dialog")
-        .modal(true, close)
-        .role("dialog")
-        .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-        .focusable(true)
-        .tab_index(-1)
-        .w_full()
-        .max_w(500.0)
-        .radius(6.0)
-        .fill(t.surface)
-        .border(1.0, t.border_light)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .px(16.0)
-                .py(12.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-                .child(
-                    text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-                        .font(type_::h5())
-                        .color(t.text),
-                )
-                .child(spacer())
-                .child(event_editor_datetime::modal_close_button(
-                    "stopwatch-editor-loading-close",
-                    t,
-                    |s: &mut AppState, _tx| {
-                        s.pages.stopwatch.edit_load_loader.cancel();
-                        s.pages.stopwatch.edit_loading = false;
-                    },
-                )),
-        )
-        .child(
-            row().w_full().px(16.0).py(16.0).child(
-                text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
-                    .font(type_::body())
-                    .color(t.text),
-            ),
-        );
-    Some(
-        el().key("stopwatch-editor-loading-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.45,
-            })
-            .child(
-                row()
-                    .w_full()
-                    .h_full()
-                    .px(8.0)
-                    .justify_center()
-                    .items_center()
-                    .child(dialog),
-            ),
-    )
+    Some(crate::pages::event_editor::loading_modal(
+        "stopwatch-editor-loading-scrim",
+        "stopwatch-editor-loading-dialog",
+        "stopwatch-editor-loading-close",
+        &locale,
+        t,
+        cancel_edit_loading,
+        cancel_edit_loading_tx,
+    ))
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {

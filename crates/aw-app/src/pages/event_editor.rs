@@ -1,6 +1,6 @@
 //! Shared scalar-edit semantics of upstream `EventEditor.vue`.
 
-use rune::{Color, Cursor, El, Icon, TextEdit, Tx, el, icon, row, text, text_input};
+use rune::{Color, Cursor, El, Icon, TextEdit, Tx, el, icon, row, spacer, text, text_input};
 
 use crate::AppState;
 use crate::theme::{AwTheme, awtype as type_, rgb};
@@ -85,6 +85,74 @@ pub(crate) fn editor_button(
             .on_press(on_press);
     }
     button
+}
+
+/// EventEditor's loading state is the same centered 500px Bootstrap modal as
+/// the loaded editor: title, native header close, and only the loading message
+/// in the body. `dismiss` is invoked for backdrop/Escape; `close` is the header
+/// button callback.
+pub(crate) fn loading_modal(
+    scrim_key: &'static str,
+    dialog_key: &'static str,
+    close_key: &'static str,
+    locale: &str,
+    t: AwTheme,
+    dismiss: fn(&mut crate::AppState),
+    close: fn(&mut crate::AppState, &mut Tx),
+) -> El {
+    let dialog = el()
+        .key(dialog_key)
+        .modal(true, dismiss)
+        .role("dialog")
+        .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+        .focusable(true)
+        .tab_index(-1)
+        .w_full()
+        .max_w(500.0)
+        .radius(6.0)
+        .fill(t.surface)
+        .border(1.0, t.border_light)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                        .font(type_::h5())
+                        .color(t.text),
+                )
+                .child(spacer())
+                .child(crate::pages::event_editor_datetime::modal_close_button(
+                    close_key, t, close,
+                )),
+        )
+        .child(
+            row().w_full().px(16.0).py(16.0).child(
+                text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
+                    .font(type_::body())
+                    .color(t.text),
+            ),
+        );
+    el().key(scrim_key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5,
+        })
+        .child(
+            row()
+                .w_full()
+                .h_full()
+                .px(8.0)
+                .justify_center()
+                .items_center()
+                .child(dialog),
+        )
 }
 
 /// One equal-width cell of EventEditor's unclassed data table. Bootstrap

@@ -2762,6 +2762,15 @@ fn load_range_events(s: &mut AppState, start: DateTime<Utc>, end: DateTime<Utc>)
     );
 }
 
+fn cancel_edit_loading(s: &mut AppState) {
+    s.pages.timeline.edit_load_loader.cancel();
+    s.pages.timeline.edit_loading = false;
+}
+
+fn cancel_edit_loading_tx(s: &mut AppState, _tx: &mut Tx) {
+    cancel_edit_loading(s);
+}
+
 /// Window-level Timeline event editor overlay.
 pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     let locale = crate::effective_locale(s);
@@ -2778,51 +2787,17 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
             locale,
         ));
     } else if state.edit_loading {
-        overlay = Some(
-            el().key("timeline-editor-loading-scrim")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.45,
-                })
-                .center()
-                .child(
-                    col()
-                        .key("timeline-editor-loading-dialog")
-                        .role("dialog")
-                        .label(crate::i18n::tr(locale, "ui.eventEditor.loading"))
-                        .w(320.0)
-                        .padding(16.0)
-                        .radius(6.0)
-                        .fill(t.surface)
-                        .border(1.0, t.border_light)
-                        .gap(10.0)
-                        .child(
-                            row()
-                                .center_y()
-                                .gap(8.0)
-                                .child(text("◌").font(type_::body()).color(t.text_muted))
-                                .child(
-                                    text(crate::i18n::tr(locale, "ui.eventEditor.loading"))
-                                        .font(type_::body())
-                                        .color(t.text),
-                                ),
-                        )
-                        .child(row().w_full().justify_end().child(button(
-                            "timeline-editor-loading-cancel",
-                            crate::i18n::tr(locale, "common.cancel"),
-                            false,
-                            t,
-                            |s, _| {
-                                s.pages.timeline.edit_load_loader.cancel();
-                                s.pages.timeline.edit_loading = false;
-                            },
-                        ))),
-                ),
-        );
+        overlay = Some(crate::pages::event_editor::loading_modal(
+            "timeline-editor-loading-scrim",
+            "timeline-editor-loading-dialog",
+            "timeline-editor-loading-close",
+            locale,
+            t,
+            cancel_edit_loading,
+            cancel_edit_loading_tx,
+        ));
     }
+
     overlay
 }
 
@@ -3729,6 +3704,39 @@ mod tests {
         }
         assert!(rt.find("timeline-editor-dialog").is_none());
         assert!(rt.state.pages.timeline.edit.is_none());
+    }
+
+    #[test]
+    fn editor_loading_modal_matches_editor_chrome_and_cancels() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Timeline;
+        app.pages.timeline.edit_loading = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (900.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let dialog = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-editor-loading-dialog"))
+            .expect("loading dialog");
+        assert_eq!(dialog.role, "dialog");
+        assert_eq!(dialog.rect[2], 500.0);
+        assert!(dialog.focusable);
+        assert!(rt.find("timeline-editor-loading-close").is_some());
+        rt.pointer_move(20.0, 20.0);
+        rt.pointer_down(20.0, 20.0);
+        rt.pointer_up(20.0, 20.0);
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(!rt.state.pages.timeline.edit_loading);
     }
 
     #[test]

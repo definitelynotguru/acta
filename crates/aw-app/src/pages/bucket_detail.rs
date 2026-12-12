@@ -1532,6 +1532,15 @@ fn input_shell(child: El, width: f32, t: AwTheme) -> El {
         .child(child)
 }
 
+fn cancel_edit_loading(s: &mut AppState) {
+    s.pages.bucket_detail.edit_load_loader.cancel();
+    s.pages.bucket_detail.edit_loading = false;
+}
+
+fn cancel_edit_loading_tx(s: &mut AppState, _tx: &mut Tx) {
+    cancel_edit_loading(s);
+}
+
 /// Window-level Bucket Detail event editor overlay.
 pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     let locale = crate::effective_locale(s);
@@ -1552,72 +1561,15 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
             t,
         ));
     } else if state.edit_loading {
-        let close_loading = |s: &mut AppState| {
-            s.pages.bucket_detail.edit_load_loader.cancel();
-            s.pages.bucket_detail.edit_loading = false;
-        };
-        root = Some(
-            el().key("editor-loading-scrim")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.5,
-                })
-                .center()
-                .child(
-                    col()
-                        .key("editor-loading-dialog")
-                        .modal(true, move |s: &mut AppState| close_loading(s))
-                        .role("dialog")
-                        .label(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-                        .w(500.0)
-                        .radius(6.0)
-                        .fill(t.surface)
-                        .border(1.0, rgb(204, 204, 204))
-                        .child(
-                            row()
-                                .w_full()
-                                .center_y()
-                                .px(16.0)
-                                .py(12.0)
-                                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-                                .child(
-                                    text(crate::i18n::tr(&locale, "ui.eventEditor.editTitle"))
-                                        .font(type_::h5())
-                                        .color(t.text),
-                                )
-                                .child(spacer())
-                                .child(
-                                    el().key("editor-loading-close")
-                                        .role("button")
-                                        .label("Close")
-                                        .focusable(true)
-                                        .focus_on_press()
-                                        .press_on_return()
-                                        .cursor(Cursor::Pointer)
-                                        .px(3.0)
-                                        .py(1.0)
-                                        .child(
-                                            icon(&crate::pages::event_editor::TIMES_ICON, 13.0)
-                                                .color(t.text),
-                                        )
-                                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                            s.pages.bucket_detail.edit_load_loader.cancel();
-                                            s.pages.bucket_detail.edit_loading = false;
-                                        }),
-                                ),
-                        )
-                        .child(
-                            row().w_full().px(16.0).py(16.0).child(
-                                text(crate::i18n::tr(&locale, "ui.eventEditor.loading"))
-                                    .font(type_::body())
-                                    .color(t.text),
-                            ),
-                        ),
-                ),
-        );
+        root = Some(crate::pages::event_editor::loading_modal(
+            "editor-loading-scrim",
+            "editor-loading-dialog",
+            "editor-loading-close",
+            &locale,
+            t,
+            cancel_edit_loading,
+            cancel_edit_loading_tx,
+        ));
     }
 
     root
@@ -2623,6 +2575,34 @@ mod tests {
             "No bucket named \"aw-watcher-window_host\" was found."
         );
     }
+    #[test]
+    fn editor_loading_modal_is_responsive_bootstrap_dialog() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Bucket {
+            id: "aw-watcher-window_host".into(),
+        };
+        app.pages.bucket_detail.edit_loading = true;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (400.0, 700.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let dialog = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("editor-loading-dialog"))
+            .expect("loading dialog");
+        assert_eq!(dialog.role, "dialog");
+        assert_eq!(dialog.rect[2], 384.0);
+        assert!(dialog.focusable);
+        assert!(rt.find("editor-loading-close").is_some());
+    }
+
     #[test]
     fn editor_outside_click_cancels_like_upstream() {
         let mut app = AppState::new("http://server".into());
