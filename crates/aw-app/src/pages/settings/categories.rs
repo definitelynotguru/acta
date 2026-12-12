@@ -4203,8 +4203,15 @@ mod tests {
             Some(crate::theme::theme(false).danger)
         );
 
-        let mut valid = settings_modal_runtime_with_priority("2");
+        let mut valid = settings_modal_runtime_with_priority("-1");
         valid.frame(0.0);
+        valid.state.pages.category_builder.editor.edit_priority = rune::TextEdit::new("2");
+        valid.invalidate();
+        // Rune animates the border color transition, so let it finish before
+        // comparing with Bootstrap's final success color.
+        for _ in 0..100 {
+            valid.frame(0.016);
+        }
         let control = valid
             .elements()
             .into_iter()
