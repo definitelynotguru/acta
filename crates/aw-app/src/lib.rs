@@ -664,7 +664,14 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(answer) = s.pages.stopwatch.events_loader.take() {
-        crate::pages::stopwatch::apply_events_answer(&s.pages.stopwatch, answer);
+        if crate::pages::stopwatch::apply_events_answer(&s.pages.stopwatch, answer) {
+            crate::pages::stopwatch::prefetch_event_drafts(s);
+        }
+        tx.instant();
+        changed = true;
+    }
+    if let Some(answer) = s.pages.stopwatch.event_prefetch_loader.take() {
+        crate::pages::stopwatch::apply_prefetch_answer(&s.pages.stopwatch, answer);
         tx.instant();
         changed = true;
     }
@@ -899,6 +906,7 @@ pub fn async_work_busy(s: &AppState) -> bool {
         || s.updater.check_loader.is_busy()
         || s.updater.install_loader.is_busy()
         || s.pages.stopwatch.events_loader.is_busy()
+        || s.pages.stopwatch.event_prefetch_loader.is_busy()
         || s.pages.stopwatch.edit_load_loader.is_busy()
         || s.pages.stopwatch.edit_mutation_loader.is_busy()
         || s.pages.timeline.category_loader.is_busy()
@@ -1168,6 +1176,10 @@ pub fn spec() -> AppSpec<AppState> {
             s.updater.check_loader.set_waker(waker.clone());
             s.updater.install_loader.set_waker(waker.clone());
             s.pages.stopwatch.events_loader.set_waker(waker.clone());
+            s.pages
+                .stopwatch
+                .event_prefetch_loader
+                .set_waker(waker.clone());
             s.pages.stopwatch.edit_load_loader.set_waker(waker.clone());
             s.pages
                 .stopwatch

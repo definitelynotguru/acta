@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::theme::{AwTheme, awtype as type_, rgb};
@@ -93,10 +93,14 @@ pub(crate) enum StopwatchMutationSuccess {
 }
 
 type StopwatchMutationAnswer = (bool, Result<StopwatchMutationSuccess, String>);
+type StopwatchPrefetchAnswer = (u64, Vec<(i64, Result<Option<Event>, String>)>);
 
 pub struct State {
     pub label: TextEdit,
     events: RefCell<Vec<Event>>,
+    event_cache: RefCell<HashMap<i64, Event>>,
+    pub event_prefetch_loader: Latest<StopwatchPrefetchAnswer>,
+    prefetch_serial: Cell<u64>,
     error: RefCell<String>,
     loaded: Cell<bool>,
     loading: Cell<bool>,
@@ -125,6 +129,9 @@ impl Default for State {
         Self {
             label: TextEdit::default(),
             events: RefCell::new(Vec::new()),
+            event_cache: RefCell::new(HashMap::new()),
+            event_prefetch_loader: Latest::default(),
+            prefetch_serial: Cell::new(0),
             error: RefCell::new(String::new()),
             loaded: Cell::new(false),
             loading: Cell::new(true),
@@ -272,13 +279,15 @@ pub(crate) fn ensure_events_loading(s: &mut AppState) {
     request_events_at_requested_limits(s, StopwatchEventsAction::Refresh);
 }
 
-pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) {
+pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) -> bool {
     let (running_limit, history_limit, bucket_ready, result) = answer;
     if bucket_ready {
         state.bucket_ready.set(true);
     }
+    let success = result.is_ok();
     match result {
         Ok((events, has_more_running, has_more_history)) => {
+            state.event_cache.borrow_mut().clear();
             *state.events.borrow_mut() = events;
             state.running_limit.set(running_limit);
             state.history_limit.set(history_limit);
@@ -293,6 +302,7 @@ pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) 
     state.loading.set(false);
     state.loaded.set(true);
     state.refreshing.set(false);
+    success
 }
 
 /// Mirror the parent Stopwatch.vue handlers: a successful editor mutation is
@@ -300,6 +310,10 @@ pub(crate) fn apply_events_answer(state: &State, answer: StopwatchEventsAnswer) 
 pub(crate) fn apply_mutation_success(state: &State, success: StopwatchMutationSuccess) {
     match success {
         StopwatchMutationSuccess::Save(event) => {
+            state
+                .event_cache
+                .borrow_mut()
+                .remove(&event.id.unwrap_or(0));
             if let Some(existing) = state
                 .events
                 .borrow_mut()
@@ -310,10 +324,54 @@ pub(crate) fn apply_mutation_success(state: &State, success: StopwatchMutationSu
             }
         }
         StopwatchMutationSuccess::Delete(event_id) => {
+            state.event_cache.borrow_mut().remove(&event_id);
             state
                 .events
                 .borrow_mut()
                 .retain(|event| event.id != Some(event_id));
+        }
+    }
+}
+
+/// Upstream mounts one EventEditor per visible row, so every row starts an
+/// authoritative event fetch before its edit button is pressed. Acta keeps the
+/// successful results in a small latest-only cache and uses it to open the
+/// modal in the same ready state upstream has once those hidden loads finish.
+pub(crate) fn prefetch_event_drafts(s: &mut AppState) {
+    let state = &mut s.pages.stopwatch;
+    let ids = state
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| event.id)
+        .collect::<Vec<_>>();
+    state.prefetch_serial.set(state.prefetch_serial.get() + 1);
+    let serial = state.prefetch_serial.get();
+    if ids.is_empty() {
+        state.event_prefetch_loader.cancel();
+        return;
+    }
+    state.event_prefetch_loader.request(
+        (s.server_url.clone(), ids, serial),
+        |(server_url, ids, serial)| {
+            let answers = ids
+                .into_iter()
+                .map(|event_id| (event_id, util::get_event(&server_url, BUCKET_ID, event_id)))
+                .collect();
+            (serial, answers)
+        },
+    )
+}
+
+pub(crate) fn apply_prefetch_answer(state: &State, answer: StopwatchPrefetchAnswer) {
+    let (serial, answers) = answer;
+    if serial != state.prefetch_serial.get() {
+        return;
+    }
+    let mut cache = state.event_cache.borrow_mut();
+    for (event_id, result) in answers {
+        if let Ok(Some(event)) = result {
+            cache.insert(event_id, event);
         }
     }
 }
@@ -548,6 +606,12 @@ fn load_event_draft(s: &mut AppState, event_id: i64) {
     let state = &mut s.pages.stopwatch;
     state.edit = None;
     state.edit_datetime_picker = None;
+    if let Some(event) = state.event_cache.borrow().get(&event_id).cloned() {
+        state.edit_load_loader.cancel();
+        state.edit_loading = false;
+        state.edit = Some(draft_from_event(&event));
+        return;
+    }
     state.edit_loading = true;
     state.edit_load_loader.request(
         (s.server_url.clone(), event_id),
@@ -1380,7 +1444,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .push(event);
             }
             for (date, day_events) in grouped.iter().rev() {
-                page = page.child(text(date).font(type_::label()).color(t.text).mt(8.0));
+                page = page.child(text(date).font(type_::h5()).color(t.text).mt(12.0).mb(4.0));
                 for event in day_events {
                     let live = live_for(state, event.id);
                     page = page.child(timer_row(event.clone(), now, live, &locale, t));
@@ -1622,6 +1686,33 @@ mod tests {
             assert_eq!(event.duration, chrono::Duration::seconds(expected));
         }
     }
+    #[test]
+    fn prefetched_event_opens_editor_immediately() {
+        let mut app = AppState::new("http://server".into());
+        let mut event = Event::new(
+            Utc::now(),
+            chrono::Duration::seconds(4),
+            json!({"running": false, "label": "cached"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        );
+        event.id = Some(7);
+        app.pages
+            .stopwatch
+            .event_cache
+            .borrow_mut()
+            .insert(7, event.clone());
+
+        load_event_draft(&mut app, 7);
+
+        assert!(!app.pages.stopwatch.edit_loading);
+        assert!(!app.pages.stopwatch.edit_load_loader.is_busy());
+        let draft = app.pages.stopwatch.edit.as_ref().expect("cached draft");
+        assert!(draft.ready);
+        assert_eq!(draft.event_id, 7);
+    }
+
     #[test]
     fn starting_editor_mutation_keeps_draft_open_and_busy() {
         let mut app = AppState::new("http://server".into());
