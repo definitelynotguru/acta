@@ -319,7 +319,7 @@ fn clear_words_request(state: &mut State, no_activity_buckets: bool) {
 /// Keep the canonical CategoryBuilder query on a worker. Inputs are part of
 /// the request key, so control edits naturally invalidate the prior answer in
 /// the same deep-watch manner as upstream's `queryOptions` watcher.
-pub fn ensure_words(s: &mut AppState) {
+pub(crate) fn builder_active(s: &AppState) -> bool {
     let embedded_active = matches!(
         s.route,
         crate::routes::Route::Settings {
@@ -327,7 +327,11 @@ pub fn ensure_words(s: &mut AppState) {
             ..
         }
     ) && s.pages.settings.builder_mounted;
-    if !matches!(s.route, crate::routes::Route::CategoryBuilder) && !embedded_active {
+    matches!(s.route, crate::routes::Route::CategoryBuilder) || embedded_active
+}
+
+pub fn ensure_words(s: &mut AppState) {
+    if !builder_active(s) {
         return;
     }
     let class_write_settled = {

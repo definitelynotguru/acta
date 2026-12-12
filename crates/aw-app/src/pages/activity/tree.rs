@@ -16,15 +16,15 @@ use super::transform::Categorized;
 
 const TREE_TEXT: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
 
-static PLUS_SQUARE_ICON: Icon = Icon::svg(
+pub(crate) static PLUS_SQUARE_ICON: Icon = Icon::svg(
     "regular/plus-square",
     r#"<svg viewBox="0 0 448 512"><path d="M352 240v32c0 6.6-5.4 12-12 12h-88v88c0 6.6-5.4 12-12 12h-32c-6.6 0-12-5.4-12-12v-88h-88c-6.6 0-12-5.4-12-12v-32c0-6.6 5.4-12 12-12h88v-88c0-6.6 5.4-12 12-12h32c6.6 0 12 5.4 12 12v88h88c6.6 0 12 5.4 12 12zM448 80v352c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h352c26.5 0 48 21.5 48 48zM400 426v-340c0-3.3-2.7-6-6-6h-340c-3.3 0-6 2.7-6 6v340c0 3.3 2.7 6 6 6h340c3.3 0 6-2.7 6-6z" fill="currentColor"/></svg>"#,
 );
-static MINUS_SQUARE_ICON: Icon = Icon::svg(
+pub(crate) static MINUS_SQUARE_ICON: Icon = Icon::svg(
     "regular/minus-square",
     r#"<svg viewBox="0 0 448 512"><path d="M108 284c-6.6 0-12-5.4-12-12v-32c0-6.6 5.4-12 12-12h232c6.6 0 12 5.4 12 12v32c0 6.6-5.4 12-12 12h-232zM448 80v352c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h352c26.5 0 48 21.5 48 48zM400 426v-340c0-3.3-2.7-6-6-6h-340c-3.3 0-6 2.7-6 6v340c0 3.3 2.7 6 6 6h340c3.3 0 6-2.7 6-6z" fill="currentColor"/></svg>"#,
 );
-static CIRCLE_ICON: Icon = Icon::svg(
+pub(crate) static CIRCLE_ICON: Icon = Icon::svg(
     "circle",
     r#"<svg viewBox="0 0 512 512"><path d="M256 8c137 0 248 111 248 248s-111 248-248 248-248-111-248-248 111-248 248-248z" fill="currentColor"/></svg>"#,
 );

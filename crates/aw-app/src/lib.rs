@@ -164,6 +164,11 @@ impl AppState {
             self.pages.settings.builder_open = false;
             self.pages.settings.builder_mounted = false;
             self.pages.settings.builder_scroll_pending = false;
+            // Tree expansion is component-local upstream, unlike the global
+            // category store's unsaved edits. Leaving the Settings route
+            // unmounts it; switching groups does not because upstream uses v-show.
+            self.pages.category_builder.editor.collapsed.clear();
+            self.pages.category_builder.editor.expanded.clear();
         }
         if let Some(bucket_id) = bucket_navigation {
             crate::pages::bucket_detail::prefetch(self, &bucket_id);
@@ -470,7 +475,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if matches!(s.route, Route::CategoryBuilder) {
+    if crate::pages::category_builder::builder_active(s) {
         crate::pages::category_builder::ensure_words(s);
     }
     if let Some((key, result)) = s.pages.category_builder.words_loader.take() {
@@ -1146,6 +1151,13 @@ scene!(
         builder_open: false,
     }
 );
+scene!(
+    scene_settings_builder,
+    Route::Settings {
+        group: SettingsGroup::Categorization,
+        builder_open: true,
+    }
+);
 scene!(scene_category_builder, Route::CategoryBuilder);
 scene!(scene_stopwatch, Route::Stopwatch);
 scene!(scene_work_report, Route::WorkReport);
@@ -1189,6 +1201,7 @@ pub fn spec() -> AppSpec<AppState> {
             ("alerts", scene_alerts),
             ("timespiral", scene_timespiral),
             ("settings", scene_settings),
+            ("settings-builder", scene_settings_builder),
             ("category-builder", scene_category_builder),
             ("stopwatch", scene_stopwatch),
             ("work-report", scene_work_report),
@@ -1503,9 +1516,49 @@ mod tests {
         assert!(state.pages.settings.builder_open);
         assert!(state.pages.settings.builder_mounted);
 
+        state
+            .pages
+            .category_builder
+            .editor
+            .collapsed
+            .insert("Work".into());
+        state
+            .pages
+            .category_builder
+            .editor
+            .expanded
+            .insert("Work\u{1}Programming".into());
+
         state.set_route(Route::Home);
         assert!(!state.pages.settings.builder_open);
         assert!(!state.pages.settings.builder_mounted);
+        assert!(state.pages.category_builder.editor.collapsed.is_empty());
+        assert!(state.pages.category_builder.editor.expanded.is_empty());
+    }
+
+    #[test]
+    fn poll_starts_embedded_category_builder_word_loading() {
+        let mut state = AppState::default();
+        state.route = Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        };
+        state.pages.settings.builder_open = true;
+        state.pages.settings.builder_mounted = true;
+        state.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        state.next_refresh = f64::MAX;
+        let mut rt = rune::Runtime::new(
+            state,
+            |_: &AppState, _: &mut rune::Cx<AppState>| rune::el(),
+            (200.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+
+        rt.update(|s, tx| {
+            super::poll(s, 10.0, tx);
+        });
+
+        assert!(rt.state.pages.category_builder.requested_key.is_some());
     }
 
     #[test]

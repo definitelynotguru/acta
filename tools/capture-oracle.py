@@ -17,6 +17,7 @@ ROUTES = [
     ("trends", "#/trends"),
     ("query", "#/query"),
     ("settings", "#/settings"),
+    ("settings-builder", "#/settings/categorization?builder=open"),
     ("stopwatch", "#/stopwatch"),
     ("search", "#/search"),
     ("timespiral", "#/timespiral"),

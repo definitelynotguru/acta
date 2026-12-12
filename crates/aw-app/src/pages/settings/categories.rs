@@ -4,7 +4,7 @@
 //! and `components/CategoryEditModal.vue`): categories live in the server
 //! setting `classes` as a flat list of `{name: [path], rule, data: {color}}`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::theme::awtype as type_;
@@ -18,6 +18,7 @@ use rune_kit::{
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::pages::activity::tree::{CIRCLE_ICON, MINUS_SQUARE_ICON, PLUS_SQUARE_ICON};
 use crate::theme::{AwTheme, rgb};
 
 /// The synchronous inputs of one settings write, echoed back by its worker so
@@ -719,6 +720,10 @@ pub struct EditorState {
     pub classes: Option<Vec<CatEdit>>,
     pub dirty: bool,
     pub collapsed: HashSet<String>,
+    /// Explicitly expanded non-root rows. Upstream initializes each tree
+    /// component with `expanded = depth < 1`, so child rows start collapsed
+    /// until the user opens them.
+    pub expanded: HashSet<String>,
     /// Runtime id of the category being edited, matching upstream where the
     /// modal is opened with a numeric `categoryId`. Path keys cannot
     /// distinguish duplicate identical paths; ids can.
@@ -765,6 +770,7 @@ impl Default for EditorState {
             classes: None,
             dirty: false,
             collapsed: HashSet::new(),
+            expanded: HashSet::new(),
             editing: None,
             edit_name: TextEdit::new(""),
             edit_parent: Vec::new(),
@@ -802,7 +808,7 @@ impl EditorState {
         // Upstream's store assigns positional runtime ids at load; the
         // read-only mirror does the same so rows are id-addressable before
         // the first mutation copies them into the editor.
-        let mut classes = parse_classes(&effective(s, "classes"));
+        let mut classes = load_editor_state(s).classes;
         assign_ids(&mut classes);
         classes
     }
@@ -1522,7 +1528,7 @@ fn category_update_status(
 /// create-rule flow this updates an existing runtime id and simply closes the
 /// modal; saving to the server remains the explicit Categorization action.
 fn submit_category_edit(s: &mut AppState) {
-    let server_classes = parse_classes(&effective(s, "classes"));
+    let server_classes = load_editor_state(s).classes;
     s.pages
         .category_builder
         .editor
@@ -1587,7 +1593,7 @@ fn cancel_category_edit(s: &mut AppState) {
 }
 
 fn remove_category_edit(s: &mut AppState) {
-    let server_classes = parse_classes(&effective(s, "classes"));
+    let server_classes = load_editor_state(s).classes;
     s.pages
         .category_builder
         .editor
@@ -2631,6 +2637,65 @@ fn small_button(
         .on_press(on_press)
 }
 
+/// Flatten the category hierarchy in upstream render order. Root nodes are
+/// sorted by their positional runtime id; descendants preserve the underlying
+/// class array order because `build_category_hierarchy` filters without a sort.
+fn category_hierarchy_rows(classes: &[CatEdit]) -> Vec<(usize, CatEdit, usize)> {
+    let classes = create_missing_parents(classes);
+    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut roots = Vec::new();
+    for (index, cat) in classes.iter().enumerate() {
+        if cat.name.len() == 1 {
+            roots.push(index);
+        } else {
+            let parent = cat.name[..cat.name.len() - 1].join("\u{1}");
+            children.entry(parent).or_default().push(index);
+        }
+    }
+    // lodash sortBy is stable and `c.id || 0` puts missing synthetic ids at
+    // zero while preserving their input order among ties.
+    roots.sort_by_key(|index| classes[*index].id.unwrap_or(0));
+
+    fn visit(
+        index: usize,
+        depth: usize,
+        classes: &[CatEdit],
+        children: &HashMap<String, Vec<usize>>,
+        rows: &mut Vec<(usize, CatEdit, usize)>,
+    ) {
+        let cat = &classes[index];
+        fn descendant_count(
+            index: usize,
+            classes: &[CatEdit],
+            children: &HashMap<String, Vec<usize>>,
+        ) -> usize {
+            children
+                .get(&classes[index].key())
+                .map(|child_indexes| {
+                    child_indexes.len()
+                        + child_indexes
+                            .iter()
+                            .map(|child| descendant_count(*child, classes, children))
+                            .sum::<usize>()
+                })
+                .unwrap_or(0)
+        }
+        let child_count = descendant_count(index, classes, children);
+        rows.push((depth, cat.clone(), child_count));
+        if let Some(child_indexes) = children.get(&cat.key()) {
+            for child in child_indexes {
+                visit(*child, depth + 1, classes, children, rows);
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    for root in roots {
+        visit(root, 0, &classes, &children, &mut rows);
+    }
+    rows
+}
+
 /// The category tree editor, used in the Categorization settings group.
 /// Mirrors `CategorizationSettings.vue` + `CategoryEditTree.vue` +
 /// `CategoryEditModal.vue` with the modal inlined under the edited row.
@@ -2643,24 +2708,23 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
     let importing = editor.pending_import_path.is_some();
     let exporting = editor.pending_export.is_some();
 
-    // Order as a tree: depth-first by name path, parents before children,
-    // creating implicit rows for missing parents the way upstream's
-    // build_category_hierarchy does.
-    let mut rows: Vec<(usize, CatEdit, bool)> = Vec::new(); // (depth, cat, has_children)
-    let mut sorted = classes.clone();
-    sorted.sort_by(|a, b| a.name.cmp(&b.name));
-    let keys: HashSet<String> = sorted.iter().map(CatEdit::key).collect();
-    for cat in &sorted {
-        let depth = cat.name.len() - 1;
-        let has_children = sorted.iter().any(|other| {
-            other.name.len() == cat.name.len() + 1 && other.name[..cat.name.len()] == cat.name[..]
-        });
-        rows.push((depth, cat.clone(), has_children));
-    }
-    let _ = keys;
+    let rows = category_hierarchy_rows(&classes);
+    let expanded_by_key: HashMap<String, bool> = rows
+        .iter()
+        .map(|(depth, cat, _)| {
+            let key = cat.key();
+            let expanded = if *depth == 0 {
+                !editor.collapsed.contains(&key)
+            } else {
+                editor.expanded.contains(&key)
+            };
+            (key, expanded)
+        })
+        .collect();
 
     let mut list = col().w_full().gap(2.0);
-    for (depth, cat, has_children) in &rows {
+    for (depth, cat, child_count) in &rows {
+        let has_children = *child_count > 0;
         // Rows are keyed by the numeric runtime id, matching upstream's
         // `_class.id` modal/element identity: duplicate identical paths must
         // not share element keys or editing state. The path remains part of
@@ -2670,18 +2734,14 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             Some(id) => format!("{id}:{path_key}"),
             None => format!("x:{path_key}"),
         };
-        let collapsed = editor.collapsed.contains(&path_key);
-        let indent = *depth as f32 * 22.0;
-        let expander = if *has_children {
-            if collapsed { "+" } else { "-" }
-        } else {
-            "•"
-        };
+        let row_expanded = expanded_by_key.get(&path_key).copied().unwrap_or(false);
+        let depth_value = *depth;
+        let indent = depth_value as f32 * 24.0;
         let color_dot = cat
             .color
             .clone()
-            .map(|hex| el().size(9.0, 9.0).radius(5.0).fill(swatch_color(&hex)));
-        let name = cat.name.join(" ➤ ");
+            .map(|hex| el().size(14.0, 14.0).radius(7.0).fill(swatch_color(&hex)));
+        let name = cat.name[*depth..].join(" ➤ ");
         let rule_label = if cat.rule_none {
             crate::i18n::tr(&locale, "ui.categoryEditor.noRule").to_string()
         } else {
@@ -2702,33 +2762,56 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             .center_y()
             .gap(6.0)
             .pl(indent)
-            .child(
-                text(expander)
-                    .font(type_::label())
-                    .color(if *has_children { t.text } else { t.text_muted })
-                    .key(format!("exp-{key}"))
-                    .cursor(if *has_children {
-                        Cursor::Pointer
+            .child(if has_children {
+                icon(
+                    if row_expanded {
+                        &MINUS_SQUARE_ICON
                     } else {
-                        Cursor::Default
-                    })
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        let editor = &mut s.pages.category_builder.editor;
+                        &PLUS_SQUARE_ICON
+                    },
+                    11.5,
+                )
+                .color(t.text.alpha(0.8))
+                .key(format!("exp-{key}"))
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    let editor = &mut s.pages.category_builder.editor;
+                    if depth_value == 0 {
                         if !editor.collapsed.remove(&key_for_toggle) {
                             editor.collapsed.insert(key_for_toggle.clone());
                         }
-                    }),
-            )
+                    } else if !editor.expanded.remove(&key_for_toggle) {
+                        editor.expanded.insert(key_for_toggle.clone());
+                    }
+                })
+            } else {
+                row()
+                    .items_start()
+                    .child(el().w(14.4))
+                    .child(icon(&CIRCLE_ICON, 5.8).color(t.text.alpha(0.6)))
+                    .child(el().w(17.6))
+                    .key(format!("exp-{key}"))
+            })
             .child(text(name).font(type_::body()).color(t.text));
         if let Some(dot) = color_dot {
             name_row = name_row.child(dot);
+        }
+        if has_children {
+            name_row = name_row.child(
+                text(format!("({child_count})"))
+                    .font(type_::body())
+                    .color(t.text.alpha(0.5)),
+            );
         }
         name_row = name_row
             .child(
                 text(rule_label)
                     .font(type_::mono_caption())
                     .color(t.text_muted)
-                    .pl(10.0),
+                    .pl(10.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
             )
             .child(spacer())
             .child(small_button(
@@ -2737,7 +2820,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 t,
                 false,
                 move |s: &mut AppState, _tx: &mut Tx| {
-                    let server_classes = parse_classes(&effective(s, "classes"));
+                    let server_classes = load_editor_state(s).classes;
                     let editor = &mut s.pages.category_builder.editor;
                     editor.ensure_loaded(server_classes);
                     if editor.editing == id_for_edit {
@@ -2757,12 +2840,18 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     let new_class = crate::i18n::tr(&locale, "ui.categoryEditor.newClass");
                     let regex_placeholder =
                         crate::i18n::tr(&locale, "ui.categoryEditor.regexPlaceholder");
-                    let server_classes = parse_classes(&effective(s, "classes"));
+                    let server_classes = load_editor_state(s).classes;
                     s.pages
                         .category_builder
                         .editor
                         .ensure_loaded(server_classes);
                     let editor = &mut s.pages.category_builder.editor;
+                    let parent_key = cat_name_for_child.join("\u{1}");
+                    if depth_value == 0 {
+                        editor.collapsed.remove(&parent_key);
+                    } else {
+                        editor.expanded.insert(parent_key);
+                    }
                     if let Some(classes) = &mut editor.classes {
                         let mut name = cat_name_for_child.clone();
                         name.push(new_class.into());
@@ -2807,7 +2896,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         let mut hidden = false;
         for depth_cut in 1..cat.name.len() {
             let ancestor = cat.name[..depth_cut].join("\u{1}");
-            if editor.collapsed.contains(&ancestor) {
+            if !expanded_by_key.get(&ancestor).copied().unwrap_or(false) {
                 hidden = true;
             }
         }
@@ -2843,7 +2932,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             t,
             false,
             |s: &mut AppState, _tx: &mut Tx| {
-                let server_classes = parse_classes(&effective(s, "classes"));
+                let server_classes = load_editor_state(s).classes;
                 s.pages
                     .category_builder
                     .editor
@@ -3089,8 +3178,9 @@ pub fn toggle_switch(
 #[cfg(test)]
 mod tests {
     use super::{
-        CatEdit, SettingWriteAnswer, SettingWriteInput, apply_classes_write_answer,
-        apply_settings_write_answer, classes_json, regex_is_broad, valid_rule_regex,
+        CatEdit, EditorState, SettingWriteAnswer, SettingWriteInput, apply_classes_write_answer,
+        apply_settings_write_answer, classes_json, default_classes, regex_is_broad,
+        valid_rule_regex,
     };
     use crate::AppState;
     use rune::Cx;
@@ -3437,6 +3527,58 @@ mod tests {
         let classes = vec![catpath(&["Work"]), catpath(&["Media"])];
         super::sync_to_primary_set(&classes, &mut sets, &ids);
         assert!(sets[0].tombstones.is_empty());
+    }
+
+    #[test]
+    fn hierarchy_rows_use_upstream_depth_first_id_order() {
+        let mut classes = default_classes();
+        super::assign_ids(&mut classes);
+        let rows = super::category_hierarchy_rows(&classes);
+        let names = rows
+            .iter()
+            .map(|(_, cat, _)| cat.name.join(" > "))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec![
+                "Work",
+                "Work > Programming",
+                "Work > Programming > ActivityWatch",
+                "Work > Image",
+                "Work > Video",
+                "Work > Audio",
+                "Work > 3D",
+                "Media",
+                "Media > Games",
+                "Media > Video",
+                "Media > Social Media",
+                "Media > Music",
+                "Comms",
+                "Comms > IM",
+                "Comms > Email",
+                "Uncategorized",
+            ]
+        );
+    }
+
+    #[test]
+    fn visible_classes_fall_back_to_upstream_defaults_when_settings_key_is_missing() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core);
+
+        let visible = EditorState::default().visible_classes(&app);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|cat| cat.name.clone())
+                .collect::<Vec<_>>(),
+            default_classes()
+                .iter()
+                .map(|cat| cat.name.clone())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

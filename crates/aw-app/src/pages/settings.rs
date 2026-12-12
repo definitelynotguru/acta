@@ -1574,8 +1574,10 @@ fn builder_section(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .expanded(st.builder_open),
                 ),
         )
-        .on_mount(|s: &mut AppState, tx: &mut Tx| {
-            if s.pages.settings.builder_scroll_pending {
+        .on_layout_tx(|s: &mut AppState, _rect, tx: &mut Tx| {
+            if s.pages.settings.builder_scroll_pending
+                && matches!(s.core, crate::model::Load::Ready(_))
+            {
                 s.pages.settings.builder_scroll_pending = false;
                 tx.scroll_into_view_in("main-scroll", "settings-builder-section");
             }
@@ -2697,6 +2699,121 @@ mod tests {
     }
 
     #[test]
+    fn category_mutation_loads_upstream_default_classes_when_settings_key_is_missing() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        rt.click("cat-add");
+        rt.frame(0.016);
+
+        let classes = rt
+            .state
+            .pages
+            .category_builder
+            .editor
+            .classes
+            .as_ref()
+            .expect("classes loaded");
+        assert!(classes.iter().any(|cat| cat.name == vec!["Work"]));
+        assert!(classes.iter().any(|cat| cat.name == vec!["New class"]));
+    }
+
+    #[test]
+    fn adding_subcategory_expands_collapsed_parent_like_upstream() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let child_key = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.key)
+            .find(|key| key.starts_with("child-") && key.contains("Work\u{1}Programming"))
+            .expect("Programming child button");
+
+        rt.click(&child_key);
+        rt.frame(0.016);
+
+        assert!(
+            rt.state
+                .pages
+                .category_builder
+                .editor
+                .expanded
+                .contains("Work\u{1}Programming"),
+            "upstream addSubclass sets expanded=true so the new child row is visible"
+        );
+    }
+
+    #[test]
+    fn category_tree_uses_leaf_names_and_upstream_default_expansion() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({});
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>();
+
+        assert!(texts.iter().any(|text| text == "Work"));
+        assert!(texts.iter().any(|text| text == "Programming"));
+        assert!(
+            !texts.iter().any(|text| text == "ActivityWatch"),
+            "grandchildren start collapsed upstream because depth-1 components default expanded=false"
+        );
+        assert!(
+            !texts.iter().any(|text| text == "Work ➤ Programming"),
+            "tree rows display only the hierarchy slice at their depth"
+        );
+    }
+
+    #[test]
     fn builder_deep_link_scrolls_builder_section_into_view_once_mounted() {
         let mut app = crate::AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
@@ -2717,6 +2834,48 @@ mod tests {
         );
         rt.frame(0.0);
         rt.frame(0.016);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let settled_y = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-builder-section"))
+            .expect("builder section")
+            .rect[1];
+        assert!(!rt.state.pages.settings.builder_scroll_pending);
+        assert!(
+            settled_y < 200.0,
+            "builder section stayed offscreen at {settled_y}"
+        );
+    }
+
+    #[test]
+    fn builder_deep_link_scroll_waits_for_settings_content_to_load() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        };
+        app.pages.settings.builder_open = true;
+        app.pages.settings.builder_mounted = true;
+        app.pages.settings.builder_scroll_pending = true;
+        app.core = crate::model::Load::Loading;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1000.0, 200.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.state.pages.settings.builder_scroll_pending);
+
+        rt.update(|s, _| {
+            s.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        });
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
