@@ -203,19 +203,19 @@ pub fn outline_button(
 }
 
 pub fn input(
-    key: &'static str,
+    key: impl Into<String>,
     edit: &TextEdit,
-    placeholder: &'static str,
+    placeholder: impl Into<String>,
     width: f32,
     t: AwTheme,
     access: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
 ) -> El {
-    let fallback_label;
+    let key = key.into();
+    let placeholder = placeholder.into();
     let accessible_label = if placeholder.is_empty() {
-        fallback_label = key.replace('-', " ");
-        fallback_label.as_str()
+        key.replace('-', " ")
     } else {
-        placeholder
+        placeholder.clone()
     };
     text_input(edit, type_::body())
         .color(t.text)
@@ -235,18 +235,18 @@ pub fn input(
 }
 
 pub fn input_fill(
-    key: &'static str,
+    key: impl Into<String>,
     edit: &TextEdit,
-    placeholder: &'static str,
+    placeholder: impl Into<String>,
     t: AwTheme,
     access: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
 ) -> El {
-    let fallback_label;
+    let key = key.into();
+    let placeholder = placeholder.into();
     let accessible_label = if placeholder.is_empty() {
-        fallback_label = key.replace('-', " ");
-        fallback_label.as_str()
+        key.replace('-', " ")
     } else {
-        placeholder
+        placeholder.clone()
     };
     text_input(edit, type_::body())
         .color(t.text)
@@ -499,6 +499,53 @@ pub fn select_menu_fill_md(
     select_menu_fill_sized(key, value, 38.0, options, selected, t, on_pick)
 }
 
+pub(crate) fn start_of_day_setting(settings: &serde_json::Value) -> String {
+    settings
+        .get("startOfDay")
+        .and_then(|value| value.as_str())
+        .unwrap_or("04:00")
+        .to_string()
+}
+
+pub(crate) fn start_of_week_setting(settings: &serde_json::Value) -> String {
+    settings
+        .get("startOfWeek")
+        .and_then(|value| value.as_str())
+        .unwrap_or("Monday")
+        .to_string()
+}
+
+/// Testable form of upstream `get_today_with_offset`: before the configured
+/// wall-clock boundary, the logical date is still yesterday.
+pub(crate) fn today_with_offset(
+    now: chrono::DateTime<chrono::Local>,
+    start_of_day: &str,
+) -> chrono::NaiveDate {
+    let (hour, minute) = crate::model::parse_start_of_day(start_of_day);
+    let boundary = now
+        .date_naive()
+        .and_hms_opt(hour, minute, 0)
+        .expect("valid startOfDay time");
+    if now.naive_local() < boundary {
+        now.date_naive() - chrono::Duration::days(1)
+    } else {
+        now.date_naive()
+    }
+}
+
+/// Start/end for one logical report day. Both endpoints are wall-clock times,
+/// so a DST transition changes their UTC length exactly like moment's
+/// calendar `add(1, 'days')` upstream.
+pub(crate) fn day_start_end(
+    date: chrono::NaiveDate,
+    start_of_day: &str,
+) -> Option<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+    let (hour, minute) = crate::model::parse_start_of_day(start_of_day);
+    let start = crate::model::local_wall_datetime(date, hour, minute)?;
+    let end = crate::model::local_wall_datetime(date + chrono::Duration::days(1), hour, minute)?;
+    Some((start, end))
+}
+
 /// Apply a browser-native `<select multiple>` click. `additive` is the
 /// platform primary modifier (Cmd on macOS, Ctrl elsewhere); `range` is Shift.
 /// The anchor follows plain and additive clicks, including additive deselection,
@@ -694,6 +741,29 @@ pub fn localized_duration(locale: &str, seconds: f64) -> String {
     } else {
         format!("{secs}{second_unit}")
     }
+}
+
+pub fn work_report_duration(locale: &str, seconds: f64) -> String {
+    if seconds == 0.0 || seconds.is_nan() {
+        return "0:00".into();
+    }
+    let hours = (seconds / 3600.0).floor() as i64;
+    let minutes = ((seconds % 3600.0) / 60.0).floor() as i64;
+    format!(
+        "{hours}{} {minutes}{}",
+        crate::i18n::tr(locale, "common.durationHours"),
+        crate::i18n::tr(locale, "common.durationMinutes")
+    )
+}
+
+pub fn billing_duration(locale: &str, seconds: f64) -> String {
+    let hours = (seconds / 3600.0).floor() as i64;
+    let minutes = ((seconds % 3600.0) / 60.0).floor() as i64;
+    format!(
+        "{hours}{} {minutes}{}",
+        crate::i18n::tr(locale, "common.durationHours"),
+        crate::i18n::tr(locale, "common.durationMinutes")
+    )
 }
 
 pub fn hairline_el(t: AwTheme) -> El {

@@ -1,6 +1,6 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{Datelike, Local, TimeZone, Utc};
+use chrono::{Datelike, Local, SecondsFormat, Utc};
 use rune::{Cx, El, Latest, col, el, row, text};
 use serde_json::json;
 
@@ -12,8 +12,8 @@ use crate::theme::{AwTheme, rgb};
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    download_button, help_text, localized_duration, save_text_file_localized, select_menu_fill,
-    select_menu_fill_md, small_heading, sync_button, table_header, table_row,
+    download_button, help_text, save_text_file_localized, select_menu_fill, select_menu_fill_md,
+    small_heading, sync_button, table_header, table_row, work_report_duration,
 };
 
 #[derive(Clone, serde::Serialize)]
@@ -21,7 +21,9 @@ pub struct DayRow {
     date: String,
     duration: f64,
     sessions: usize,
+    #[serde(rename = "avgSession")]
     avg_session: f64,
+    events: Vec<serde_json::Value>,
 }
 
 /// One completed work-report calculation. The input snapshot travels with the
@@ -32,6 +34,10 @@ pub struct WorkReportOutput {
     categories: Vec<Vec<String>>,
     break_minutes: i64,
     date_range: usize,
+    hosts: Vec<String>,
+    timeperiods: Vec<String>,
+    expanded_categories: Vec<Vec<String>>,
+    raw_events: Vec<serde_json::Value>,
 }
 
 pub struct State {
@@ -55,6 +61,7 @@ pub struct State {
     export_categories: Vec<Vec<String>>,
     export_break_minutes: i64,
     export_date_range: usize,
+    export_json: String,
     /// Background work-report query. Answers are `(input key, result)`.
     pub loader: Latest<(String, Result<WorkReportOutput, String>)>,
 }
@@ -74,6 +81,7 @@ impl Default for State {
             export_categories: vec![vec!["Work".into()]],
             export_break_minutes: 5,
             export_date_range: 0,
+            export_json: String::new(),
             loader: Latest::default(),
         }
     }
@@ -119,50 +127,34 @@ fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::Array(out)
 }
 
-fn start_of_day_offset(settings: &serde_json::Value) -> chrono::Duration {
-    let text = settings
-        .get("startOfDay")
-        .and_then(|value| value.as_str())
-        .unwrap_or("04:00");
-    let mut parts = text.split(':');
-    let hours = parts
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(4);
-    let minutes = parts
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0);
-    chrono::Duration::hours(hours.clamp(0, 23)) + chrono::Duration::minutes(minutes.clamp(0, 59))
-}
-
-fn day_start_end(
-    date: chrono::NaiveDate,
-    offset: chrono::Duration,
-) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
-    let midnight = Local
-        .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
-        .single()?
-        .with_timezone(&Utc);
-    let start = midnight + offset;
-    Some((start, start + chrono::Duration::days(1)))
-}
-
-fn periods(
+fn periods_for_today(
     date_range: usize,
-    offset: chrono::Duration,
+    today: chrono::NaiveDate,
+    start_of_day: &str,
+    start_of_week: &str,
 ) -> Vec<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
-    let today = Local::now().date_naive();
     let start = match date_range {
         1 => today - chrono::Duration::days(29),
-        2 => today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64),
+        2 => crate::model::period_start_date(today, "week", start_of_week),
         3 => today.with_day(1).unwrap_or(today),
         _ => today - chrono::Duration::days(6),
     };
     let days = (today - start).num_days().max(0) + 1;
     (0..days)
-        .filter_map(|i| day_start_end(start + chrono::Duration::days(i), offset))
+        .filter_map(|i| {
+            productivity_ui::day_start_end(start + chrono::Duration::days(i), start_of_day)
+        })
         .collect()
+}
+
+fn periods(
+    date_range: usize,
+    settings: &serde_json::Value,
+) -> Vec<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
+    let start_of_day = productivity_ui::start_of_day_setting(settings);
+    let start_of_week = productivity_ui::start_of_week_setting(settings);
+    let today = productivity_ui::today_with_offset(chrono::Local::now(), &start_of_day);
+    periods_for_today(date_range, today, &start_of_day, &start_of_week)
 }
 
 fn summarize_sessions(events: &[Event], break_seconds: f64) -> (f64, usize) {
@@ -186,6 +178,119 @@ fn summarize_sessions(events: &[Event], break_seconds: f64) -> (f64, usize) {
     (bridged, sessions)
 }
 
+fn all_category_paths(settings: &serde_json::Value) -> Vec<Vec<String>> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(classes) = settings.get("classes").and_then(|v| v.as_array()) {
+        for class in classes {
+            let Some(name) = class.get("name").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            let parts: Vec<String> = name
+                .iter()
+                .filter_map(|part| part.as_str().map(str::to_string))
+                .collect();
+            for len in 1..=parts.len() {
+                let path = parts[..len].to_vec();
+                let key = serde_json::Value::Array(path.iter().map(|part| json!(part)).collect())
+                    .to_string();
+                if seen.insert(key) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn expand_selected_categories(
+    settings: &serde_json::Value,
+    selected_categories: &[Vec<String>],
+) -> Vec<Vec<String>> {
+    let is_descendant = |selected: &[String], category: &[String]| {
+        category.len() >= selected.len()
+            && selected
+                .iter()
+                .enumerate()
+                .all(|(index, part)| category.get(index) == Some(part))
+    };
+    let mut expanded = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for category in all_category_paths(settings) {
+        if selected_categories
+            .iter()
+            .any(|selected| is_descendant(selected, &category))
+        {
+            let key = serde_json::Value::Array(category.iter().map(|part| json!(part)).collect())
+                .to_string();
+            if seen.insert(key) {
+                expanded.push(category);
+            }
+        }
+    }
+    for selected in selected_categories {
+        let key =
+            serde_json::Value::Array(selected.iter().map(|part| json!(part)).collect()).to_string();
+        if seen.insert(key) {
+            expanded.push(selected.clone());
+        }
+    }
+    expanded
+}
+
+fn sort_paths_by_upstream_text(paths: &mut [Vec<String>]) {
+    paths.sort_by(|a, b| {
+        a.join(" > ")
+            .encode_utf16()
+            .collect::<Vec<_>>()
+            .cmp(&b.join(" > ").encode_utf16().collect::<Vec<_>>())
+    });
+}
+
+fn paths_not_covered_by_selection(
+    paths: &[Vec<String>],
+    selected_categories: &[Vec<String>],
+) -> Vec<Vec<String>> {
+    paths
+        .iter()
+        .filter(|path| {
+            !selected_categories.iter().any(|selected| {
+                selected.len() <= path.len()
+                    && selected
+                        .iter()
+                        .enumerate()
+                        .all(|(index, part)| path.get(index) == Some(part))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn work_report_addable_categories(
+    settings: &serde_json::Value,
+    selected_categories: &[Vec<String>],
+) -> Vec<Vec<String>> {
+    let mut paths = all_category_paths(settings);
+    sort_paths_by_upstream_text(&mut paths);
+    paths_not_covered_by_selection(&paths, selected_categories)
+}
+
+fn period_strings(timeperiods: &[(chrono::DateTime<Utc>, chrono::DateTime<Utc>)]) -> Vec<String> {
+    timeperiods
+        .iter()
+        .map(|(start, end)| {
+            format!(
+                "{}/{}",
+                start
+                    .with_timezone(&Local)
+                    .to_rfc3339_opts(SecondsFormat::Secs, false),
+                end.with_timezone(&Local)
+                    .to_rfc3339_opts(SecondsFormat::Secs, false)
+            )
+        })
+        .collect()
+}
+
 #[derive(Debug)]
 struct PreparedReport {
     key: String,
@@ -194,7 +299,10 @@ struct PreparedReport {
     timeperiods: Vec<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>,
     break_minutes: i64,
     selected_categories: Vec<Vec<String>>,
+    expanded_categories: Vec<Vec<String>>,
     date_range: usize,
+    hosts: Vec<String>,
+    timeperiod_strings: Vec<String>,
 }
 
 fn report_input_key(
@@ -254,32 +362,7 @@ fn prepare_calculation(s: &AppState) -> Result<PreparedReport, String> {
     let categories = classes_for_query(&core.settings)
         .to_string()
         .replace("\\\\", "\\");
-    // Auto-expand selected parents to all descendants with rules. The
-    // selected root itself is included even when it has no direct rule.
-    let mut expanded = state.selected_categories.clone();
-    if let Some(classes) = core.settings.get("classes").and_then(|v| v.as_array()) {
-        for class in classes {
-            let Some(path_value) = class.get("name").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            let path: Vec<String> = path_value
-                .iter()
-                .filter_map(|part| part.as_str().map(str::to_string))
-                .collect();
-            if path.is_empty() || expanded.contains(&path) {
-                continue;
-            }
-            if state.selected_categories.iter().any(|selected| {
-                selected.len() < path.len()
-                    && selected
-                        .iter()
-                        .enumerate()
-                        .all(|(index, part)| path.get(index) == Some(part))
-            }) {
-                expanded.push(path);
-            }
-        }
-    }
+    let expanded = expand_selected_categories(&core.settings, &state.selected_categories);
     let filter =
         serde_json::Value::Array(expanded.iter().map(|path| json!(path)).collect()).to_string();
     let mut query = String::new();
@@ -297,7 +380,8 @@ fn prepare_calculation(s: &AppState) -> Result<PreparedReport, String> {
     query.push_str(
         "duration = sum_durations(events);\nRETURN = {\"events\": events, \"duration\": duration};",
     );
-    let timeperiods = periods(state.date_range, start_of_day_offset(&core.settings));
+    let timeperiods = periods(state.date_range, &core.settings);
+    let timeperiod_strings = period_strings(&timeperiods);
     let key = report_input_key(
         &s.server_url,
         &state.selected_hosts,
@@ -314,7 +398,13 @@ fn prepare_calculation(s: &AppState) -> Result<PreparedReport, String> {
         timeperiods,
         break_minutes: state.break_minutes,
         selected_categories: state.selected_categories.clone(),
+        expanded_categories: expanded,
         date_range: state.date_range,
+        hosts: host_buckets_selected
+            .iter()
+            .map(|(host, _)| host.clone())
+            .collect(),
+        timeperiod_strings,
     })
 }
 
@@ -328,13 +418,17 @@ fn execute_report(input: PreparedReport) -> Result<WorkReportOutput, String> {
     let results = client_for(&input.server_url)?
         .query(&input.query, input.timeperiods.clone())
         .map_err(|err| err.to_string())?;
+    let raw_events = results.clone();
     let mut rows = Vec::new();
     for ((start, _), result) in input.timeperiods.iter().zip(results.into_iter()) {
-        let events = result
+        let event_values = result
             .get("events")
+            .and_then(|v| v.as_array())
             .cloned()
-            .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
             .unwrap_or_default();
+        let events =
+            serde_json::from_value::<Vec<Event>>(serde_json::Value::Array(event_values.clone()))
+                .unwrap_or_default();
         let base = result
             .get("duration")
             .and_then(|v| v.as_f64())
@@ -350,6 +444,7 @@ fn execute_report(input: PreparedReport) -> Result<WorkReportOutput, String> {
             } else {
                 0.0
             },
+            events: event_values,
         });
     }
     Ok(WorkReportOutput {
@@ -357,6 +452,10 @@ fn execute_report(input: PreparedReport) -> Result<WorkReportOutput, String> {
         categories: input.selected_categories,
         break_minutes: input.break_minutes,
         date_range: input.date_range,
+        hosts: input.hosts,
+        timeperiods: input.timeperiod_strings,
+        expanded_categories: input.expanded_categories,
+        raw_events,
     })
 }
 
@@ -433,6 +532,50 @@ fn calculate(s: &mut AppState) {
     }
 }
 
+fn date_range_name(date_range: usize) -> &'static str {
+    match date_range {
+        1 => "last30d",
+        2 => "thisWeek",
+        3 => "thisMonth",
+        _ => "last7d",
+    }
+}
+
+fn work_report_export_json(output: &WorkReportOutput) -> String {
+    let categories = output
+        .categories
+        .iter()
+        .map(|path| {
+            serde_json::Value::Array(path.iter().map(|part| json!(part)).collect()).to_string()
+        })
+        .collect::<Vec<_>>();
+    let total_duration = output.rows.iter().map(|day| day.duration).sum::<f64>();
+    let total_sessions = output.rows.iter().map(|day| day.sessions).sum::<usize>();
+    let avg_session_length = if total_sessions > 0 {
+        total_duration / total_sessions as f64
+    } else {
+        0.0
+    };
+    serde_json::to_string_pretty(&json!({
+        "parameters": {
+            "categories": categories,
+            "breakTime": output.break_minutes,
+            "dateRange": date_range_name(output.date_range),
+            "hosts": output.hosts,
+            "timeperiods": output.timeperiods,
+            "expandedCategories": output.expanded_categories,
+        },
+        "summary": {
+            "totalDuration": total_duration,
+            "totalSessions": total_sessions,
+            "avgSessionLength": avg_session_length,
+        },
+        "daily": output.rows,
+        "rawEvents": output.raw_events,
+    }))
+    .unwrap_or_else(|_| "{}".into())
+}
+
 /// Apply one loader answer from central polling. Answers whose full input key
 /// no longer matches the live inputs are discarded without touching the last
 /// successfully published rows.
@@ -450,6 +593,7 @@ pub(crate) fn apply_result(
     }
     match result {
         Ok(output) => {
+            state.export_json = work_report_export_json(&output);
             state.export_categories = output.categories;
             state.export_break_minutes = output.break_minutes;
             state.export_date_range = output.date_range;
@@ -475,36 +619,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         vec!["Uncategorized".into()],
     ];
     if let Some(core) = s.core_ready() {
-        if let Some(classes) = core.settings.get("classes").and_then(|v| v.as_array()) {
-            categories = classes
-                .iter()
-                .filter_map(|class| {
-                    class.get("name")?.as_array().map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(|part| part.as_str().map(str::to_string))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .filter(|path| !path.is_empty())
-                .collect();
-        }
+        categories = all_category_paths(&core.settings);
     }
+    sort_paths_by_upstream_text(&mut categories);
     // Hide categories already covered by a selected ancestor; upstream does
     // the same because descendants are included automatically.
-    let addable_categories: Vec<Vec<String>> = categories
-        .iter()
-        .filter(|path| {
-            !state.selected_categories.iter().any(|selected| {
-                selected.len() <= path.len()
-                    && selected
-                        .iter()
-                        .enumerate()
-                        .all(|(index, part)| path.get(index) == Some(part))
-            })
-        })
-        .cloned()
-        .collect();
+    let addable_categories =
+        paths_not_covered_by_selection(&categories, &state.selected_categories);
     let category_menu: Vec<(String, String)> = addable_categories
         .iter()
         .enumerate()
@@ -536,11 +657,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         total_sessions_for_export,
         avg_for_export / 60.0
     ));
-    let export_json = serde_json::to_string_pretty(&json!({
-        "parameters": {"categories": state.export_categories, "breakTime": state.export_break_minutes, "dateRange": state.export_date_range},
-        "summary": {"totalDuration": total_duration_for_export, "totalSessions": total_sessions_for_export, "avgSessionLength": avg_for_export},
-        "daily": rows,
-    })).unwrap_or_else(|_| "{}".into());
+    let export_json = state.export_json.clone();
 
     let export_csv_locale = locale.clone();
     let export_json_locale = locale.clone();
@@ -950,8 +1067,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         for row_data in &rows {
             total_duration += row_data.duration;
             total_sessions += row_data.sessions;
-            let duration_text = localized_duration(&locale, row_data.duration);
-            let average_text = localized_duration(&locale, row_data.avg_session);
+            let duration_text = work_report_duration(&locale, row_data.duration);
+            let average_text = work_report_duration(&locale, row_data.avg_session);
             let sessions_text = row_data.sessions.to_string();
             page = page.child(table_row(
                 format!("work-day-{}", row_data.date),
@@ -969,9 +1086,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             0.0
         };
-        let total_duration_text = localized_duration(&locale, total_duration);
+        let total_duration_text = work_report_duration(&locale, total_duration);
         let total_sessions_text = total_sessions.to_string();
-        let avg_text = localized_duration(&locale, avg);
+        let avg_text = work_report_duration(&locale, avg);
         page = page.child(table_row(
             "work-total".into(),
             &[
@@ -1000,8 +1117,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 #[cfg(test)]
 mod tests {
     use super::{
-        DayRow, WorkReportOutput, apply_result, day_start_end, prepare_calculation,
-        start_of_day_offset, summarize_sessions,
+        DayRow, WorkReportOutput, apply_result, periods_for_today, prepare_calculation,
+        summarize_sessions,
     };
     use aw_models::Event;
     use serde_json::json;
@@ -1023,15 +1140,26 @@ mod tests {
     }
 
     #[test]
-    fn work_report_days_use_configured_start_of_day_offset() {
-        let offset = start_of_day_offset(&json!({"startOfDay":"04:30"}));
+    fn work_report_days_use_offset_today_and_configured_week_start() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let periods = periods_for_today(2, today, "04:30", "Sunday");
+        assert_eq!(periods.len(), 4);
         assert_eq!(
-            offset,
-            chrono::Duration::hours(4) + chrono::Duration::minutes(30)
+            periods[0]
+                .0
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2026-12-06 04:30"
         );
-        let date = chrono::Local::now().date_naive();
-        let (start, end) = day_start_end(date, offset).unwrap();
-        assert_eq!(end - start, chrono::Duration::days(1));
+        assert_eq!(
+            periods[3]
+                .1
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2026-12-10 04:30"
+        );
     }
 
     fn output(rows: Vec<DayRow>) -> WorkReportOutput {
@@ -1040,6 +1168,10 @@ mod tests {
             categories: vec![vec!["Comms".into()]],
             break_minutes: 9,
             date_range: 2,
+            hosts: vec!["oracle-host".into()],
+            timeperiods: Vec::new(),
+            expanded_categories: vec![vec!["Comms".into()]],
+            raw_events: Vec::new(),
         }
     }
 
@@ -1064,6 +1196,7 @@ mod tests {
                 duration: 3600.0,
                 sessions: 2,
                 avg_session: 1800.0,
+                events: Vec::new(),
             }])),
         );
         let state = &app.pages.work_report;
@@ -1085,6 +1218,7 @@ mod tests {
                 duration: 3600.0,
                 sessions: 1,
                 avg_session: 3600.0,
+                events: Vec::new(),
             }])),
         );
         let state = &app.pages.work_report;
@@ -1129,6 +1263,7 @@ mod tests {
                 duration: 3600.0,
                 sessions: 1,
                 avg_session: 3600.0,
+                events: Vec::new(),
             }])),
         );
         let rows_before = app.pages.work_report.rows.clone();
@@ -1646,10 +1781,83 @@ mod tests {
     }
 
     #[test]
+    fn category_dropdown_uses_all_parent_paths_sorted_like_upstream() {
+        let settings = json!({
+            "classes": [
+                {"name":["Work","Email"]},
+                {"name":["Media"]}
+            ]
+        });
+        let expected: Vec<Vec<String>> = vec![
+            vec!["Media".into()],
+            vec!["Work".into()],
+            vec!["Work".into(), "Email".into()],
+        ];
+        assert_eq!(
+            super::work_report_addable_categories(&settings, &[]),
+            expected
+        );
+        let expected_selected: Vec<Vec<String>> = vec![vec!["Media".into()]];
+        assert_eq!(
+            super::work_report_addable_categories(&settings, &[vec!["Work".into()]]),
+            expected_selected
+        );
+    }
+
+    #[test]
+    fn export_json_uses_upstream_shape_and_input_snapshot() {
+        let output = super::WorkReportOutput {
+            rows: vec![super::DayRow {
+                date: "2026-12-01".into(),
+                duration: 120.0,
+                sessions: 1,
+                avg_session: 120.0,
+                events: vec![
+                    json!({"timestamp":"2026-12-01T04:30:00+00:00","duration":120.0,"data":{"app":"Code"}}),
+                ],
+            }],
+            categories: vec![vec!["Work".into()]],
+            break_minutes: 5,
+            date_range: 2,
+            hosts: vec!["oracle-host".into()],
+            timeperiods: vec!["2026-12-01T04:30:00+05:30/2026-12-02T04:30:00+05:30".into()],
+            expanded_categories: vec![vec!["Work".into(), "Programming".into()]],
+            raw_events: vec![json!({"duration":120.0,"events":[]})],
+        };
+        let exported: serde_json::Value =
+            serde_json::from_str(&super::work_report_export_json(&output)).unwrap();
+        assert_eq!(
+            exported["parameters"]["categories"],
+            json!([serde_json::json!(["Work"]).to_string()])
+        );
+        assert_eq!(exported["parameters"]["breakTime"], json!(5));
+        assert_eq!(exported["parameters"]["dateRange"], json!("thisWeek"));
+        assert_eq!(exported["parameters"]["hosts"], json!(["oracle-host"]));
+        assert_eq!(
+            exported["parameters"]["timeperiods"],
+            json!(["2026-12-01T04:30:00+05:30/2026-12-02T04:30:00+05:30"])
+        );
+        assert_eq!(
+            exported["parameters"]["expandedCategories"],
+            json!([["Work", "Programming"]])
+        );
+        assert_eq!(exported["daily"][0]["avgSession"], json!(120.0));
+        assert_eq!(exported["daily"][0]["events"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            exported["rawEvents"],
+            json!([{"duration":120.0,"events":[]}])
+        );
+    }
+
+    #[test]
     fn report_duration_units_come_from_upstream_catalog() {
         assert_eq!(
-            super::productivity_ui::localized_duration("de", 3661.0),
-            "1Std. 1Min. 1Sek."
+            super::productivity_ui::work_report_duration("de", 3661.0),
+            "1Std. 1Min."
+        );
+        assert_eq!(
+            super::productivity_ui::work_report_duration("en", 0.0),
+            "0:00"
         );
     }
 

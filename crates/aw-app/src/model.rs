@@ -750,14 +750,18 @@ pub fn host_duration_breakdown(
         .collect()
 }
 
-fn parse_start_of_day(value: &str) -> (u32, u32) {
+pub(crate) fn parse_start_of_day(value: &str) -> (u32, u32) {
     let mut parts = value.split(':');
     let hour = parts.next().and_then(|v| v.parse().ok()).unwrap_or(4);
     let minute = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     (hour.min(23), minute.min(59))
 }
 
-fn local_wall_datetime(date: chrono::NaiveDate, hour: u32, minute: u32) -> Option<DateTime<Utc>> {
+pub(crate) fn local_wall_datetime(
+    date: chrono::NaiveDate,
+    hour: u32,
+    minute: u32,
+) -> Option<DateTime<Utc>> {
     let naive = date.and_hms_opt(hour, minute, 0)?;
     match naive.and_local_timezone(chrono::Local) {
         chrono::LocalResult::Single(dt) => Some(dt.with_timezone(&Utc)),

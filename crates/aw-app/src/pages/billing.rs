@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{Datelike, Local, TimeZone, Utc};
-use rune::{Cx, El, Latest, TextEdit, col, el, row, text};
+use chrono::{Datelike, Local, Utc};
+use rune::{Color, Cx, El, Latest, TextEdit, col, el, row, text};
 use serde_json::json;
 
 use crate::AppState;
@@ -15,14 +15,16 @@ use crate::theme::{AwTheme, rgb};
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, download_button, help_text, input, input_fill, localized_duration,
+    alert, billing_duration, download_button, help_text, input, input_fill,
     save_text_file_localized, select_menu_fill, select_menu_fill_md, small_heading, sync_button,
     table_header, table_row,
 };
 
 #[derive(Clone)]
 pub(crate) struct BillingRow {
+    key: String,
     category: String,
+    label: String,
     depth: usize,
     duration: f64,
 }
@@ -31,6 +33,8 @@ pub(crate) struct BillingData {
     rows: Vec<BillingRow>,
     total_duration: f64,
     period: String,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
 }
 
 struct BillingQueryInput {
@@ -55,6 +59,7 @@ pub struct State {
     error: RefCell<String>,
     loading: RefCell<bool>,
     period: RefCell<String>,
+    period_range: RefCell<Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)>>,
     pub(crate) loader: Latest<(String, Result<BillingData, String>)>,
 }
 
@@ -73,6 +78,7 @@ impl Default for State {
             error: RefCell::new(String::new()),
             loading: RefCell::new(false),
             period: RefCell::new(String::new()),
+            period_range: RefCell::new(None),
             loader: Latest::default(),
         }
     }
@@ -122,29 +128,32 @@ fn classes_for_query(settings: &serde_json::Value) -> serde_json::Value {
     )
 }
 
-fn local_time(date: chrono::NaiveDate, end: bool) -> Option<chrono::DateTime<Utc>> {
-    let naive = if end {
-        date.and_hms_opt(23, 59, 59)?
-    } else {
-        date.and_hms_opt(0, 0, 0)?
-    };
-    Some(
-        Local
-            .from_local_datetime(&naive)
-            .single()?
-            .with_timezone(&Utc),
-    )
-}
-
-fn period(date_range: usize) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
-    let today = Local::now().date_naive();
+fn period_for_today(
+    date_range: usize,
+    today: chrono::NaiveDate,
+    start_of_day: &str,
+    start_of_week: &str,
+) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
     let start_date = match date_range {
         1 => today - chrono::Duration::days(29),
-        2 => today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64),
+        2 => crate::model::period_start_date(today, "week", start_of_week),
         3 => today - chrono::Duration::days(6),
         _ => today.with_day(1).unwrap_or(today),
     };
-    Some((local_time(start_date, false)?, local_time(today, true)?))
+    let (hour, minute) = crate::model::parse_start_of_day(start_of_day);
+    let start = crate::model::local_wall_datetime(start_date, hour, minute)?;
+    let end = crate::model::local_wall_datetime(today + chrono::Duration::days(1), hour, minute)?;
+    Some((start, end))
+}
+
+fn period(
+    date_range: usize,
+    settings: &serde_json::Value,
+) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
+    let start_of_day = productivity_ui::start_of_day_setting(settings);
+    let start_of_week = productivity_ui::start_of_week_setting(settings);
+    let today = productivity_ui::today_with_offset(Local::now(), &start_of_day);
+    period_for_today(date_range, today, &start_of_day, &start_of_week)
 }
 
 fn billing_input_key(
@@ -214,7 +223,8 @@ fn prepare_query_input(s: &AppState) -> Result<BillingQueryInput, String> {
     let categories = classes_for_query(&core.settings)
         .to_string()
         .replace("\\\\", "\\");
-    let (start, end) = period(state.date_range).ok_or_else(|| "Invalid date range".to_string())?;
+    let (start, end) =
+        period(state.date_range, &core.settings).ok_or_else(|| "Invalid date range".to_string())?;
     let key = billing_input_key(
         &s.server_url,
         &host_buckets_selected,
@@ -252,17 +262,10 @@ fn build_query(host_buckets_selected: &[(String, String)], categories: &str) -> 
     query
 }
 
-fn run_query(input: BillingQueryInput) -> Result<BillingData, String> {
-    let query = build_query(&input.host_buckets, &input.categories);
-    let results = crate::api::query(&input.server_url, &query, vec![(input.start, input.end)])?;
-    let result = results.into_iter().next().unwrap_or_else(|| json!({}));
-    let events = result
-        .get("events")
-        .cloned()
-        .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
-        .unwrap_or_default();
-    let mut totals: BTreeMap<String, (usize, f64)> = BTreeMap::new();
-    for event in &events {
+fn aggregate_billing_rows(events: &[Event]) -> Vec<BillingRow> {
+    let mut totals: std::collections::HashMap<String, (String, String, usize, f64)> =
+        std::collections::HashMap::new();
+    for event in events {
         let parts = event
             .data
             .get("$category")
@@ -274,20 +277,38 @@ fn run_query(input: BillingQueryInput) -> Result<BillingData, String> {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_else(|| vec!["Uncategorized".into()]);
-        let key = parts.join(" > ");
-        let entry = totals
-            .entry(key)
-            .or_insert((parts.len().saturating_sub(1), 0.0));
-        entry.1 += event_seconds(event);
+        let key =
+            serde_json::Value::Array(parts.iter().map(|part| json!(part)).collect()).to_string();
+        let category = parts.join(" > ");
+        let label = parts.last().cloned().unwrap_or_default();
+        let depth = parts.len().saturating_sub(1);
+        let entry = totals.entry(key).or_insert((category, label, depth, 0.0));
+        entry.3 += event_seconds(event);
     }
-    let rows = totals
+    let mut rows = totals
         .into_iter()
-        .map(|(category, (depth, duration))| BillingRow {
+        .map(|(key, (category, label, depth, duration))| BillingRow {
+            key,
             category,
+            label,
             depth,
             duration,
         })
         .collect::<Vec<_>>();
+    rows.sort_by(|a, b| crate::collation::upstream_locale_compare(&a.key, &b.key));
+    rows
+}
+
+fn run_query(input: BillingQueryInput) -> Result<BillingData, String> {
+    let query = build_query(&input.host_buckets, &input.categories);
+    let results = crate::api::query(&input.server_url, &query, vec![(input.start, input.end)])?;
+    let result = results.into_iter().next().unwrap_or_else(|| json!({}));
+    let events = result
+        .get("events")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<Vec<Event>>(v).ok())
+        .unwrap_or_default();
+    let rows = aggregate_billing_rows(&events);
     let total_duration = result
         .get("duration")
         .and_then(|v| v.as_f64())
@@ -301,6 +322,8 @@ fn run_query(input: BillingQueryInput) -> Result<BillingData, String> {
         rows,
         total_duration,
         period,
+        start: input.start,
+        end: input.end,
     })
 }
 
@@ -322,11 +345,12 @@ pub(crate) fn apply_result(s: &mut AppState, key: String, result: Result<Billing
                 let row_categories = data
                     .rows
                     .iter()
-                    .map(|row| row.category.clone())
+                    .map(|row| row.key.clone())
                     .collect::<Vec<_>>();
                 *state.rows.borrow_mut() = data.rows;
                 *state.total_duration.borrow_mut() = data.total_duration;
                 *state.period.borrow_mut() = data.period;
+                *state.period_range.borrow_mut() = Some((data.start, data.end));
                 for category in row_categories {
                     state
                         .rate_overrides
@@ -371,6 +395,86 @@ fn calculate(s: &mut AppState) {
     state.loader.request(input, execute_query);
 }
 
+fn neutralize_csv_formula(value: &str) -> String {
+    if value
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with(['=', '+', '-', '@'])
+    {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn billing_export_filename(start: chrono::DateTime<Utc>) -> String {
+    format!(
+        "billable-hours-{}.csv",
+        start.with_timezone(&Local).format("%Y-%m")
+    )
+}
+
+fn billing_csv(
+    rows: &[BillingRow],
+    total_duration: f64,
+    total_amount: f64,
+    rate_for: impl Fn(&BillingRow) -> f64,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
+    generated: chrono::DateTime<Local>,
+) -> String {
+    let mut csv = format!(
+        "# Billable Hours Export
+# Period: {} to {}
+# Generated: {}
+
+",
+        start.with_timezone(&Local).format("%Y-%m-%d"),
+        end.with_timezone(&Local).format("%Y-%m-%d"),
+        generated.format("%Y-%m-%d %H:%M")
+    );
+    let mut lines = vec!["Category,Hours,Rate ($/h),Amount ($)".to_string()];
+    for row in rows {
+        let rate = rate_for(row);
+        let amount = row.duration / 3600.0 * rate;
+        lines.push(
+            [
+                format!(
+                    "\"{}\"",
+                    neutralize_csv_formula(&row.category).replace('"', "\"\"")
+                ),
+                format!("{:.2}", row.duration / 3600.0),
+                if rate > 0.0 {
+                    format!("{rate:.2}")
+                } else {
+                    String::new()
+                },
+                if amount > 0.0 {
+                    format!("{amount:.2}")
+                } else {
+                    String::new()
+                },
+            ]
+            .join(","),
+        );
+    }
+    lines.push(String::new());
+    lines.push(
+        [
+            "\"TOTAL\"".into(),
+            format!("{:.2}", total_duration / 3600.0),
+            String::new(),
+            if total_amount > 0.0 {
+                format!("{total_amount:.2}")
+            } else {
+                String::new()
+            },
+        ]
+        .join(","),
+    );
+    csv.push_str(&lines.join("\n"));
+    csv
+}
+
 fn parse_rate(text: &str) -> f64 {
     text.trim().parse::<f64>().unwrap_or(0.0).max(0.0)
 }
@@ -399,42 +503,22 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let rate = parse_rate(&state.default_rate.text);
     let total_amount = rows
         .iter()
-        .map(|row| row.duration / 3600.0 * effective_rate(state, &row.category, rate))
+        .map(|row| row.duration / 3600.0 * effective_rate(state, &row.key, rate))
         .sum::<f64>();
-    let mut export_csv = String::from("# Billable Hours Export\n");
-    export_csv.push_str(&format!(
-        "# Period: {}\n",
-        period_label.replace(" – ", " to ")
-    ));
-    export_csv.push_str("\nCategory,Hours,Rate ($/h),Amount ($)\n");
-    for row_data in &rows {
-        let row_rate = effective_rate(state, &row_data.category, rate);
-        let amount = row_data.duration / 3600.0 * row_rate;
-        export_csv.push_str(&format!(
-            "\"{}\",{:.2},{},{}\n",
-            row_data.category.replace('"', "\"\""),
-            row_data.duration / 3600.0,
-            if row_rate > 0.0 {
-                format!("{row_rate:.2}")
-            } else {
-                String::new()
-            },
-            if amount > 0.0 {
-                format!("{amount:.2}")
-            } else {
-                String::new()
-            }
-        ));
-    }
-    export_csv.push_str(&format!(
-        "\n\"TOTAL\",{:.2},,{}",
-        total_duration / 3600.0,
-        if total_amount > 0.0 {
-            format!("{total_amount:.2}")
-        } else {
-            String::new()
-        }
-    ));
+    let (export_start, export_end) = state
+        .period_range
+        .borrow()
+        .unwrap_or_else(|| (Utc::now(), Utc::now()));
+    let export_csv = billing_csv(
+        &rows,
+        total_duration,
+        total_amount,
+        |row| effective_rate(state, &row.key, rate),
+        export_start,
+        export_end,
+        Local::now(),
+    );
+    let export_filename = billing_export_filename(export_start);
 
     let export_locale = locale.clone();
     let mut page = page_card("page-billing", t)
@@ -661,7 +745,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     move |_s, tx| {
                         save_text_file_localized(
                             tx,
-                            "billable-hours.csv",
+                            &export_filename,
                             "csv",
                             export_csv.clone(),
                             &export_locale,
@@ -686,7 +770,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             "{}: {period_label} · {}: {}",
             crate::i18n::tr(&locale, "ui.billing.period"),
             crate::i18n::tr(&locale, "ui.billing.total"),
-            localized_duration(&locale, total_duration)
+            billing_duration(&locale, total_duration)
         );
         if rate > 0.0 {
             summary.push_str(&format!(
@@ -716,11 +800,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 t,
             ));
         for (index, row_data) in rows.iter().enumerate() {
-            let label = format!(
-                "{}{}",
-                if row_data.depth > 0 { "↳ " } else { "" },
-                row_data.category
-            );
+            let label = row_data.label.clone();
             let hours = format!("{:.2}", row_data.duration / 3600.0);
             let row_rate = effective_rate(state, &row_data.category, rate);
             let rate_text = if row_rate > 0.0 {
@@ -734,17 +814,28 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             } else {
                 "—".into()
             };
-            let category_key = row_data.category.clone();
-            let input_key: &'static str =
-                Box::leak(format!("billing-row-rate-{index}").into_boxed_str());
-            let rate_cell: El = if let Some(edit) = state.rate_overrides.get(&row_data.category) {
-                input(input_key, edit, "0.00", 90.0, t, move |s: &mut AppState| {
-                    s.pages
-                        .billing
-                        .rate_overrides
-                        .entry(category_key.clone())
-                        .or_insert_with(|| TextEdit::new(""))
-                })
+            let category_key = row_data.key.clone();
+            let input_key = format!("billing-row-rate-{index}");
+            let placeholder = if rate > 0.0 {
+                rate.to_string()
+            } else {
+                "0.00".into()
+            };
+            let rate_cell: El = if let Some(edit) = state.rate_overrides.get(&row_data.key) {
+                input(
+                    input_key,
+                    edit,
+                    placeholder,
+                    90.0,
+                    t,
+                    move |s: &mut AppState| {
+                        s.pages
+                            .billing
+                            .rate_overrides
+                            .entry(category_key.clone())
+                            .or_insert_with(|| TextEdit::new(""))
+                    },
+                )
             } else {
                 el().child(text(rate_text).font(type_::body()).color(t.text).w(90.0))
             };
@@ -755,7 +846,25 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .h(42.0)
                     .center_y()
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                    .child(text(label).font(type_::body()).color(t.text).w(470.0))
+                    .child(
+                        row()
+                            .w(470.0)
+                            .center_y()
+                            .gap(4.0)
+                            .child(
+                                el().h(18.0)
+                                    .px(5.0)
+                                    .center()
+                                    .radius(4.0)
+                                    .fill(rgb(108, 117, 125))
+                                    .child(
+                                        text(if row_data.depth > 0 { "↳ " } else { "" })
+                                            .font(type_::label())
+                                            .color(Color::WHITE),
+                                    ),
+                            )
+                            .child(text(label).font(type_::body()).color(t.text)),
+                    )
                     .child(text(hours).font(type_::body()).color(t.text).w(120.0))
                     .child(el().w(120.0).center_y().child(rate_cell))
                     .child(text(amount_text).font(type_::body()).color(t.text).w(120.0)),
@@ -799,7 +908,40 @@ mod tests {
         prepare_query_input,
     };
     use crate::model::Load;
+    use chrono::{TimeZone, Utc};
     use rune::TextEdit;
+
+    #[test]
+    fn billing_period_uses_offset_today_and_configured_week_start() {
+        use chrono::{NaiveDate, TimeZone};
+        let settings = serde_json::json!({"startOfDay":"04:30","startOfWeek":"Sunday"});
+        let start_of_day = super::productivity_ui::start_of_day_setting(&settings);
+        let week_start = super::productivity_ui::start_of_week_setting(&settings);
+        let today = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let (start, end) = super::period_for_today(2, today, &start_of_day, &week_start).unwrap();
+        assert_eq!(
+            start
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2026-12-06 04:30"
+        );
+        assert_eq!(
+            end.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            "2026-12-10 04:30"
+        );
+
+        let before_boundary = chrono::Local
+            .with_ymd_and_hms(2026, 12, 9, 4, 29, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            super::productivity_ui::today_with_offset(before_boundary, &start_of_day),
+            NaiveDate::from_ymd_opt(2026, 12, 8).unwrap()
+        );
+    }
 
     #[test]
     fn supported_hosts_initialize_after_core_data_arrives() {
@@ -847,6 +989,143 @@ mod tests {
     }
 
     #[test]
+    fn billing_rows_use_json_keys_and_leaf_category_labels() {
+        let events = serde_json::json!([
+            {"timestamp":"2026-12-01T04:30:00Z","duration":60.0,"data":{"$category":["A > B"]}},
+            {"timestamp":"2026-12-01T04:31:00Z","duration":30.0,"data":{"$category":["A","B"]}}
+        ]);
+        let events: Vec<aw_models::Event> = serde_json::from_value(events).unwrap();
+        let rows = super::aggregate_billing_rows(&events);
+        assert_eq!(
+            rows.len(),
+            2,
+            "joined display labels must not collapse distinct paths"
+        );
+        let flat = rows
+            .iter()
+            .find(|row| row.key == serde_json::json!(["A > B"]).to_string())
+            .unwrap();
+        assert_eq!(flat.label, "A > B");
+        assert_eq!(flat.depth, 0);
+        let nested = rows
+            .iter()
+            .find(|row| row.key == serde_json::json!(["A", "B"]).to_string())
+            .unwrap();
+        assert_eq!(nested.label, "B");
+        assert_eq!(nested.depth, 1);
+        assert_eq!(nested.duration, 30.0);
+    }
+
+    #[test]
+    fn billing_csv_matches_upstream_shape_and_formula_neutralization() {
+        let rows = vec![
+            BillingRow {
+                key: serde_json::json!(["=evil"]).to_string(),
+                category: "=evil".into(),
+                label: "=evil".into(),
+                depth: 0,
+                duration: 3600.0,
+            },
+            BillingRow {
+                key: serde_json::json!(["Work"]).to_string(),
+                category: "Work".into(),
+                label: "Work".into(),
+                depth: 0,
+                duration: 3600.0,
+            },
+        ];
+        let start = chrono::Local
+            .with_ymd_and_hms(2026, 12, 1, 4, 30, 0)
+            .single()
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let end = chrono::Local
+            .with_ymd_and_hms(2026, 12, 10, 4, 30, 0)
+            .single()
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let generated = chrono::Local
+            .with_ymd_and_hms(2026, 12, 9, 13, 45, 0)
+            .single()
+            .unwrap();
+        let csv = super::billing_csv(
+            &rows,
+            7200.0,
+            50.0,
+            |row| if row.label == "Work" { 50.0 } else { 0.0 },
+            start,
+            end,
+            generated,
+        );
+        assert_eq!(
+            csv,
+            concat!(
+                "# Billable Hours Export\n",
+                "# Period: 2026-12-01 to 2026-12-10\n",
+                "# Generated: 2026-12-09 13:45\n",
+                "\n",
+                "Category,Hours,Rate ($/h),Amount ($)\n",
+                "\"'=evil\",1.00,,\n",
+                "\"Work\",1.00,50.00,50.00\n",
+                "\n",
+                "\"TOTAL\",2.00,,50.00"
+            )
+        );
+        assert_eq!(
+            super::billing_export_filename(start),
+            "billable-hours-2026-12.csv"
+        );
+    }
+
+    #[test]
+    fn billing_duration_is_hours_and_minutes_even_when_zero() {
+        assert_eq!(super::productivity_ui::billing_duration("en", 0.0), "0h 0m");
+        assert_eq!(
+            super::productivity_ui::billing_duration("en", 3661.0),
+            "1h 1m"
+        );
+    }
+
+    #[test]
+    fn category_rows_render_leaf_label_with_upstream_badge() {
+        let mut app = billing_app();
+        app.pages.billing.rows.replace(vec![BillingRow {
+            key: serde_json::json!(["A", "B"]).to_string(),
+            category: "A > B".into(),
+            label: "B".into(),
+            depth: 1,
+            duration: 3600.0,
+        }]);
+        app.pages
+            .billing
+            .rate_overrides
+            .insert(serde_json::json!(["A", "B"]).to_string(), TextEdit::new(""));
+        app.route = crate::Route::Billing;
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| crate::view(s, cx),
+            (1280.0, 900.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        let elements = rt.elements();
+        let texts = elements
+            .iter()
+            .filter_map(|element| element.text.as_deref())
+            .collect::<Vec<_>>();
+        assert!(
+            texts.contains(&"↳ "),
+            "nested rows get upstream's badge arrow"
+        );
+        assert!(texts.contains(&"B"), "row label is the leaf category");
+        assert!(
+            !texts.contains(&"A > B"),
+            "row label is not the joined category path: {texts:?}"
+        );
+    }
+
+    #[test]
     fn rates_are_nonnegative_and_invalid_input_falls_back_to_zero() {
         assert_eq!(parse_rate("12.5"), 12.5);
         assert_eq!(parse_rate("bad"), 0.0);
@@ -889,12 +1168,16 @@ mod tests {
     fn billing_data() -> BillingData {
         BillingData {
             rows: vec![BillingRow {
+                key: serde_json::json!(["Work"]).to_string(),
                 category: "Work".into(),
+                label: "Work".into(),
                 depth: 0,
                 duration: 3600.0,
             }],
             total_duration: 3600.0,
             period: "test period".into(),
+            start: Utc::now(),
+            end: Utc::now(),
         }
     }
 
@@ -906,7 +1189,12 @@ mod tests {
         apply_result(&mut app, input.key, Ok(billing_data()));
         assert_eq!(app.pages.billing.rows.borrow().len(), 1);
         assert_eq!(*app.pages.billing.total_duration.borrow(), 3600.0);
-        assert!(app.pages.billing.rate_overrides.contains_key("Work"));
+        assert!(
+            app.pages
+                .billing
+                .rate_overrides
+                .contains_key(&serde_json::json!(["Work"]).to_string())
+        );
         assert!(!*app.pages.billing.loading.borrow());
     }
 
