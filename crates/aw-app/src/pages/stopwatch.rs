@@ -509,6 +509,9 @@ fn start_edit_mutation(
     let state = &mut s.pages.stopwatch;
     state.edit_busy = true;
     state.edit_datetime_picker = None;
+    if let Some(edit) = state.edit.as_mut() {
+        edit.error = None;
+    }
     state.edit_busy_backup = Some(draft);
     state.edit_mutation_loader.request(
         (
@@ -1647,6 +1650,25 @@ mod tests {
         assert!(app.pages.stopwatch.edit.is_none());
         assert!(app.pages.stopwatch.edit_loading);
         assert!(app.pages.stopwatch.edit_load_loader.is_busy());
+    }
+
+    #[test]
+    fn starting_mutation_clears_prior_error() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.stopwatch.edit = Some(StopwatchEdit {
+            event_id: 3,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: Some("Network Error".into()),
+            ready: true,
+        });
+        let draft = app.pages.stopwatch.edit.clone().expect("draft");
+        start_edit_mutation(&mut app, draft, StopwatchEditMutation::Delete(3), false);
+        assert_eq!(
+            app.pages.stopwatch.edit.as_ref().expect("draft").error,
+            None
+        );
     }
 
     #[test]

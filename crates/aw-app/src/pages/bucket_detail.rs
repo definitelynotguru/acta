@@ -829,6 +829,9 @@ fn start_edit_mutation(
 ) {
     s.pages.bucket_detail.edit_busy = true;
     s.pages.bucket_detail.edit_datetime_picker = None;
+    if let Some(edit) = s.pages.bucket_detail.edit.as_mut() {
+        edit.error = None;
+    }
     s.pages.bucket_detail.edit_busy_backup = Some(draft);
     s.pages.bucket_detail.edit_mutation_loader.request(
         (

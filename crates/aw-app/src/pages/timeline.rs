@@ -324,6 +324,9 @@ fn start_edit_mutation(
 ) {
     s.pages.timeline.edit_busy = true;
     s.pages.timeline.edit_datetime_picker = None;
+    if let Some(edit) = s.pages.timeline.edit.as_mut() {
+        edit.error = None;
+    }
     s.pages.timeline.edit_busy_backup = Some(draft);
     s.pages.timeline.edit_mutation_loader.request(
         (
@@ -3718,6 +3721,23 @@ mod tests {
         }
         assert!(rt.find("timeline-editor-dialog").is_none());
         assert!(rt.state.pages.timeline.edit.is_none());
+    }
+
+    #[test]
+    fn starting_mutation_clears_prior_error() {
+        let mut app = AppState::new("http://server".into());
+        app.pages.timeline.edit = Some(EditDraft {
+            bucket_id: "bucket".into(),
+            event_id: 3,
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            data_fields: Vec::new(),
+            error: Some("Network Error".into()),
+            ready: true,
+        });
+        let draft = app.pages.timeline.edit.clone().expect("draft");
+        start_edit_mutation(&mut app, "bucket", draft, EditMutation::Delete(3), false);
+        assert_eq!(app.pages.timeline.edit.as_ref().expect("draft").error, None);
     }
 
     #[test]
