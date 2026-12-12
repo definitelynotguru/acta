@@ -295,29 +295,37 @@ fn sunburst_label_font_px(relative_depth: usize) -> f32 {
     }
 }
 
-fn approximate_text_width(text: &str, font_px: f32) -> f32 {
-    text.chars().count() as f32 * font_px * 0.6
+fn sunburst_text_width(text: &str, font_px: f32) -> f32 {
+    rune::text::measure(text, &[], TextStyle::new(font_px, 400.0), None).0
 }
 
 /// Port of upstream `fitLabel`: keep the full label when it fits the radial
 /// space, otherwise the longest prefix plus an ellipsis. `None` means the
 /// library would have clipped away even the first glyph.
 fn fit_label(text: &str, max_width: f32, font_px: f32) -> Option<String> {
-    if approximate_text_width(text, font_px) <= max_width {
+    if sunburst_text_width(text, font_px) <= max_width {
         return Some(text.to_string());
     }
     let chars = text.chars().collect::<Vec<_>>();
-    for len in (1..chars.len()).rev() {
+    let truncated = |len: usize| {
         let mut candidate = chars[..len].iter().collect::<String>();
         while candidate.ends_with(char::is_whitespace) {
             candidate.pop();
         }
         candidate.push('…');
-        if approximate_text_width(&candidate, font_px) <= max_width {
-            return Some(candidate);
+        candidate
+    };
+    let mut lo = 0usize;
+    let mut hi = chars.len().saturating_sub(1);
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if sunburst_text_width(&truncated(mid), font_px) <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-    None
+    (lo > 0).then(|| truncated(lo))
 }
 
 fn collect_sunburst_labels(
@@ -353,7 +361,7 @@ fn collect_sunburst_labels(
                 // inner edge. Rotating about the label centre is the closest
                 // retained-mode equivalent of its SVG transform.
                 let radial = inner + 5.0 + (outer - inner).max(0.0) * 0.5;
-                let width = approximate_text_width(&label, font_px);
+                let width = sunburst_text_width(&label, font_px);
                 let cx = CX + radians.cos() * radial;
                 let cy = CY + radians.sin() * radial;
                 let rotate_deg = if (mid.rem_euclid(360.0)) < 90.0 || mid.rem_euclid(360.0) > 270.0
@@ -493,12 +501,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sunburst_labels_use_real_font_metrics() {
+        assert!(sunburst_text_width("iiii", 11.0) < sunburst_text_width("mmmm", 11.0));
+    }
+
+    #[test]
     fn sunburst_labels_fit_like_upstream() {
         assert_eq!(fit_label("Work", 40.0, 11.0).as_deref(), Some("Work"));
         assert_eq!(fit_label("Programming", 5.0, 11.0), None);
         let fitted = fit_label("ActivityWatch", 40.0, 11.0).unwrap();
         assert!(fitted.ends_with('…'));
-        assert!(approximate_text_width(&fitted, 11.0) <= 40.0);
+        assert!(sunburst_text_width(&fitted, 11.0) <= 40.0);
     }
 
     #[test]
