@@ -825,6 +825,14 @@ fn editor_modal(
                 )),
         );
 
+    let close = event_editor_datetime::modal_close_button(
+        "stopwatch-editor-close",
+        t,
+        |s: &mut AppState, _tx: &mut Tx| {
+            s.pages.stopwatch.edit = None;
+            s.pages.stopwatch.edit_datetime_picker = None;
+        },
+    );
     let dialog = col()
         .key("stopwatch-editor-dialog")
         .modal(true, |s: &mut AppState| {
@@ -843,6 +851,7 @@ fn editor_modal(
         .child(
             row()
                 .w_full()
+                .center_y()
                 .px(16.0)
                 .py(12.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
@@ -850,7 +859,9 @@ fn editor_modal(
                     text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
                         .font(type_::h5())
                         .color(t.text),
-                ),
+                )
+                .child(spacer())
+                .child(close),
         )
         .child(rows)
         .child(hairline(t.border_light).w_full())
@@ -1321,6 +1332,7 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.016);
         assert!(rt.find("stopwatch-editor-dialog").is_some());
+        assert!(rt.find("stopwatch-editor-close").is_some());
         let dialog = rt
             .elements()
             .into_iter()

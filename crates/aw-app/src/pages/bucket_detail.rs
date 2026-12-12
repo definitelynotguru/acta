@@ -1156,31 +1156,31 @@ fn editor_modal(
         }
     }
 
-    let close = {
-        let mut close = el()
-            .key("event-editor-close")
-            .role("button")
-            .label("Close")
-            .focusable(!busy)
-            .cursor(if busy {
-                Cursor::Default
-            } else {
-                Cursor::Pointer
-            })
-            .px(3.0)
-            .py(1.0)
-            .child(icon(&TIMES, 13.0).color(if busy { t.text_muted } else { t.text }));
-        if !busy {
-            close = close.focus_on_press().press_on_return().on_press(
-                |s: &mut AppState, _tx: &mut Tx| {
-                    let state = &mut s.pages.bucket_detail;
-                    state.edit = None;
-                    state.edit_datetime_picker = None;
-                },
-            );
-        }
-        close
-    };
+    let close = (!busy).then(|| {
+        event_editor_datetime::modal_close_button(
+            "event-editor-close",
+            t,
+            |s: &mut AppState, _tx: &mut Tx| {
+                let state = &mut s.pages.bucket_detail;
+                state.edit = None;
+                state.edit_datetime_picker = None;
+            },
+        )
+    });
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .px(16.0)
+        .py(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+        .child(
+            text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                .font(type_::h5())
+                .color(t.text),
+        );
+    if let Some(close) = close {
+        header = header.child(spacer()).child(close);
+    }
 
     let mut dialog = col()
         .key("editor-dialog")
@@ -1198,21 +1198,7 @@ fn editor_modal(
         .radius(6.0)
         .fill(t.surface)
         .border(1.0, rgb(204, 204, 204))
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .px(16.0)
-                .py(12.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
-                .child(
-                    text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                        .font(type_::h5())
-                        .color(t.text),
-                )
-                .child(spacer())
-                .child(close),
-        )
+        .child(header)
         .child(rows);
 
     if draft.ready {
@@ -2723,6 +2709,7 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.016);
         assert!(rt.find("editor-dialog").is_some());
+        assert!(rt.find("event-editor-close").is_some());
         assert!(rt.find("edit-datetime-popup").is_none());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);

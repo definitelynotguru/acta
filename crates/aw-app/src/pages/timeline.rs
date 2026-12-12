@@ -770,6 +770,32 @@ fn timeline_editor_modal(
                 )),
         );
 
+    let close = (!busy).then(|| {
+        event_editor_datetime::modal_close_button(
+            "timeline-editor-close",
+            t,
+            |s: &mut AppState, _tx: &mut Tx| {
+                if !s.pages.timeline.edit_busy {
+                    s.pages.timeline.edit = None;
+                    s.pages.timeline.edit_datetime_picker = None;
+                }
+            },
+        )
+    });
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .px(16.0)
+        .py(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+        .child(
+            text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                .font(type_::h5())
+                .color(t.text),
+        );
+    if let Some(close) = close {
+        header = header.child(spacer()).child(close);
+    }
     let dialog = col()
         .key("timeline-editor-dialog")
         .modal(true, |s: &mut AppState| {
@@ -783,18 +809,7 @@ fn timeline_editor_modal(
         .radius(6.0)
         .fill(t.surface)
         .border(1.0, t.border_light)
-        .child(
-            row()
-                .w_full()
-                .px(16.0)
-                .py(12.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                .child(
-                    text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                        .font(type_::h5())
-                        .color(t.text),
-                ),
-        )
+        .child(header)
         .child(rows)
         .child(el().h(1.0).w_full().fill(t.border_light))
         .child(buttons);
@@ -3653,6 +3668,7 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.016);
         assert!(rt.find("timeline-editor-dialog").is_some());
+        assert!(rt.find("timeline-editor-close").is_some());
         let dialog = rt
             .elements()
             .into_iter()

@@ -20,6 +20,29 @@ pub(crate) static CLOCK: Icon = Icon::svg(
     r#"<svg viewBox="0 0 512 512"><path d="M256 8c137 0 248 111 248 248s-111 248-248 248-248-111-248-248 111-248 248-248zM313.1 358.1c5.4 3.9 12.9 2.7 16.8-2.6l28.2-38.8c3.9-5.4 2.8-12.9-2.6-16.8l-63.5-46.2v-137.7c0-6.6-5.4-12-12-12h-48c-6.6 0-12 5.4-12 12v168.3c0 3.8 1.8 7.4 4.9 9.7z" fill="currentColor"/></svg>"#,
 );
 
+/// Bootstrap's modal header close button: a 24px bold multiplication sign at
+/// 50% text opacity, not a small vector icon.
+pub(crate) fn modal_close_button(
+    key: &'static str,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label("Close")
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .px(4.0)
+        .child(
+            text("×")
+                .font(rune::tok::TextStyle::new(24.0, 700.0).lh(24.0))
+                .color(Color { a: 0.5, ..t.text }),
+        )
+        .on_press(on_press)
+}
+
 type MonthFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::M>;
 type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::E>;
 type MediumDateTimeFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDT>;
