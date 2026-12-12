@@ -1225,11 +1225,6 @@ fn category_update_status(
         Some(Err(CategoryUpdateError::InvalidPriority)) => {
             Some(crate::i18n::tr(locale, "settings.categorization.priorityInteger").into())
         }
-        Some(Err(CategoryUpdateError::NameCollision { path, descendant })) => Some(if descendant {
-            format!("A descendant would collide with {}", path.join(" > "))
-        } else {
-            crate::i18n::tr(locale, "ui.categoryEditor.nameTaken").into()
-        }),
         Some(Err(CategoryUpdateError::InvalidParent)) => Some("Invalid parent category".into()),
         Some(Err(CategoryUpdateError::EmptyName)) | None => Some("Name must not be empty".into()),
     }
@@ -1510,42 +1505,6 @@ pub enum CategoryUpdateError {
     InvalidRegex,
     InvalidPriority,
     InvalidParent,
-    NameCollision { path: Vec<String>, descendant: bool },
-}
-
-/// Find the first upstream submit collision. The whole moving subtree is
-/// checked, while generated empty parents at destination paths may be replaced.
-pub fn find_name_collision(
-    classes: &[CatEdit],
-    edited_id: Option<i64>,
-    new_name: &[String],
-) -> Option<(Vec<String>, bool)> {
-    let own = classes.iter().find(|cat| cat.id == edited_id)?.name.clone();
-    let depth = own.len();
-    let is_moving = |cat: &CatEdit| {
-        cat.name == own || (cat.name.len() > depth && path_starts_with(&cat.name, &own))
-    };
-    let mut destinations = vec![new_name.to_vec()];
-    for cat in classes
-        .iter()
-        .filter(|cat| is_moving(cat) && cat.name != own)
-    {
-        destinations.push(
-            new_name
-                .iter()
-                .cloned()
-                .chain(cat.name[depth..].iter().cloned())
-                .collect(),
-        );
-    }
-    for (index, destination) in destinations.iter().enumerate() {
-        if classes.iter().any(|cat| {
-            !is_empty_category_parent(cat) && !is_moving(cat) && cat.name == *destination
-        }) {
-            return Some((destination.clone(), index > 0));
-        }
-    }
-    None
 }
 
 /// Apply the upstream `updateClass` mutation, including validation performed
@@ -1596,48 +1555,7 @@ pub fn apply_category_update(
             json!(input)
         }
     });
-    // The upstream parent select contains only existing category prefixes and
-    // never the category itself or one of its descendants. The compact inline
-    // editor accepts the same complete path as text, so enforce exactly that
-    // domain here rather than inventing new hierarchy nodes through spelling.
-    let parent = &draft.name[..draft.name.len() - 1];
-    let parent_exists = parent.is_empty()
-        || classes
-            .iter()
-            .any(|cat| (1..=cat.name.len()).any(|len| cat.name[..len] == parent[..]));
-    if !parent_exists
-        || (draft.name.len() >= own.len()
-            && path_starts_with(&draft.name, &own)
-            && draft.name != own)
-    {
-        return Err(CategoryUpdateError::InvalidParent);
-    }
-    if let Some((path, descendant)) = find_name_collision(classes, edited_id, &draft.name) {
-        return Err(CategoryUpdateError::NameCollision { path, descendant });
-    }
-
-    // Drop only generated destination placeholders outside the moving subtree;
-    // their children and metadata stay untouched, as upstream `updateClass` does.
     let depth = own.len();
-    let is_moving = |cat: &CatEdit| {
-        cat.name == own || (cat.name.len() > depth && path_starts_with(&cat.name, &own))
-    };
-    let mut destinations = vec![draft.name.clone()];
-    for cat in classes
-        .iter()
-        .filter(|cat| is_moving(cat) && cat.name != own)
-    {
-        destinations.push(
-            draft.name[..]
-                .iter()
-                .cloned()
-                .chain(cat.name[depth..].iter().cloned())
-                .collect(),
-        );
-    }
-    classes.retain(|cat| {
-        !is_empty_category_parent(cat) || is_moving(cat) || !destinations.contains(&cat.name)
-    });
 
     if appending {
         // Upstream's idless branch: the submitted class is appended, never
@@ -1715,13 +1633,11 @@ pub fn apply_category_update(
                 }
             }
         }
-        match score {
-            Some(value) => {
-                cat.extra_data.insert("score".into(), json!(value));
-            }
-            None => {
-                cat.extra_data.remove("score");
-            }
+        // Upstream submits a fresh `data` object containing only color and
+        // score. Unlike rule objects, unknown data fields do not survive.
+        cat.extra_data.clear();
+        if let Some(value) = score {
+            cat.extra_data.insert("score".into(), json!(value));
         }
     }
 
@@ -1729,7 +1645,10 @@ pub fn apply_category_update(
     // prefix, never same-length siblings (#702).
     if own != draft.name {
         for child in classes.iter_mut() {
-            if child.name.len() > depth && path_starts_with(&child.name, &own) {
+            if child.id != edited_id
+                && child.name.len() > depth
+                && path_starts_with(&child.name, &own)
+            {
                 let tail = child.name[depth..].to_vec();
                 child.name = draft.name.iter().cloned().chain(tail).collect();
             }
@@ -3226,7 +3145,7 @@ mod tests {
     }
 
     #[test]
-    fn regex_update_normalizes_fields_and_preserves_unknown_rule_data() {
+    fn regex_update_normalizes_rule_fields_but_replaces_data() {
         let mut work = catpath(&["Work"]);
         work.extra_rule.insert("weight".into(), json!(8));
         work.extra_rule.insert("custom".into(), json!("keep"));
@@ -3254,7 +3173,7 @@ mod tests {
         );
         assert_eq!(work.extra_rule["custom"], json!("keep"));
         assert_eq!(work.score(), Some(&json!("1,5")));
-        assert_eq!(work.extra_data["private"], json!(true));
+        assert!(!work.extra_data.contains_key("private"));
         assert_eq!(work.color.as_deref(), Some("#123456"));
     }
 
@@ -3323,7 +3242,7 @@ mod tests {
         assert!(classes[0].rule_none);
         assert!(classes[0].extra_rule.is_empty());
         assert!(!classes[0].extra_data.contains_key("score"));
-        assert_eq!(classes[0].extra_data["private"], json!(true));
+        assert!(!classes[0].extra_data.contains_key("private"));
         assert_eq!(classes[0].to_json()["rule"], json!({"type":"none"}));
     }
 
@@ -3382,7 +3301,7 @@ mod tests {
     }
 
     #[test]
-    fn descendant_destination_collision_is_rejected() {
+    fn moving_into_an_existing_subtree_duplicate_is_allowed_like_upstream() {
         let mut classes = vec![
             catpath(&["Work"]),
             catpath(&["Work", "Programming"]),
@@ -3390,18 +3309,18 @@ mod tests {
         ];
         super::assign_ids(&mut classes);
         let key = classes[0].id;
-        let err = super::apply_category_update(&mut classes, key, &draft_for(&["Office"]));
+        super::apply_category_update(&mut classes, key, &draft_for(&["Office"])).unwrap();
         assert_eq!(
-            err,
-            Err(super::CategoryUpdateError::NameCollision {
-                path: vec!["Office".into(), "Programming".into()],
-                descendant: true,
-            })
+            classes
+                .iter()
+                .filter(|cat| cat.name == ["Office", "Programming"])
+                .count(),
+            2
         );
     }
 
     #[test]
-    fn generated_empty_parent_at_destination_is_replaced() {
+    fn generated_parent_at_destination_is_not_specially_replaced_upstream() {
         let generated = super::generated_parent(&["Media".to_string()]);
         assert!(super::is_empty_category_parent(&generated));
         let mut classes = vec![generated, catpath(&["Media", "Video"]), catpath(&["Work"])];
@@ -3410,44 +3329,48 @@ mod tests {
         super::apply_category_update(&mut classes, key, &draft_for(&["Media"])).unwrap();
         assert_eq!(
             classes.iter().filter(|cat| cat.name == ["Media"]).count(),
-            1
+            2
         );
         assert!(classes.iter().any(|cat| cat.name == ["Media", "Video"]));
     }
 
     #[test]
-    fn rule_less_parent_with_metadata_is_a_real_collision() {
-        let mut media = catpath(&["Media"]);
-        media.color = Some("#fff000".into());
-        let mut classes = vec![media, catpath(&["Work"])];
+    fn missing_numeric_category_id_is_the_only_parent_error() {
+        let mut classes = vec![catpath(&["Work"])];
         super::assign_ids(&mut classes);
-        let key = classes[1].id;
-        let err = super::apply_category_update(&mut classes, key, &draft_for(&["Media"]));
-        assert!(matches!(
-            err,
-            Err(super::CategoryUpdateError::NameCollision {
-                descendant: false,
-                ..
-            })
-        ));
+        assert_eq!(
+            super::apply_category_update(&mut classes, Some(99), &draft_for(&["Work"])),
+            Err(super::CategoryUpdateError::InvalidParent)
+        );
     }
 
     #[test]
-    fn nonexistent_or_self_nested_parent_is_rejected() {
-        let mut base = vec![catpath(&["Work"])];
-        super::assign_ids(&mut base);
-        let key = base[0].id;
-        let classes = base;
-        let mut moved = classes.clone();
-        assert_eq!(
-            super::apply_category_update(&mut moved, key, &draft_for(&["New parent", "Work"])),
-            Err(super::CategoryUpdateError::InvalidParent)
-        );
-        let mut nested = classes;
-        assert_eq!(
-            super::apply_category_update(&mut nested, key, &draft_for(&["Work", "Child"])),
-            Err(super::CategoryUpdateError::InvalidParent)
-        );
+    fn upstream_update_allows_self_nested_and_duplicate_names() {
+        let mut classes = vec![catpath(&["Work"])];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
+        super::apply_category_update(&mut classes, key, &draft_for(&["Work", "Child"])).unwrap();
+        assert_eq!(classes[0].name, vec!["Work", "Child"]);
+
+        let mut classes = vec![catpath(&["Work"]), catpath(&["Office"])];
+        super::assign_ids(&mut classes);
+        let office = classes[1].id;
+        super::apply_category_update(&mut classes, office, &draft_for(&["Work"])).unwrap();
+        assert_eq!(classes[0].name, vec!["Work"]);
+        assert_eq!(classes[1].name, vec!["Work"]);
+    }
+
+    #[test]
+    fn upstream_submit_replaces_data_and_drops_unknown_data_fields() {
+        let mut work = catpath(&["Work"]);
+        work.rule_none = false;
+        work.regex = "code".into();
+        work.extra_data.insert("private".into(), json!(true));
+        let mut classes = vec![work];
+        super::assign_ids(&mut classes);
+        let key = classes[0].id;
+        super::apply_category_update(&mut classes, key, &draft_for(&["Work"])).unwrap();
+        assert!(!classes[0].extra_data.contains_key("private"));
     }
 
     #[test]

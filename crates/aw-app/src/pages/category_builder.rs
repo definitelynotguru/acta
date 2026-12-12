@@ -643,7 +643,6 @@ fn submit_create_rule(s: &mut AppState) {
     let Some(id) = s.pages.category_builder.editor.editing else {
         return;
     };
-    let locale = crate::effective_locale(s);
     let server = effective_classes(s);
     let editor = &mut s.pages.category_builder.editor;
     editor.ensure_loaded(server);
@@ -664,14 +663,6 @@ fn submit_create_rule(s: &mut AppState) {
         }
         Some(Err(CategoryUpdateError::InvalidParent)) => {
             editor.status = "Invalid parent category".into();
-            return;
-        }
-        Some(Err(CategoryUpdateError::NameCollision { path, descendant })) => {
-            editor.status = if descendant {
-                format!("A descendant would collide with {}", path.join(" > "))
-            } else {
-                crate::i18n::tr(&locale, "ui.categoryEditor.nameTaken").into()
-            };
             return;
         }
     }
