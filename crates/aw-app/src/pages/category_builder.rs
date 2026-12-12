@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::theme::awtype as type_;
 use rune::{Cursor, Cx, El, Latest, TextEdit, Tx, col, el, row, spacer, text};
 use rune_kit::{
-    ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
+    ControlSize, DateField, DateFieldState, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
 };
 use serde_json::json;
@@ -949,7 +949,8 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     any.then_some(root)
 }
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let browser_locale = cx.locale().unwrap_or("").to_string();
     let locale = crate::effective_locale(s);
     let locale = locale.as_str();
     let tr = |key: &'static str| crate::i18n::tr(locale, key);
@@ -1287,7 +1288,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         DateField::new(&st.startdate)
                             .key("category-builder-start-date")
                             .label(tr("query.start"))
-                            .date_order(DateOrder::Dmy)
+                            .locale(&browser_locale)
                             .width(Some(330.0))
                             .height(38.0)
                             .on_edit(|s: &mut AppState| &mut s.pages.category_builder.startdate)
@@ -1308,7 +1309,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         DateField::new(&st.stopdate)
                             .key("category-builder-stop-date")
                             .label(tr("query.end"))
-                            .date_order(DateOrder::Dmy)
+                            .locale(&browser_locale)
                             .width(Some(330.0))
                             .height(38.0)
                             .on_edit(|s: &mut AppState| &mut s.pages.category_builder.stopdate)

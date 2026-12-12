@@ -7,8 +7,8 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
 use rune::{Cx, El, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 use rune_kit::{
-    ControlSize, DateField, DateFieldState, DateOrder, DateValue, Kit, Select, SelectAppearance,
-    SelectOption, SelectState,
+    ControlSize, DateField, DateFieldState, DateValue, Kit, Select, SelectAppearance, SelectOption,
+    SelectState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2256,8 +2256,9 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    // The oracle captures Chromium's day-first `<input type=date>` presentation.
-    let date_order = DateOrder::Dmy;
+    // Browser date inputs follow the host browser/system locale rather than the
+    // user-selected ActivityWatch interface language.
+    let browser_locale = cx.locale().unwrap_or("").to_string();
     let viewport_width = cx.window_size().0;
     let locale = crate::effective_locale(s);
     load_saved_queries_if_needed(s);
@@ -2459,7 +2460,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         DateField::new(&state.startdate)
                             .key("query-start-date")
                             .label(crate::i18n::tr(&locale, "query.start"))
-                            .date_order(date_order)
+                            .locale(&browser_locale)
                             .width(Some(540.0))
                             .height(38.0)
                             .max(today)
@@ -2476,7 +2477,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         DateField::new(&state.enddate)
                             .key("query-end-date")
                             .label(crate::i18n::tr(&locale, "query.end"))
-                            .date_order(date_order)
+                            .locale(&browser_locale)
                             .width(Some(540.0))
                             .height(38.0)
                             .max(tomorrow)
@@ -3211,6 +3212,35 @@ mod tests {
 
         assert!(s.pages.query.saved_query_pending);
     }
+    #[test]
+    fn query_date_fields_follow_system_browser_locale_order() {
+        fn mount(language: &str) -> rune::Runtime<AppState> {
+            let app = AppState::new("http://server".into());
+            let mut rt = rune::Runtime::new(
+                app,
+                |s: &AppState, cx: &mut Cx<AppState>| view(s, cx, crate::theme::theme(false)),
+                (1100.0, 900.0),
+                rune::Env::new(true, 1.0),
+            );
+            rt.set_languages([language]);
+            rt.frame(0.0);
+            rt.frame(0.016);
+            rt
+        }
+        fn x(rt: &rune::Runtime<AppState>, key: &str) -> f32 {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .rect[0]
+        }
+
+        let us = mount("en-US");
+        assert!(x(&us, "query-start-date-month") < x(&us, "query-start-date-day"));
+        let gb = mount("en-GB");
+        assert!(x(&gb, "query-start-date-day") < x(&gb, "query-start-date-month"));
+    }
+
     #[test]
     fn delete_query_modal_outside_click_cancels_like_upstream() {
         let mut app = AppState::new("http://server".into());

@@ -3,7 +3,7 @@ use chrono::Local;
 use rune::tok::TextStyle;
 use rune::{Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, hairline, row, text, text_input};
 use rune_kit::{
-    ControlSize, DateField, DateFieldState, DateOrder, Kit, Select, SelectAppearance, SelectOption,
+    ControlSize, DateField, DateFieldState, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
 };
 use serde_json::{Value, json};
@@ -656,9 +656,9 @@ pub fn ordered_hostnames(core: &crate::model::CoreData) -> Vec<String> {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
-    // The oracle captures Chromium's day-first `<input type=date>` presentation.
-    let date_order = DateOrder::Dmy;
-    let _ = cx;
+    // Browser date inputs follow the host browser/system locale rather than the
+    // user-selected ActivityWatch interface language.
+    let browser_locale = cx.locale().unwrap_or("").to_string();
     let locale = crate::effective_locale(s);
     let state = &s.pages.search;
     let mut hosts = s.core_ready().map(ordered_hostnames).unwrap_or_default();
@@ -826,7 +826,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             DateField::new(&state.startdate)
                                 .key("search-start-date")
                                 .label(crate::i18n::tr(&locale, "query.start"))
-                                .date_order(date_order)
+                                .locale(&browser_locale)
                                 .width(Some(330.0))
                                 .height(38.0)
                                 .on_edit(|s: &mut AppState| &mut s.pages.search.startdate)
@@ -842,7 +842,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             DateField::new(&state.enddate)
                                 .key("search-end-date")
                                 .label(crate::i18n::tr(&locale, "query.end"))
-                                .date_order(date_order)
+                                .locale(&browser_locale)
                                 .width(Some(330.0))
                                 .height(38.0)
                                 .on_edit(|s: &mut AppState| &mut s.pages.search.enddate)
