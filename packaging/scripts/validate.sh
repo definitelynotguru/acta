@@ -70,7 +70,7 @@ fi
 
 if command -v shellcheck >/dev/null 2>&1; then
     while IFS= read -r -d '' script; do
-        shellcheck "$script"
+        shellcheck -x -e SC1091 "$script"
     done < <(find "$PACKAGING_DIR/scripts" "$PACKAGING_DIR/tests" -type f -name '*.sh' -print0)
 else
     echo "note: shellcheck not installed; bash -n and manual inspection were used" >&2

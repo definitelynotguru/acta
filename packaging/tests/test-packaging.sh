@@ -287,7 +287,7 @@ if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --output "$TMP_ROOT/orphan.json" >/dev/null 2>&1; then
     fail "updater manifest accepted an orphan .sig without artifact bytes"
 fi
-rm -f "$BAD_UPDATER_FIXTURES"/*
+rm -f "${BAD_UPDATER_FIXTURES:?}"/*
 printf 'not a macOS app tarball\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.dmg"
 printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-darwin-aarch64.dmg.sig"
 if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
@@ -296,7 +296,7 @@ if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
     --output "$TMP_ROOT/wrong-family.json" >/dev/null 2>&1; then
     fail "updater manifest accepted a macOS .dmg as an updater artifact"
 fi
-rm -f "$BAD_UPDATER_FIXTURES"/*
+rm -f "${BAD_UPDATER_FIXTURES:?}"/*
 : > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb"
 printf 'fixture-signature\n' > "$BAD_UPDATER_FIXTURES/activitywatch-rune-0.14.0b5-linux-x86_64-deb.deb.sig"
 if python3 "$PACKAGING_DIR/scripts/generate_update_manifest.py" \
@@ -484,9 +484,9 @@ AW_REQUIRE_UPDATER_ARTIFACT=1 \
 MAC_UPDATER="$AW_DIST_DIR/updater/activitywatch-rune-0.14.0b5-darwin-aarch64.app.tar.gz"
 assert_file "$MAC_UPDATER"
 assert_file "$MAC_UPDATER.sig"
-tar -tzf "$MAC_UPDATER" | grep -q '^Acta.app/Contents/MacOS/aw-app$' \
+grep -q '^Acta.app/Contents/MacOS/aw-app$' <<< "$(tar -tzf "$MAC_UPDATER")" \
     || fail "macOS updater archive lacks Acta.app/Contents/MacOS/aw-app"
-tar -tzf "$MAC_UPDATER" | grep -q '^Acta.app/Contents/MacOS/aw-modules/aw-watcher-window$' \
+grep -q '^Acta.app/Contents/MacOS/aw-modules/aw-watcher-window$' <<< "$(tar -tzf "$MAC_UPDATER")" \
     || fail "macOS updater archive lacks the window watcher"
 python3 "$PACKAGING_DIR/scripts/updater_signing.py" validate-signature \
     "$MAC_UPDATER.sig" --version 0.14.0-beta.5 --require-signed-version >/dev/null

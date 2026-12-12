@@ -83,7 +83,7 @@ sign_macho_tree() {
     local adhoc="$2"
     local candidate
     while IFS= read -r -d '' candidate; do
-        if file -b "$candidate" | grep -q 'Mach-O'; then
+        if grep -q 'Mach-O' <<< "$(file -b "$candidate")"; then
             if [[ "$adhoc" == "1" ]]; then
                 codesign --force --sign - "$candidate"
             else
