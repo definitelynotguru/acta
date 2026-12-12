@@ -538,35 +538,17 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some((_bucket_id, count, recent)) = s.pages.bucket_detail.detail_loader.take() {
+    if let Some((_bucket_id, count)) = s.pages.bucket_detail.detail_loader.take() {
         let state = &mut s.pages.bucket_detail;
         state.eventcount = count;
-        state.recent_events = recent;
         tx.instant();
         changed = true;
     }
-    if let Some((bucket_id, start_ms, end_ms, request_serial, preserve_rows, result)) =
-        s.pages.bucket_detail.range_loader.take()
+    if let Some(answer) = s.pages.bucket_detail.range_loader.take()
+        && crate::pages::bucket_detail::apply_range_answer(&mut s.pages.bucket_detail, answer)
     {
-        let state = &mut s.pages.bucket_detail;
-        if request_serial == state.events_request_serial.get() {
-            match result {
-                Ok(events) => {
-                    state.range_events = events;
-                    state.range_events_failed = false;
-                }
-                Err(err) => {
-                    log::warn!("bucket range events for {bucket_id}: {err}");
-                    if !preserve_rows {
-                        state.range_events.clear();
-                        state.range_events_failed = true;
-                    }
-                }
-            }
-            state.range_events_key = Some((bucket_id, start_ms, end_ms));
-            tx.instant();
-            changed = true;
-        }
+        tx.instant();
+        changed = true;
     }
     if let Some((event_id, result)) = s.pages.bucket_detail.edit_load_loader.take() {
         let state = &mut s.pages.bucket_detail;

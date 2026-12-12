@@ -95,6 +95,19 @@ impl event_editor_datetime::EditorDateTimeDraft for EditDraft {
     }
 }
 
+pub(crate) struct BucketRangeAnswer {
+    pub bucket_id: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub request_serial: u64,
+    pub preserve_rows: bool,
+    pub exact: Result<Vec<Event>, String>,
+    /// Recent-events fallback requested only after the exact range returned no
+    /// events. Upstream treats this as one logical events request: a fallback
+    /// failure means no exact empty result is published over retained rows.
+    pub fallback: Option<Result<Vec<Event>, String>>,
+}
+
 #[derive(Clone)]
 pub(crate) enum BucketMutationSuccess {
     Save(Event),
@@ -115,10 +128,11 @@ pub struct State {
     /// bucket/range so stale answers cannot be applied to a newer selection.
     pub range_events: Vec<Event>,
     pub range_events_key: Option<(String, i64, i64)>,
+    pub fallback_events_key: Option<(String, i64, i64)>,
     pub range_events_failed: bool,
     pub events_request_serial: Cell<u64>,
-    pub detail_loader: Latest<(String, Option<i64>, Vec<Event>)>,
-    pub range_loader: Latest<(String, i64, i64, u64, bool, Result<Vec<Event>, String>)>,
+    pub detail_loader: Latest<(String, Option<i64>)>,
+    pub range_loader: Latest<BucketRangeAnswer>,
     pub edit_load_loader: Latest<(i64, Result<Option<Event>, String>)>,
     pub edit_mutation_loader: Latest<(String, bool, Result<BucketMutationSuccess, String>)>,
     pub edit_loading: bool,
@@ -156,6 +170,7 @@ impl Default for State {
             recent_events: Vec::new(),
             range_events: Vec::new(),
             range_events_key: None,
+            fallback_events_key: None,
             range_events_failed: false,
             events_request_serial: Cell::new(0),
             detail_loader: Latest::default(),
@@ -208,6 +223,7 @@ impl State {
         self.edit_mutation_loader.cancel();
         self.range_events.clear();
         self.range_events_key = None;
+        self.fallback_events_key = None;
         self.range_events_failed = false;
     }
 }
@@ -239,10 +255,15 @@ fn begin_range_request(state: &mut State) {
     state.limit = PAGE_SIZE;
     state.range_events.clear();
     state.range_events_key = None;
+    state.fallback_events_key = None;
     state.range_events_failed = false;
 }
 
 fn request_range_events(s: &mut AppState, bucket_id: &str, preserve_rows: bool) {
+    let has_data = s
+        .core_ready()
+        .and_then(|core| core.buckets.get(bucket_id))
+        .is_some_and(|bucket| bucket.metadata.end.is_some());
     if !preserve_rows {
         begin_range_request(&mut s.pages.bucket_detail);
     }
@@ -256,21 +277,70 @@ fn request_range_events(s: &mut AppState, bucket_id: &str, preserve_rows: bool) 
     state.range_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), selection),
         move |(server_url, bucket_id, selection)| {
-            let result = util::events_in_range(&server_url, &bucket_id, selection.0, selection.1)
+            let exact = util::events_in_range(&server_url, &bucket_id, selection.0, selection.1)
                 .map(|mut events| {
                     events.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
                     events
                 });
-            (
-                key.0.clone(),
-                key.1,
-                key.2,
+            let fallback = match &exact {
+                Ok(events) if events.is_empty() && has_data => {
+                    Some(util::recent_events(&server_url, &bucket_id))
+                }
+                _ => None,
+            };
+            BucketRangeAnswer {
+                bucket_id: key.0.clone(),
+                start_ms: key.1,
+                end_ms: key.2,
                 request_serial,
                 preserve_rows,
-                result,
-            )
+                exact,
+                fallback,
+            }
         },
     );
+}
+
+/// Apply one logical upstream `getEvents` answer atomically. The recent-events
+/// fallback is part of the same request: when it fails, rows retained by a
+/// same-range deletion refresh stay visible instead of being replaced by the
+/// empty exact-range result.
+pub(crate) fn apply_range_answer(state: &mut State, answer: BucketRangeAnswer) -> bool {
+    if answer.request_serial != state.events_request_serial.get() {
+        return false;
+    }
+    let key = (answer.bucket_id, answer.start_ms, answer.end_ms);
+    match answer.exact {
+        Ok(exact_events) => {
+            state.range_events_failed = false;
+            match answer.fallback {
+                Some(Ok(recent_events)) if !recent_events.is_empty() => {
+                    state.range_events = exact_events;
+                    state.recent_events = recent_events;
+                    state.fallback_events_key = Some(key.clone());
+                }
+                Some(Ok(_)) | None => {
+                    state.range_events = exact_events;
+                    state.fallback_events_key = None;
+                }
+                Some(Err(err)) => {
+                    log::warn!("bucket recent-events fallback for {}: {err}", key.0);
+                    if !answer.preserve_rows {
+                        state.range_events.clear();
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            log::warn!("bucket range events for {}: {err}", key.0);
+            if !answer.preserve_rows {
+                state.range_events.clear();
+                state.range_events_failed = true;
+            }
+        }
+    }
+    state.range_events_key = Some(key);
+    true
 }
 
 fn load_range_events(s: &mut AppState, bucket_id: &str) {
@@ -287,8 +357,7 @@ fn request_detail_snapshot(s: &mut AppState, bucket_id: &str) {
         (server_url, bucket_id.to_string()),
         |(server_url, bucket_id)| {
             let count = util::count_events(&server_url, &bucket_id).ok();
-            let recent = util::recent_events(&server_url, &bucket_id).unwrap_or_default();
-            (bucket_id, count, recent)
+            (bucket_id, count)
         },
     );
 }
@@ -2135,21 +2204,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Upstream gates the recent-events fallback solely on the bucket metadata's
     // last-event timestamp (`this.bucket.metadata && this.bucket.metadata.end`).
     let has_data = bucket.metadata.end.is_some();
-    let showing_fallback = exact_events_available && in_range.is_empty() && has_data;
+    let showing_fallback = exact_events_available
+        && in_range.is_empty()
+        && has_data
+        && state.fallback_events_key.as_ref() == Some(&exact_key)
+        && !state.recent_events.is_empty();
     let events: Vec<Event> = if showing_fallback {
-        if !state.recent_events.is_empty() {
-            state.recent_events.clone()
-        } else if !state.detail_loader.is_busy() {
-            // Without a navigation prefetch (fixture scenes, deep links) the
-            // day-range events are the best local approximation of the bucket's
-            // most recent events.
-            day_events.iter().take(100).cloned().collect()
-        } else {
-            // The exact range is empty, but the recent-events answer is still
-            // in flight. Upstream publishes only the complete fallback refresh;
-            // do not flash unrelated day rows in the meantime.
-            Vec::new()
-        }
+        state.recent_events.clone()
     } else {
         in_range
     };
@@ -2523,6 +2584,57 @@ mod tests {
         assert_eq!(state.limit, PAGE_SIZE);
         assert_eq!(state.range_events_key, None);
         assert!(!state.range_events_failed);
+    }
+
+    #[test]
+    fn fallback_failure_retains_rows_from_a_delete_refresh() {
+        let mut state = State::default();
+        let mut survivor = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        survivor.id = Some(4);
+        state.range_events.push(survivor.clone());
+        state.events_request_serial.set(2);
+
+        apply_range_answer(
+            &mut state,
+            BucketRangeAnswer {
+                bucket_id: "bucket".into(),
+                start_ms: 1,
+                end_ms: 2,
+                request_serial: 2,
+                preserve_rows: true,
+                exact: Ok(Vec::new()),
+                fallback: Some(Err("network".into())),
+            },
+        );
+
+        assert_eq!(state.range_events, vec![survivor]);
+        assert_eq!(state.fallback_events_key, None);
+        assert!(!state.range_events_failed);
+    }
+
+    #[test]
+    fn fallback_success_marks_recent_rows_for_the_exact_range() {
+        let mut state = State::default();
+        state.events_request_serial.set(2);
+        let mut recent = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        recent.id = Some(4);
+
+        apply_range_answer(
+            &mut state,
+            BucketRangeAnswer {
+                bucket_id: "bucket".into(),
+                start_ms: 1,
+                end_ms: 2,
+                request_serial: 2,
+                preserve_rows: false,
+                exact: Ok(Vec::new()),
+                fallback: Some(Ok(vec![recent.clone()])),
+            },
+        );
+
+        assert!(state.range_events.is_empty());
+        assert_eq!(state.recent_events, vec![recent]);
+        assert_eq!(state.fallback_events_key, Some(("bucket".into(), 1, 2)));
     }
 
     #[test]
