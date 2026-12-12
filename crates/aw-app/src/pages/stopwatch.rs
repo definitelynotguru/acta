@@ -772,7 +772,7 @@ fn editor_modal(
         crate::i18n::tr(locale, "ui.eventEditor.start"),
         EditorDateTimeField::Start,
         &draft.start,
-        false,
+        busy,
         t,
         editor_datetime_action,
     ));
@@ -781,7 +781,7 @@ fn editor_modal(
         crate::i18n::tr(locale, "ui.eventEditor.end"),
         EditorDateTimeField::End,
         &draft.end,
-        false,
+        busy,
         t,
         editor_datetime_action,
     ));
@@ -1676,6 +1676,12 @@ mod tests {
             .expect("busy checkbox");
         assert!(checkbox.disabled);
         assert!(!checkbox.focusable);
+        let datetime = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("stopwatch-edit-start-datetime-input"))
+            .expect("busy datetime input");
+        assert!(datetime.disabled);
     }
 
     #[test]

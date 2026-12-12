@@ -632,6 +632,7 @@ pub(crate) fn datetime_input_row(
         .role("textbox")
         .label(label)
         .focusable(!busy)
+        .disabled(busy)
         .cursor(if busy {
             Cursor::Default
         } else {
