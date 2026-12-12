@@ -425,29 +425,41 @@ fn editor_button(
     key: &'static str,
     label: impl Into<String>,
     fill: Option<Color>,
+    enabled: bool,
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
-    el().key(key)
+    let mut button = el()
+        .key(key)
         .role("button")
         .label(label.clone())
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
+        .focusable(enabled)
+        .disabled(!enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
         .px(12.0)
         .py(6.0)
         .radius(4.0)
         .fill(fill.unwrap_or(t.surface))
-        .hover_fill(t.surface_muted)
+        .opacity(if enabled { 1.0 } else { 0.65 })
         .border(1.0, t.border)
         .child(text(label).font(type_::body()).color(if fill.is_some() {
             Color::WHITE
         } else {
             t.text
-        }))
-        .on_press(on_press)
+        }));
+    if enabled {
+        button = button
+            .focus_on_press()
+            .press_on_return()
+            .hover_fill(t.surface_muted)
+            .on_press(on_press);
+    }
+    button
 }
 
 fn timeline_editor_modal(
@@ -691,6 +703,7 @@ fn timeline_editor_modal(
             "timeline-event-delete",
             format!("✕ {}", crate::i18n::tr(locale, "common.delete")),
             Some(t.danger),
+            !busy,
             t,
             |s, _tx| {
                 if s.pages.timeline.edit_busy {
@@ -717,6 +730,7 @@ fn timeline_editor_modal(
                         "timeline-event-cancel",
                         format!("✕ {}", crate::i18n::tr(locale, "common.cancel")),
                         None,
+                        !busy,
                         t,
                         |s, _tx| {
                             if !s.pages.timeline.edit_busy {
@@ -731,6 +745,7 @@ fn timeline_editor_modal(
                     "timeline-event-save",
                     format!("▣ {}", crate::i18n::tr(locale, "common.save")),
                     Some(t.primary),
+                    !busy,
                     t,
                     |s, _tx| {
                         if s.pages.timeline.edit_busy {
@@ -3802,5 +3817,12 @@ mod tests {
             .expect("busy checkbox");
         assert!(checkbox.disabled);
         assert!(!checkbox.focusable);
+        let save = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("timeline-event-save"))
+            .expect("busy save button");
+        assert!(save.disabled);
+        assert!(!save.focusable);
     }
 }
