@@ -2065,6 +2065,17 @@ mod api_tests {
         assert_eq!(response.into_string().unwrap(), "console.log(1)\n");
 
         let response = client
+            .head("/pages/registered/app.js")
+            .header(Header::new("Host", "127.0.0.1:5600"))
+            .dispatch();
+        assert_eq!(response.status(), Status::Ok);
+        assert_eq!(
+            response.headers().get_one("Content-Type"),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert!(response.into_bytes().map_or(true, |body| body.is_empty()));
+
+        let response = client
             .get("/pages/registered/app.js")
             .header(Header::new("Host", "127.0.0.1:5600"))
             .header(Header::new("Range", "bytes=0-6"))
