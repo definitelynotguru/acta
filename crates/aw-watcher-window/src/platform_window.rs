@@ -439,60 +439,214 @@ pub fn get_current_window(_strategy: &str) -> WindowProbeResult {
     linux_x11::current_window()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn get_current_window(_strategy: &str) -> WindowProbeResult {
-    use active_win_pos_rs::get_active_window;
+fn windows_executable_basename(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::ffi::c_void;
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn GetForegroundWindow() -> *mut c_void;
+fn is_windows_frame_host(app: &str) -> bool {
+    app.eq_ignore_ascii_case("applicationframehost.exe")
+}
+
+#[cfg(target_os = "windows")]
+mod windows_backend {
+    use super::{
+        Map, Value, WindowProbeResult, is_windows_frame_host, windows_executable_basename,
+    };
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::ProcessStatus::K32GetModuleFileNameExW;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId,
+    };
+
+    fn wide_string(units: &[u16]) -> String {
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    }
+
+    fn process_id(hwnd: HWND) -> u32 {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        pid
+    }
+
+    fn process_path(hwnd: HWND) -> Option<String> {
+        let pid = process_id(hwnd);
+        if pid == 0 {
+            return None;
         }
-        // hwnd 0 means no foreground window (UAC prompt, lock screen, secure
-        // desktop). Upstream returns None and skips the poll entirely; the
-        // active-win-pos-rs dependency instead collapses that into an error.
-        if unsafe { GetForegroundWindow() }.is_null() {
-            return Ok(None);
+        // Upstream uses PROCESS_QUERY_INFORMATION (0x0400), not the newer
+        // limited-information right, so elevated-process failure behavior is the
+        // same before the executable-name fallback is consulted.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        let mut buffer = vec![0u16; 32_768];
+        let len = unsafe {
+            K32GetModuleFileNameExW(
+                process,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+            )
+        };
+        unsafe { CloseHandle(process) };
+        if len == 0 {
+            None
+        } else {
+            Some(wide_string(&buffer[..len as usize]))
         }
     }
 
-    let window = get_active_window().map_err(|()| {
-        WindowProbeError::transient("failed to get active window through active-win-pos-rs")
-    })?;
-    let mut result = Map::new();
-    // Upstream reports the executable basename, not the version-resource
-    // display name. active-win-pos-rs already resolves the hosted process for
-    // UWP frame windows, after which process_path is the correct source.
-    #[cfg(target_os = "windows")]
-    let app = window
-        .process_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(if window.app_name.is_empty() {
-            "unknown"
+    fn app_name_direct(hwnd: HWND) -> Option<String> {
+        process_path(hwnd).map(|path| windows_executable_basename(&path).to_string())
+    }
+
+    /// Behavior-level replacement for upstream's WMI executable-name fallback.
+    /// The process snapshot exposes the same image basename for elevated
+    /// processes without requiring COM/WMI initialization in the polling loop.
+    fn app_name_fallback(hwnd: HWND) -> Option<String> {
+        let pid = process_id(hwnd);
+        if pid == 0 {
+            return None;
+        }
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+            loop {
+                if entry.th32ProcessID == pid {
+                    found = Some(wide_string(&entry.szExeFile));
+                    break;
+                }
+                if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snapshot) };
+        found
+    }
+
+    struct UwpEnumState {
+        host_pid: u32,
+        child: HWND,
+    }
+
+    unsafe extern "system" fn collect_uwp_child(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let state = unsafe { &mut *(lparam as *mut UwpEnumState) };
+        if process_id(hwnd) != state.host_pid {
+            state.child = hwnd;
+            0
         } else {
-            &window.app_name
-        })
-        .to_string();
-    #[cfg(not(target_os = "windows"))]
-    let app = if window.app_name.is_empty() {
-        "unknown".to_string()
-    } else {
-        window.app_name
-    };
-    // win32gui.GetWindowText returns an empty string for a real empty title,
-    // while upstream converts a failed/missing title to "unknown". The Rust
-    // dependency collapses those cases, so preserve the title as reported.
-    let title = window.title;
-    result.insert("app".into(), Value::String(app));
-    result.insert("title".into(), Value::String(title));
-    Ok(Some(result))
+            1
+        }
+    }
+
+    fn uwp_app_window(hwnd: HWND) -> Option<HWND> {
+        let mut state = UwpEnumState {
+            host_pid: process_id(hwnd),
+            child: std::ptr::null_mut(),
+        };
+        unsafe {
+            EnumChildWindows(
+                hwnd,
+                Some(collect_uwp_child),
+                &mut state as *mut UwpEnumState as LPARAM,
+            )
+        };
+        (!state.child.is_null()).then_some(state.child)
+    }
+
+    fn window_title(hwnd: HWND) -> String {
+        let len = unsafe { GetWindowTextLengthW(hwnd) };
+        if len <= 0 {
+            return String::new();
+        }
+        // GetWindowTextW copies at most len+1 UTF-16 units. This avoids the
+        // active-win-pos-rs fixed 255-unit cap while preserving an actually
+        // empty title as empty rather than upstream's missing-title unknown.
+        let mut buffer = vec![0u16; len as usize + 1];
+        let copied = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+        if copied <= 0 {
+            String::new()
+        } else {
+            wide_string(&buffer[..copied as usize])
+        }
+    }
+
+    pub fn current_window() -> WindowProbeResult {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return Ok(None);
+        }
+        let mut app = app_name_direct(hwnd).or_else(|| app_name_fallback(hwnd));
+        if app.as_deref().is_some_and(is_windows_frame_host) {
+            if let Some(child) = uwp_app_window(hwnd) {
+                if let Some(child_app) = app_name_direct(child) {
+                    app = Some(child_app);
+                }
+            }
+        }
+        let title = window_title(hwnd);
+        let mut result = Map::new();
+        result.insert(
+            "app".into(),
+            Value::String(app.unwrap_or_else(|| "unknown".into())),
+        );
+        result.insert("title".into(), Value::String(title));
+        Ok(Some(result))
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn get_current_window(_strategy: &str) -> WindowProbeResult {
+    windows_backend::current_window()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+pub fn get_current_window(_strategy: &str) -> WindowProbeResult {
+    Err(WindowProbeError::fatal(format!(
+        "Unknown platform: {}",
+        std::env::consts::OS
+    )))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_executable_basename_uses_native_separators() {
+        assert_eq!(
+            super::windows_executable_basename(r"C:\Apps\Sub Dir\Example.EXE"),
+            "Example.EXE"
+        );
+        assert_eq!(
+            super::windows_executable_basename(r"\\server\share\Tool.exe"),
+            "Tool.exe"
+        );
+        assert_eq!(super::windows_executable_basename("plain.exe"), "plain.exe");
+    }
+
+    #[test]
+    fn frame_host_match_is_ascii_case_insensitive() {
+        assert!(super::is_windows_frame_host("ApplicationFrameHost.exe"));
+        assert!(super::is_windows_frame_host("applicationframehost.exe"));
+        assert!(!super::is_windows_frame_host("explorer.exe"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn invalid_macos_strategy_is_an_error() {

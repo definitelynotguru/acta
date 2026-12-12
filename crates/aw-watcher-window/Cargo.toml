@@ -14,7 +14,13 @@ clap.workspace = true
 fancy-regex = "0.17"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-active-win-pos-rs.workspace = true
+windows-sys = { version = "0.60.0", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = "1.7"
