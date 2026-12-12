@@ -18,9 +18,7 @@ use crate::theme::AwTheme;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
-use productivity_ui::{
-    alert, button, field_label, input, outline_button, select_menu, small_heading,
-};
+use productivity_ui::{alert, button, input, outline_button, select_menu};
 
 const DEFAULT_PROMPT: &str = "Based on the following activity data, provide a concise summary of how I spent my time. Highlight the main activities, identify focus areas, and suggest any observations about productivity patterns.";
 
@@ -98,6 +96,17 @@ impl Default for State {
     }
 }
 
+fn form_legend(label: &'static str, t: AwTheme) -> El {
+    text(label)
+        .font(rune::tok::TextStyle {
+            weight: 700.0,
+            ..type_::BODY
+        })
+        .color(t.text)
+        .w_full()
+        .pb(7.0)
+}
+
 fn checkbox_line(
     key: &'static str,
     label: &'static str,
@@ -119,7 +128,7 @@ fn checkbox_line(
         .focus_on_press()
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
-        .size(13.0, 13.0)
+        .size(16.0, 16.0)
         .radius(2.0)
         .border(1.0, if checked { t.primary } else { t.border })
         .fill(if checked { t.primary } else { t.surface })
@@ -747,10 +756,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .collect();
 
     let mut page = page_card("page-ai_summary", t)
-        .child(page_title(
-            crate::i18n::tr(&locale, "ui.aiSummary.title"),
-            t,
-        ))
+        .child(page_title(crate::i18n::tr(&locale, "ui.aiSummary.title"), t).mb(16.0))
         .child(alert(
             "info",
             crate::i18n::tr(&locale, "ui.aiSummary.privacy"),
@@ -760,142 +766,160 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row()
                 .w_full()
                 .items_start()
-                .gap(24.0)
-                .mt(8.0)
+                .mb(16.0)
+                .gap(30.0)
                 .child(
                     col()
-                        .w(275.0)
-                        .gap(4.0)
-                        .child(small_heading(
+                        .w(343.33334)
+                        .pb(16.0)
+                        .gap(0.0)
+                        .child(form_legend(
                             crate::i18n::tr(&locale, "ui.aiSummary.host"),
                             t,
                         ))
-                        .child(select_menu(
-                            "ai-host-select",
-                            hosts
-                                .get(state.host_index)
-                                .or_else(|| hosts.first())
-                                .cloned()
-                                .unwrap_or_else(|| "none".into()),
-                            275.0,
-                            host_options,
-                            state.host_index.to_string(),
-                            t,
-                            |s: &mut AppState, picked, _tx| {
-                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
-                                {
-                                    let state = &mut s.pages.ai_summary;
-                                    state.host_index = index;
-                                    invalidate(state);
-                                    state.data_visible = false;
-                                    state.copied = false;
-                                }
-                            },
-                        )),
+                        .child(
+                            select_menu(
+                                "ai-host-select",
+                                hosts
+                                    .get(state.host_index)
+                                    .or_else(|| hosts.first())
+                                    .cloned()
+                                    .unwrap_or_else(|| "none".into()),
+                                343.33334,
+                                host_options,
+                                state.host_index.to_string(),
+                                t,
+                                |s: &mut AppState, picked, _tx| {
+                                    if let Some(index) =
+                                        picked.and_then(|id| id.parse::<usize>().ok())
+                                    {
+                                        let state = &mut s.pages.ai_summary;
+                                        state.host_index = index;
+                                        invalidate(state);
+                                        state.data_visible = false;
+                                        state.copied = false;
+                                    }
+                                },
+                            )
+                            .h(38.0)
+                            .px(12.0),
+                        ),
                 )
                 .child(
                     col()
-                        .w(275.0)
-                        .gap(4.0)
-                        .child(small_heading(
+                        .w(343.33334)
+                        .pb(16.0)
+                        .gap(0.0)
+                        .child(form_legend(
                             crate::i18n::tr(&locale, "ui.aiSummary.dateRange"),
                             t,
                         ))
-                        .child(select_menu(
-                            "ai-range-select",
-                            [
-                                crate::i18n::tr(&locale, "common.last7d"),
-                                crate::i18n::tr(&locale, "common.last30d"),
-                                crate::i18n::tr(&locale, "common.last90d"),
-                            ][state.date_range.min(2)],
-                            275.0,
-                            vec![
-                                ("0".into(), crate::i18n::tr(&locale, "common.last7d").into()),
-                                (
-                                    "1".into(),
-                                    crate::i18n::tr(&locale, "common.last30d").into(),
-                                ),
-                                (
-                                    "2".into(),
-                                    crate::i18n::tr(&locale, "common.last90d").into(),
-                                ),
-                            ],
-                            state.date_range.min(2).to_string(),
-                            t,
-                            |s: &mut AppState, picked, _tx| {
-                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
-                                {
-                                    let state = &mut s.pages.ai_summary;
-                                    state.date_range = index;
-                                    invalidate(state);
-                                    state.data_visible = false;
-                                    state.copied = false;
-                                }
-                            },
-                        )),
+                        .child(
+                            select_menu(
+                                "ai-range-select",
+                                [
+                                    crate::i18n::tr(&locale, "common.last7d"),
+                                    crate::i18n::tr(&locale, "common.last30d"),
+                                    crate::i18n::tr(&locale, "common.last90d"),
+                                ][state.date_range.min(2)],
+                                343.33334,
+                                vec![
+                                    ("0".into(), crate::i18n::tr(&locale, "common.last7d").into()),
+                                    (
+                                        "1".into(),
+                                        crate::i18n::tr(&locale, "common.last30d").into(),
+                                    ),
+                                    (
+                                        "2".into(),
+                                        crate::i18n::tr(&locale, "common.last90d").into(),
+                                    ),
+                                ],
+                                state.date_range.min(2).to_string(),
+                                t,
+                                |s: &mut AppState, picked, _tx| {
+                                    if let Some(index) =
+                                        picked.and_then(|id| id.parse::<usize>().ok())
+                                    {
+                                        let state = &mut s.pages.ai_summary;
+                                        state.date_range = index;
+                                        invalidate(state);
+                                        state.data_visible = false;
+                                        state.copied = false;
+                                    }
+                                },
+                            )
+                            .h(38.0)
+                            .px(12.0),
+                        ),
                 )
                 .child(
                     col()
-                        .w(275.0)
-                        .gap(4.0)
-                        .child(small_heading(
+                        .w(343.33334)
+                        .pb(16.0)
+                        .gap(0.0)
+                        .child(form_legend(
                             crate::i18n::tr(&locale, "ui.aiSummary.provider"),
                             t,
                         ))
-                        .child(select_menu(
-                            "ai-provider-select",
-                            if state.provider == 1 {
-                                "Anthropic"
-                            } else {
-                                "OpenAI"
-                            },
-                            275.0,
-                            vec![
-                                ("0".into(), "OpenAI".into()),
-                                ("1".into(), "Anthropic".into()),
-                            ],
-                            state.provider.min(1).to_string(),
-                            t,
-                            |s: &mut AppState, picked, _tx| {
-                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
-                                {
-                                    let state = &mut s.pages.ai_summary;
-                                    state.provider = index;
-                                    // Match upstream: switching provider replaces only
-                                    // empty or known-default model names, never a custom one.
-                                    let current = state.model.text.trim();
-                                    if current.is_empty()
-                                        || current == "gpt-4o-mini"
-                                        || current == "claude-haiku-4-5-20251001"
+                        .child(
+                            select_menu(
+                                "ai-provider-select",
+                                if state.provider == 1 {
+                                    "Anthropic"
+                                } else {
+                                    "OpenAI"
+                                },
+                                343.33334,
+                                vec![
+                                    ("0".into(), "OpenAI".into()),
+                                    ("1".into(), "Anthropic".into()),
+                                ],
+                                state.provider.min(1).to_string(),
+                                t,
+                                |s: &mut AppState, picked, _tx| {
+                                    if let Some(index) =
+                                        picked.and_then(|id| id.parse::<usize>().ok())
                                     {
-                                        state.model.replace_text(if index == 1 {
-                                            "claude-haiku-4-5-20251001"
-                                        } else {
-                                            "gpt-4o-mini"
-                                        });
+                                        let state = &mut s.pages.ai_summary;
+                                        state.provider = index;
+                                        // Match upstream: switching provider replaces only
+                                        // empty or known-default model names, never a custom one.
+                                        let current = state.model.text.trim();
+                                        if current.is_empty()
+                                            || current == "gpt-4o-mini"
+                                            || current == "claude-haiku-4-5-20251001"
+                                        {
+                                            state.model.replace_text(if index == 1 {
+                                                "claude-haiku-4-5-20251001"
+                                            } else {
+                                                "gpt-4o-mini"
+                                            });
+                                        }
+                                        persist_ai_config(index, &state.model.text);
+                                        invalidate(state);
+                                        state.data_visible = false;
+                                        state.copied = false;
                                     }
-                                    persist_ai_config(index, &state.model.text);
-                                    invalidate(state);
-                                    state.data_visible = false;
-                                    state.copied = false;
-                                }
-                            },
-                        )),
+                                },
+                            )
+                            .h(38.0)
+                            .px(12.0),
+                        ),
                 ),
         )
         .child(
             row()
                 .w_full()
                 .items_start()
-                .gap(24.0)
-                .mt(10.0)
+                .gap(30.0)
+                .mb(16.0)
                 .child(
                     col()
-                        .w(424.0)
-                        .gap(7.0)
-                        .child(field_label(
+                        .w(530.0)
+                        .pb(16.0)
+                        .gap(0.0)
+                        .child(form_legend(
                             crate::i18n::tr(&locale, "ui.aiSummary.apiKey"),
-                            None,
                             t,
                         ))
                         .child(
@@ -903,7 +927,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 "ai-api-key",
                                 &state.api_key,
                                 "sk-...",
-                                424.0,
+                                530.0,
                                 t,
                                 |s: &mut AppState| {
                                     invalidate(&mut s.pages.ai_summary);
@@ -917,18 +941,18 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 )
                 .child(
                     col()
-                        .w(424.0)
-                        .gap(7.0)
-                        .child(field_label(
+                        .w(530.0)
+                        .pb(16.0)
+                        .gap(0.0)
+                        .child(form_legend(
                             crate::i18n::tr(&locale, "ui.aiSummary.model"),
-                            None,
                             t,
                         ))
                         .child(input(
                             "ai-model",
                             &state.model,
                             "e.g. gpt-4o-mini",
-                            424.0,
+                            530.0,
                             t,
                             |s: &mut AppState| {
                                 invalidate(&mut s.pages.ai_summary);
@@ -946,20 +970,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             col()
                 .w_full()
-                .gap(7.0)
-                .mt(10.0)
-                .child(field_label(
+                .gap(0.0)
+                .mb(16.0)
+                .child(form_legend(
                     crate::i18n::tr(&locale, "ui.aiSummary.privacyTitle"),
-                    None,
                     t,
                 ))
                 .child(
                     col()
-                        .gap(4.0)
+                        .gap(0.0)
                         .child(
                             row()
                                 .center_y()
-                                .gap(7.0)
+                                .gap(8.0)
                                 .child(checkbox_line(
                                     "ai-exclude-uncat-box",
                                     crate::i18n::tr(&locale, "ui.aiSummary.excludeUncategorized"),
@@ -978,14 +1001,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         &locale,
                                         "ui.aiSummary.excludeUncategorized",
                                     ))
-                                    .font(type_::LABEL)
+                                    .font(type_::BODY)
                                     .color(t.text),
                                 ),
                         )
                         .child(
                             row()
                                 .center_y()
-                                .gap(7.0)
+                                .gap(8.0)
                                 .child(checkbox_line(
                                     "ai-exclude-private-box",
                                     crate::i18n::tr(&locale, "ui.aiSummary.excludePrivate"),
@@ -1001,7 +1024,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 ))
                                 .child(
                                     text(crate::i18n::tr(&locale, "ui.aiSummary.excludePrivate"))
-                                        .font(type_::LABEL)
+                                        .font(type_::BODY)
                                         .color(t.text),
                                 )
                                 .child(
@@ -1023,14 +1046,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                                 .join(", ")
                                         )
                                     })
-                                    .font(type_::LABEL)
+                                    .font(type_::BODY)
                                     .color(t.text_muted),
                                 ),
                         ),
                 )
                 .child(
                     text(crate::i18n::tr(&locale, "ui.aiSummary.browserPrivacyHelp"))
-                        .font(type_::SMALL)
+                        .font(rune::tok::TextStyle::new(14.0, 400.0).lh(21.0))
+                        .pt(4.0)
                         .color(t.text_muted)
                         .w_full()
                         .wrap(),
@@ -1039,11 +1063,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             col()
                 .w_full()
-                .gap(7.0)
-                .mt(10.0)
-                .child(field_label(
+                .gap(0.0)
+                .mb(16.0)
+                .child(form_legend(
                     crate::i18n::tr(&locale, "ui.aiSummary.prompt"),
-                    None,
                     t,
                 ))
                 .child(
@@ -1052,9 +1075,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .key("ai-prompt")
                         .role("textbox")
                         .label(crate::i18n::tr(&locale, "ui.aiSummary.prompt"))
-                        .w(872.0)
-                        .h(68.0)
-                        .px(10.0)
+                        .w(1090.0)
+                        .h(86.0)
+                        .px(12.0)
                         .py(6.0)
                         .fill(t.surface)
                         .border(1.0, t.border)
@@ -1070,19 +1093,22 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             row()
                 .gap(8.0)
-                .mt(12.0)
-                .child(button(
-                    "ai-generate",
-                    if loading {
-                        crate::i18n::tr(&locale, "ui.aiSummary.generating")
-                    } else {
-                        crate::i18n::tr(&locale, "ui.aiSummary.generate")
-                    },
-                    t.primary,
-                    has_key && !loading,
-                    t,
-                    |s: &mut AppState, _tx| generate(s),
-                ))
+                .child(
+                    button(
+                        "ai-generate",
+                        if loading {
+                            crate::i18n::tr(&locale, "ui.aiSummary.generating")
+                        } else {
+                            crate::i18n::tr(&locale, "ui.aiSummary.generate")
+                        },
+                        t.primary,
+                        has_key && !loading,
+                        t,
+                        |s: &mut AppState, _tx| generate(s),
+                    )
+                    .h(38.0)
+                    .px(12.0),
+                )
                 .child(if aggregated.is_empty() {
                     spacer().w(0.0).h(0.0)
                 } else {

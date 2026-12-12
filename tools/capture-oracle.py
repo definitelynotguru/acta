@@ -35,7 +35,12 @@ ROUTES = [
 OUT.mkdir(parents=True, exist_ok=True)
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=CHROME, headless=True)
-    context = browser.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=1)
+    # Rune headless captures on the macOS oracle VM are retina-scale (2x).
+    # Match that device pixel ratio so text rasterization and geometry are
+    # compared at the scale a desktop user actually sees. Set AW_ORACLE_SCALE=1
+    # when deliberately producing non-retina reference captures.
+    scale = float(os.environ.get("AW_ORACLE_SCALE", "2"))
+    context = browser.new_context(viewport={"width": 1280, "height": 900}, device_scale_factor=scale)
     page = context.new_page()
     for name, route in ROUTES:
         page.goto(f"{BASE}/{route}", wait_until="networkidle", timeout=20000)

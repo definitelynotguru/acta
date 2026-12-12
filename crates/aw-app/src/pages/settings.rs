@@ -111,7 +111,7 @@ fn row_layout(title: impl Into<String>, help: impl Into<String>, control: El, t:
         )
         .child(
             text(help.into())
-                .font(type_::LABEL)
+                .font(type_::SMALL)
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),
@@ -203,7 +203,7 @@ fn select_control(
             .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(30.0)
+            .h(31.0)
             .px(10.0)
             .center_y()
             .radius(4.0)
@@ -214,8 +214,8 @@ fn select_control(
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(text(current_label).font(type_::BODY).color(t.text))
-                    .child(text("⌄").font(type_::BODY).color(t.text_muted)),
+                    .child(text(current_label).font(type_::LABEL).color(t.text))
+                    .child(text("⌄").font(type_::LABEL).color(t.text_muted)),
             )
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 let st = &mut s.pages.settings;
@@ -268,11 +268,12 @@ fn select_control(
 fn input_frame(key: String, width: f32, t: AwTheme, inner: El) -> El {
     el().key(key)
         .w(width)
-        .px(7.0)
+        .px(8.0)
         .py(4.0)
         .radius(4.0)
         .fill(t.surface)
         .border(1.0, t.border)
+        .border_layout()
         .child(inner)
 }
 
@@ -292,7 +293,7 @@ fn text_setting(
         format!("in-{dom_key}"),
         width,
         t,
-        text_input(edit, type_::BODY)
+        text_input(edit, type_::LABEL)
             .color(t.text)
             .key(format!("field-{dom_key}"))
             .label(dom_key)
@@ -914,7 +915,7 @@ fn general_group(s: &AppState, t: AwTheme) -> El {
 
     let mut section = col()
         .w_full()
-        .gap(18.0)
+        .gap(20.0)
         .child(row_layout(
             crate::i18n::tr(&locale, "settings.language.title"),
             crate::i18n::tr(&locale, "settings.language.help"),
@@ -2397,7 +2398,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if !help.is_empty() {
         section = section.child(
             text(help)
-                .font(type_::LABEL)
+                .font(type_::SMALL)
                 .color(t.text_muted)
                 .w_full()
                 .wrap(),

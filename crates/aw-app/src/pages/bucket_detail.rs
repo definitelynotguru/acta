@@ -47,7 +47,7 @@ static SAVE: Icon = Icon::svg(
 const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
 /// EventList's 11pt fields use the browser's tighter normal line box rather
 /// than the app-wide 21px label token.
-const FIELD_TEXT: rune::tok::TextStyle = rune::tok::TextStyle::new(14.0, 400.0).lh(17.5);
+const FIELD_TEXT: rune::tok::TextStyle = rune::tok::TextStyle::new(14.6667, 400.0).lh(17.5);
 
 /// Bucket detail's `friendlytime` filter, including upstream's odd future
 /// fast path: a future timestamp is rendered as a negative second count rather
@@ -288,6 +288,7 @@ fn field_chip(glyph: &'static Icon, label: String, t: AwTheme) -> El {
         .radius(2.0)
         .fill(rgb(221, 221, 221))
         .border(1.0, rgb(204, 204, 204))
+        .border_layout()
         .child(icon(glyph, 11.0).color(t.text))
         .child(text(label).font(FIELD_TEXT).color(t.text))
 }
@@ -357,6 +358,8 @@ fn secondary_button(
         .radius(4.0)
         .fill(rgb(108, 117, 125))
         .hover_fill(rgb(90, 98, 104))
+        .border(1.0, rgb(108, 117, 125))
+        .border_layout()
         .child(text(label).font(type_::LABEL).color(Color::WHITE))
         .on_press(on_press)
 }
@@ -397,6 +400,7 @@ fn seg_button(
                 rgb(206, 212, 218)
             },
         )
+        .border_layout()
         .child(
             text(label)
                 .font(type_::LABEL)
@@ -413,6 +417,7 @@ fn meta_row(label: &'static str, value: String, _mono: bool, t: AwTheme) -> El {
     row()
         .w_full()
         .items_baseline()
+        .py(1.0)
         .child(
             text(label)
                 .font(rune::tok::TextStyle {
@@ -668,13 +673,13 @@ fn timeline(
     );
 
     for bar in bars {
-        if bar.w > 42.0 && !bar.label.is_empty() {
+        if !bar.label.is_empty() {
             overlay = overlay.child(
                 text(bar.label)
                     .font(type_::SMALL)
                     .color(t.text)
-                    .absolute(bar.x0 + 4.0, bar.y + 8.0)
-                    .w(bar.w - 7.0)
+                    .absolute(bar.x0 + 4.0, bar.y + 5.0)
+                    .w((bar.w - 7.0).max(1.0))
                     .truncate(),
             );
         }
@@ -807,6 +812,7 @@ fn event_row(
             [0.0, 0.0, if is_last { 0.0 } else { 1.0 }, 0.0],
             rgb(221, 221, 221),
         )
+        .border_layout()
         .child(chips)
 }
 
@@ -1632,6 +1638,13 @@ fn set_range_today(state: &mut State) -> bool {
     apply_range(state)
 }
 
+fn interval_label(label: &'static str, t: AwTheme) -> El {
+    el().w(76.0)
+        .h(31.0)
+        .center_y()
+        .child(text(label).font(type_::LABEL).color(t.text))
+}
+
 fn input_shell(child: El, width: f32, t: AwTheme) -> El {
     el().w(width)
         .h(31.0)
@@ -1726,7 +1739,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mut page = page_card("page-bucket_detail", t)
         .gap(0.0)
-        .child(page_title(id.clone(), t).mb(10.0));
+        .child(page_title(id.clone(), t).mb(8.0));
 
     // Metadata table. Upstream's client parses bucket timestamps into Date
     // objects before the iso8601 filter formats them, so the zone is the
@@ -1754,7 +1767,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         serde_json::to_string_pretty(&bucket.data).unwrap_or_else(|_| "{}".into())
     };
-    let mut meta = col().w_full().gap(1.0);
+    let mut meta = col().w_full().gap(0.0);
     meta = meta.child(meta_row(
         crate::i18n::tr(&locale, "ui.bucketDetail.type"),
         bucket._type.clone(),
@@ -1827,14 +1840,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mode_row = row()
         .w_full()
-        .center_y()
-        .mt(12.0)
-        .child(
-            text(crate::i18n::tr(&locale, "ui.timeInterval.mode"))
-                .font(type_::LABEL)
-                .color(t.text)
-                .w(76.0),
-        )
+        .items_start()
+        .child(interval_label(
+            crate::i18n::tr(&locale, "ui.timeInterval.mode"),
+            t,
+        ))
         .child(
             row()
                 .child(
@@ -1854,7 +1864,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             }
                         },
                     )
-                    .w(181.0)
+                    .w(188.90625)
                     .center(),
                 )
                 .child(
@@ -1871,7 +1881,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 s.pages.bucket_detail.last_duration_mode = false;
                             },
                         )
-                        .w(181.0)
+                        .w(175.171875)
                         .center(),
                     ),
                 ),
@@ -1894,11 +1904,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .fill(t.surface)
                             .hover_fill(t.surface_muted)
                             .border(1.0, rgb(52, 58, 64))
+                            .border_layout()
                             .child(
                                 row()
                                     .center_y()
-                                    .gap(4.0)
-                                    .child(icon(&SYNC, 11.0).color(rgb(52, 58, 64)))
+                                    .gap(8.0)
+                                    .child(icon(&SYNC, 16.0).color(rgb(52, 58, 64)))
                                     .child(
                                         text(crate::i18n::tr(&locale, "ui.timeInterval.refresh"))
                                             .font(type_::LABEL)
@@ -1921,7 +1932,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ),
                 )
                 .child(
-                    row().w_full().justify_end().pt(4.0).child(
+                    row().w_full().justify_end().pt(8.0).child(
                         text(
                             state
                                 .last_update
@@ -1934,7 +1945,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 })
                                 .unwrap_or_default(),
                         )
-                        .font(type_::SMALL)
+                        .font(rune::tok::TextStyle::new(12.8, 400.0).lh(21.0))
                         .color(t.text_muted),
                     ),
                 ),
@@ -1966,12 +1977,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     page = page.child(mode_row);
 
-    let mut range_row = row().w_full().center_y().mt(8.0).child(
-        text(crate::i18n::tr(&locale, "ui.timeInterval.range"))
-            .font(type_::LABEL)
-            .color(t.text)
-            .w(76.0),
-    );
+    // Upstream lays Mode and Range out as a two-row CSS grid. The refresh
+    // note at the right does not push the Range row down, so the row overlaps
+    // the taller outer flex row by exactly the height of that note.
+    let mut range_row = row().w_full().items_start().mt(-21.0).child(interval_label(
+        crate::i18n::tr(&locale, "ui.timeInterval.range"),
+        t,
+    ));
     if state.last_duration_mode {
         let mut first = true;
         for hours in DURATIONS {
@@ -1992,6 +2004,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     }
                 },
             );
+            // The quick-duration labels keep Bootstrap's 8px bottom margin,
+            // which is why the input-timeinterval grid is 39px tall here.
+            let pill = pill.mb(8.0);
             range_row = range_row.child(if first {
                 first = false;
                 pill
@@ -2149,12 +2164,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             page = page.child(
                 row()
                     .w_full()
-                    .mt(10.0)
                     .px(12.0)
-                    .py(8.0)
+                    .py(12.0)
                     .radius(4.0)
                     .fill(rgb(209, 236, 241))
                     .border(1.0, rgb(190, 229, 235))
+                    .border_layout()
                     .child(
                         text(format!(
                             "{} {}{}",
@@ -2173,7 +2188,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     // Timeline visualization.
-    page = page.child(col().w_full().mt(12.0).child(timeline(
+    page = page.child(col().w_full().mt(16.0).child(timeline(
         &events,
         selection,
         &bucket._type,
@@ -2188,16 +2203,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut card = col()
         .key("event-list-card")
         .w_full()
-        .mt(14.0)
-        .radius(6.0)
+        .mt(8.0)
+        .radius(4.0)
         .border(1.0, rgb(223, 223, 223))
+        .border_layout()
         .fill(t.surface)
         .child(
             row()
                 .w_full()
                 .center_y()
-                .px(16.0)
-                .py(8.0)
+                .px(20.0)
+                .py(12.0)
                 .fill(rgb(247, 247, 247))
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(

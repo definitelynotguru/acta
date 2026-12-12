@@ -33,6 +33,8 @@ pub fn button(
         .px(14.0)
         .center()
         .radius(4.0)
+        .border(1.0, fill)
+        .border_layout()
         .fill(if enabled {
             fill
         } else {
@@ -77,6 +79,7 @@ pub fn outline_button(
         .fill(t.surface)
         .hover_fill(t.surface_muted)
         .border(1.0, if enabled { t.border } else { t.border_light })
+        .border_layout()
         .child(
             text(label)
                 .font(type_::LABEL)
@@ -166,14 +169,14 @@ pub fn alert(kind: &str, message: impl Into<String>, _t: AwTheme) -> El {
     let message = message.into();
     el().key(format!("alert-{message}"))
         .w_full()
-        .px(14.0)
-        .py(10.0)
+        .px(20.0)
+        .py(12.0)
         .radius(4.0)
         .fill(bg)
         .border(1.0, border)
+        .border_layout()
         .child(text(message).font(type_::BODY).color(fg).w_full().wrap())
-        .mt(10.0)
-        .mb(10.0)
+        .mb(16.0)
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
