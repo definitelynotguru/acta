@@ -60,6 +60,10 @@ static CARET_DOWN: Icon = Icon::svg(
     "bootstrap-caret-down",
     r#"<svg viewBox="0 0 10 5"><path d="M0 0h10l-5 5z" fill="currentColor"/></svg>"#,
 );
+static BARS: Icon = Icon::svg(
+    "bars",
+    r#"<svg viewBox="0 0 448 512"><path d="M16 132h416c8.8 0 16-7.2 16-16v-40c0-8.8-7.2-16-16-16h-416c-8.8 0-16 7.2-16 16v40c0 8.8 7.2 16 16 16zM16 292h416c8.8 0 16-7.2 16-16v-40c0-8.8-7.2-16-16-16h-416c-8.8 0-16 7.2-16 16v40c0 8.8 7.2 16 16 16zM16 452h416c8.8 0 16-7.2 16-16v-40c0-8.8-7.2-16-16-16h-416c-8.8 0-16 7.2-16 16v40c0 8.8 7.2 16 16 16z" fill="currentColor"/></svg>"#,
+);
 static TWITTER: Icon = Icon::svg(
     "brands/twitter",
     r#"<svg viewBox="0 0 512 512"><path d="M459.4 151.7c0.3 4.5 0.3 9.1 0.3 13.6 0 138.7-105.6 298.6-298.6 298.6-59.5 0-114.7-17.2-161.1-47.1 8.4 1 16.6 1.3 25.3 1.3 49.1 0 94.2-16.6 130.3-44.8-46.1-1-84.8-31.2-98.1-72.8 6.5 1 13 1.6 19.8 1.6 9.4 0 18.8-1.3 27.6-3.6-48.1-9.7-84.1-52-84.1-103v-1.3c14 7.8 30.2 12.7 47.4 13.3-28.3-18.8-46.8-51-46.8-87.4 0-19.5 5.2-37.4 14.3-53 51.7 63.7 129.3 105.3 216.4 109.8-1.6-7.8-2.6-15.9-2.6-24 0-57.8 46.8-104.9 104.9-104.9 30.2 0 57.5 12.7 76.7 33.1 23.7-4.5 46.5-13.3 66.6-25.3-7.8 24.4-24.4 44.8-46.1 57.8 21.1-2.3 41.6-8.1 60.4-16.2-14.3 20.8-32.2 39.3-52.6 54.3z" fill="currentColor"/></svg>"#,
@@ -428,6 +432,7 @@ fn menu_route(label: impl Into<String>, route: Route) -> MenuItem {
     MenuItem::new(label).on_select(move |s: &mut AppState| {
         s.set_route(route.clone());
         s.open_nav_menu = None;
+        s.nav_drawer_open = false;
     })
 }
 
@@ -575,8 +580,189 @@ fn nav_kit() -> Kit {
     crate::theme::control_kit()
 }
 
-pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
+fn mobile_nav_toggle(t: AwTheme) -> El {
+    row()
+        .key("nav-drawer-toggle")
+        .role("button")
+        .label("Toggle navigation")
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .center()
+        .size(40.0, 40.0)
+        .radius(8.0)
+        .hover_fill(t.nav_hover)
+        .child(icon(&BARS, 20.0).color(t.nav_text))
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            s.nav_drawer_open = !s.nav_drawer_open;
+            s.open_nav_menu = None;
+        })
+}
+
+fn drawer_nav_item(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: &'static str,
+    route: Route,
+    current: &Route,
+    t: AwTheme,
+) -> El {
+    nav_item(key, glyph, label, route, current, t).w_full()
+}
+
+fn nav_drawer_width(window_width: f32) -> f32 {
+    (window_width * 0.85).min(320.0)
+}
+
+fn nav_drawer_overlay(
+    s: &AppState,
+    locale: &str,
+    t: AwTheme,
+    k: &Kit,
+    window_width: f32,
+    menu_layer: &mut Vec<El>,
+) -> Option<El> {
+    if !s.nav_drawer_open {
+        return None;
+    }
+    let width = nav_drawer_width(window_width);
+    let title = localized_shell_label(locale, "app.name");
+    let mut items = col()
+        .key("nav-drawer-items")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .px(8.0)
+        .py(4.0)
+        .child(activity_menu(s, locale, t, k, menu_layer).w_full())
+        .child(drawer_nav_item(
+            "nav-drawer-timeline",
+            &STREAM,
+            localized_shell_label(locale, "nav.timeline"),
+            Route::Timeline,
+            &s.route,
+            t,
+        ))
+        .child(drawer_nav_item(
+            "nav-drawer-stopwatch",
+            &STOPWATCH,
+            localized_shell_label(locale, "nav.stopwatch"),
+            Route::Stopwatch,
+            &s.route,
+            t,
+        ))
+        .child(tools_menu(s, locale, t, k, menu_layer).w_full())
+        .child(drawer_nav_item(
+            "nav-drawer-raw-data",
+            &DATABASE,
+            localized_shell_label(locale, "nav.rawData"),
+            Route::Buckets,
+            &s.route,
+            t,
+        ))
+        .child(drawer_nav_item(
+            "nav-drawer-settings",
+            &COG,
+            localized_shell_label(locale, "nav.settings"),
+            Route::Settings {
+                group: SettingsGroup::General,
+                builder_open: false,
+            },
+            &s.route,
+            t,
+        ));
+    items = items.mb(8.0);
+
+    let panel = col()
+        .key("nav-drawer")
+        .role("dialog")
+        .label(title)
+        .modal(true, |s: &mut AppState| {
+            s.nav_drawer_open = false;
+            s.open_nav_menu = None;
+        })
+        .w(width)
+        .h_full()
+        .fill(t.surface)
+        .border_sides([0.0, 1.0, 0.0, 0.0], t.border_light)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(text(title).font(type_::h5()).color(t.text))
+                .child(
+                    text("×")
+                        .font(type_::h5())
+                        .color(t.text_muted)
+                        .key("nav-drawer-close")
+                        .role("button")
+                        .label("Close navigation")
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            s.nav_drawer_open = false;
+                            s.open_nav_menu = None;
+                        }),
+                ),
+        )
+        .child(items)
+        // Keep presses inside the panel from falling through to the backdrop.
+        .on_press(|_s: &mut AppState, _tx: &mut Tx| {});
+
+    Some(
+        row()
+            .key("nav-drawer-backdrop")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .w_full()
+            .h_full()
+            .fill(rune::Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.45,
+            })
+            .child(panel)
+            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                s.nav_drawer_open = false;
+                s.open_nav_menu = None;
+            }),
+    )
+}
+
+pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>, window_width: f32) -> El {
     let locale = shell_locale(s);
+    if window_width < 992.0 {
+        if s.nav_drawer_open {
+            let mut menu_layer = Vec::new();
+            if let Some(drawer) =
+                nav_drawer_overlay(s, &locale, t, k, window_width, &mut menu_layer)
+            {
+                layer.push(drawer);
+                layer.extend(menu_layer);
+            }
+        }
+        return row()
+            .key("top-nav")
+            .w_full()
+            .h(56.0)
+            .px(16.0)
+            .center_y()
+            .fill(t.surface)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+            .child(brand(t))
+            .child(spacer())
+            .child(mobile_nav_toggle(t));
+    }
+
     row()
         .key("top-nav")
         .w_full()
@@ -636,6 +822,11 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                     t,
                 )),
         )
+        .on_layout(|s: &mut AppState, [_x, _y, width, _height]| {
+            if width >= 992.0 {
+                s.nav_drawer_open = false;
+            }
+        })
 }
 
 fn footer_links() -> [(&'static str, &'static str); 7] {
@@ -863,7 +1054,7 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .h_full()
         .fill(t.background)
-        .child(header(s, t, &kit, &mut overlays))
+        .child(header(s, t, &kit, &mut overlays, cx.window_size().0))
         .child(
             col()
                 .key("main-scroll")
@@ -1000,6 +1191,50 @@ mod tests {
             localized_shell_label("en", "footer.reportBug"),
             "Report a bug"
         );
+    }
+
+    #[test]
+    fn mobile_shell_opens_nav_drawer_and_closes_on_navigation() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut rune::Cx<crate::AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (500.0, 800.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+        assert!(rt.find("nav-drawer-toggle").is_some());
+        assert!(rt.find("nav-timeline").is_none());
+        assert!(rt.find("nav-drawer").is_none());
+
+        rt.click("nav-drawer-toggle");
+        rt.frame(0.032);
+        assert!(rt.find("nav-drawer").is_some());
+        assert!(rt.find("nav-drawer-timeline").is_some());
+        assert!(rt.find("nav-drawer-raw-data").is_some());
+
+        rt.click("nav-drawer-timeline");
+        rt.frame(0.048);
+        assert!(matches!(rt.state.route, crate::routes::Route::Timeline));
+        assert!(rt.find("nav-drawer").is_none());
+    }
+
+    #[test]
+    fn nav_drawer_width_matches_bootstrap_sidebar_cap() {
+        assert_eq!(super::nav_drawer_width(500.0), 320.0);
+        assert_eq!(super::nav_drawer_width(300.0), 255.0);
+    }
+
+    #[test]
+    fn route_navigation_closes_mobile_nav_drawer() {
+        let mut state = crate::AppState::new("http://localhost:5600".into());
+        state.nav_drawer_open = true;
+        state.set_route(crate::routes::Route::Timeline);
+        assert!(!state.nav_drawer_open);
     }
 
     #[test]

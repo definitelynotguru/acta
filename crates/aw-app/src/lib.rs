@@ -54,6 +54,7 @@ pub struct AppState {
     /// re-runs the expensive All-time earliest-event scan on the former.
     pub force_earliest_refresh: bool,
     pub open_nav_menu: Option<String>,
+    pub nav_drawer_open: bool,
     pub module_alerts: std::collections::BTreeMap<String, ModuleAlertStatus>,
     pub module_alert_window: Option<WindowHandle>,
     pub embedded_server: Option<server::EmbeddedServer>,
@@ -122,6 +123,7 @@ impl AppState {
             force_refresh: false,
             force_earliest_refresh: false,
             open_nav_menu: None,
+            nav_drawer_open: false,
             module_alerts: std::collections::BTreeMap::new(),
             module_alert_window: None,
             embedded_server: None,
@@ -174,6 +176,8 @@ impl AppState {
         let entering_bucket_detail =
             matches!(route, Route::Bucket { .. }) && !matches!(self.route, Route::Bucket { .. });
         self.route = route;
+        // BootstrapVue's sidebar closes on every route change.
+        self.nav_drawer_open = false;
         if entering_search {
             // Search.vue's data() is recreated when its route component mounts.
             // Dropping the old Latest also makes any in-flight answer unobservable,
