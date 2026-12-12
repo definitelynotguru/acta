@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use crate::theme::awtype as type_;
 use rune::{Color, Cursor, El, Key, Latest, TextEdit, Tx, col, el, row, spacer, text, text_input};
-use rune_kit::{ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectState};
+use rune_kit::{
+    ButtonMetrics, ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectState,
+};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -916,6 +918,90 @@ fn compact_swatch(hex: &str, selected: bool, key_prefix: &'static str) -> El {
     swatch
 }
 
+fn bootstrap_input_group(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    control: El,
+    t: AwTheme,
+) -> El {
+    let key = key.into();
+    let label = label.into();
+    let dark = t.background.r < 0.05;
+    let prepend_fill = if dark {
+        t.surface_muted
+    } else {
+        rgb(233, 236, 239)
+    };
+    let prepend_text = if dark { t.text } else { rgb(73, 80, 87) };
+    let border = if dark { t.border } else { rgb(206, 212, 218) };
+    row()
+        .key(key.clone())
+        .w_full()
+        .h(38.0)
+        .center_y()
+        .child(
+            el().key(format!("{key}-prepend"))
+                .h(38.0)
+                .px(12.0)
+                .center()
+                .fill(prepend_fill)
+                .corners([4.0, 0.0, 0.0, 4.0])
+                .border(1.0, border)
+                .child(text(label).font(type_::body()).color(prepend_text)),
+        )
+        .child(
+            el().key(format!("{key}-control"))
+                .grow(1.0)
+                .shrink()
+                .h(38.0)
+                .ml(-1.0)
+                .child(control),
+        )
+}
+
+fn modal_input_group_text_field(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    edit: &rune::TextEdit,
+    access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
+    on_enter: Option<fn(&mut AppState)>,
+    t: AwTheme,
+) -> El {
+    let key = key.into();
+    let label = label.into();
+    let mut input = text_input(edit, type_::body())
+        .color(t.text)
+        .key(format!("{key}-input"))
+        .label(label.clone())
+        .single_line()
+        .on_edit(rune::edit_access(access));
+    if let Some(on_enter) = on_enter {
+        input = input.on_input_key(move |s: &mut AppState, ev, _tx| {
+            if ev.key == Key::Enter {
+                on_enter(s);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    let border = if t.background.r < 0.05 {
+        t.border
+    } else {
+        rgb(206, 212, 218)
+    };
+    let control = el()
+        .w_full()
+        .h(38.0)
+        .corners([0.0, 4.0, 4.0, 0.0])
+        .border(1.0, border)
+        .fill(t.surface)
+        .px(12.0)
+        .py(6.0)
+        .child(input);
+    bootstrap_input_group(key, label, control, t)
+}
+
 /// Shared upstream `CategoryEditModal`. The editor state itself is already
 /// shared between Settings and Category Builder through the category-store
 /// analogue (`pages.category_builder.editor`), so both surfaces operate on the
@@ -933,6 +1019,12 @@ pub(crate) fn category_edit_modal(
 ) -> El {
     let locale = crate::effective_locale(s);
     let tr = |key: &'static str| crate::i18n::tr(&locale, key);
+    let mut select_kit = kit.clone();
+    let mut select_button_sizes = ButtonMetrics::kit(&select_kit);
+    select_button_sizes.large.height = 38.0;
+    select_kit.metrics.button = Some(select_button_sizes);
+    select_kit.radius.md = 4.0;
+    select_kit.ty.ui_compact = type_::body();
     let editor = &s.pages.category_builder.editor;
     let modal_classes = editor.visible_classes(s);
     let mut parent_options = vec![SelectOption::new("[]", tr("ui.categoryEditor.none"))];
@@ -948,7 +1040,7 @@ pub(crate) fn category_edit_modal(
         .label(tr("ui.categoryEditor.parent"))
         .appearance(SelectAppearance::Field)
         .control_size(ControlSize::Large)
-        .width(430.0)
+        .fill()
         .open_state(&editor.edit_parent_select_state, |s: &mut AppState| {
             &mut s.pages.category_builder.editor.edit_parent_select_state
         })
@@ -957,7 +1049,7 @@ pub(crate) fn category_edit_modal(
                 s.pages.category_builder.editor.edit_parent = path;
             }
         })
-        .build(kit, overlays);
+        .build(&select_kit, overlays);
 
     let rule_type = if editor.edit_rule_none {
         "none"
@@ -974,21 +1066,21 @@ pub(crate) fn category_edit_modal(
             .label(tr("ui.categoryEditor.type"))
             .appearance(SelectAppearance::Field)
             .control_size(ControlSize::Large)
-            .width(430.0)
+            .fill()
             .open_state(&editor.edit_rule_type_select_state, |s: &mut AppState| {
                 &mut s.pages.category_builder.editor.edit_rule_type_select_state
             })
             .on_choose(|s: &mut AppState, id, _tx| {
                 s.pages.category_builder.editor.edit_rule_none = id == "none";
             })
-            .build(kit, overlays);
+            .build(&select_kit, overlays);
 
     let mut body = col()
         .w_full()
         .gap(10.0)
         .px(16.0)
         .py(14.0)
-        .child(modal_text_field(
+        .child(modal_input_group_text_field(
             format!("{key_prefix}-name"),
             tr("ui.categoryEditor.name"),
             &editor.edit_name,
@@ -996,37 +1088,27 @@ pub(crate) fn category_edit_modal(
             Some(submit),
             t,
         ))
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text(tr("ui.categoryEditor.parent"))
-                        .font(type_::label())
-                        .color(t.text),
-                )
-                .child(parent_select),
-        )
+        .child(bootstrap_input_group(
+            format!("{key_prefix}-parent"),
+            tr("ui.categoryEditor.parent"),
+            parent_select,
+            t,
+        ))
         .child(crate::shell::divider(t))
         .child(
             text(tr("ui.categoryEditor.rule"))
-                .font(rune::tok::TextStyle::new(13.0, 700.0))
+                .font(rune::tok::TextStyle::new(16.0, 700.0))
                 .color(t.text),
         )
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(
-                    text(tr("ui.categoryEditor.type"))
-                        .font(type_::label())
-                        .color(t.text),
-                )
-                .child(rule_type_select),
-        );
+        .child(bootstrap_input_group(
+            format!("{key_prefix}-type"),
+            tr("ui.categoryEditor.type"),
+            rule_type_select,
+            t,
+        ));
 
     if !editor.edit_rule_none {
-        body = body.child(modal_text_field(
+        body = body.child(modal_input_group_text_field(
             format!("{key_prefix}-regex"),
             tr("ui.categoryEditor.pattern"),
             &editor.edit_regex,
@@ -1111,7 +1193,7 @@ pub(crate) fn category_edit_modal(
                     .w_full()
                     .wrap(),
             )
-            .child(modal_text_field(
+            .child(modal_input_group_text_field(
                 format!("{key_prefix}-priority"),
                 tr("settings.categorization.priority"),
                 &editor.edit_priority,
@@ -1137,7 +1219,7 @@ pub(crate) fn category_edit_modal(
         .child(crate::shell::divider(t))
         .child(
             text(tr("ui.categoryEditor.color"))
-                .font(rune::tok::TextStyle::new(13.0, 700.0))
+                .font(rune::tok::TextStyle::new(16.0, 700.0))
                 .color(t.text),
         )
         .child(
@@ -1186,14 +1268,14 @@ pub(crate) fn category_edit_modal(
         let mut input_group = el()
             .key(format!("{key_prefix}-color-input-group"))
             .w_full()
-            .h(31.0)
+            .h(38.0)
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .child(
                         el().grow(1.0)
-                            .h(31.0)
+                            .h(38.0)
                             .border(1.0, rgb(170, 170, 170))
                             .px(7.0)
                             .py(3.0)
@@ -1207,7 +1289,7 @@ pub(crate) fn category_edit_modal(
                             .focus_on_press()
                             .press_on_return()
                             .w(38.0)
-                            .h(31.0)
+                            .h(38.0)
                             .center()
                             .border(1.0, rgb(170, 170, 170))
                             .cursor(Cursor::Pointer)
@@ -1225,7 +1307,7 @@ pub(crate) fn category_edit_modal(
                             .focus_on_press()
                             .press_on_return()
                             .w(34.0)
-                            .h(31.0)
+                            .h(38.0)
                             .center()
                             .border(1.0, rgb(170, 170, 170))
                             .cursor(Cursor::Pointer)
@@ -1284,7 +1366,7 @@ pub(crate) fn category_edit_modal(
         .child(crate::shell::divider(t))
         .child(
             text(tr("ui.categoryEditor.productivityScore"))
-                .font(rune::tok::TextStyle::new(13.0, 700.0))
+                .font(rune::tok::TextStyle::new(16.0, 700.0))
                 .color(t.text),
         )
         .child(
@@ -1307,7 +1389,7 @@ pub(crate) fn category_edit_modal(
                 ),
         );
     if !editor.edit_inherit_score {
-        body = body.child(modal_text_field(
+        body = body.child(modal_input_group_text_field(
             format!("{key_prefix}-score"),
             tr("ui.categoryEditor.score"),
             &editor.edit_score,
@@ -3908,6 +3990,39 @@ mod tests {
         assert!(color.starts_with('#'));
         assert_eq!(color.len(), 7);
         assert!(color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn settings_category_modal_uses_bootstrap_input_groups() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        let element = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let group = element("settings-category-name");
+        let prepend = element("settings-category-name-prepend");
+        let control = element("settings-category-name-control");
+        assert!((group.rect[3] - 38.0).abs() < 0.5);
+        assert!((prepend.rect[3] - 38.0).abs() < 0.5);
+        assert!((control.rect[3] - 38.0).abs() < 0.5);
+        assert_eq!(prepend.rect[0], group.rect[0]);
+        assert!(prepend.rect[2] < control.rect[2]);
+        let expected_control_x = prepend.rect[0] + prepend.rect[2] - 1.0;
+        assert!((control.rect[0] - expected_control_x).abs() < 0.5);
+        for key in [
+            "settings-category-create-parent-trigger",
+            "settings-category-create-rule-type-trigger",
+        ] {
+            let trigger = element(key);
+            assert!(
+                (trigger.rect[3] - 38.0).abs() < 0.5,
+                "{key}: {:?}",
+                trigger.rect
+            );
+        }
     }
 
     #[test]
