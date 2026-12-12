@@ -6,8 +6,8 @@ use crate::theme::{AwTheme, awtype as type_, rgb};
 use aw_models::Event;
 use chrono::{DateTime, Local, Utc};
 use rune::{
-    Color, Cursor, Cx, El, Latest, LiveText, TextEdit, Tx, col, el, hairline, row, spacer, text,
-    text_input,
+    Color, Cursor, Cx, El, Icon, Latest, LiveText, TextEdit, Tx, col, el, hairline, icon, row,
+    spacer, text, text_input,
 };
 use serde_json::json;
 
@@ -20,9 +20,26 @@ use crate::shell::{page_card, page_title, section_title};
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
-use productivity_ui::{alert, button, input, outline_button};
+use productivity_ui::{alert, outline_button};
 
 const BUCKET_ID: &str = "aw-stopwatch";
+
+static QUESTION_CIRCLE_ICON: Icon = Icon::svg(
+    "question-circle",
+    r#"<svg viewBox="0 0 512 512"><path d="M504 256c0 137-111 248-248 248s-248-111-248-248c0-136.9 111-248 248-248s248 111.1 248 248zM262.7 90c-54.5 0-89.3 23-116.5 63.8-3.5 5.3-2.4 12.4 2.7 16.3l34.7 26.3c5.2 3.9 12.6 3 16.7-2.1 17.9-22.7 30.1-35.8 57.3-35.8 20.4 0 45.7 13.1 45.7 33 0 15-12.4 22.7-32.5 34-23.5 13.2-54.7 29.6-54.7 70.7v4c0 6.6 5.4 12 12 12h56c6.6 0 12-5.4 12-12v-1.3c0-28.5 83.2-29.6 83.2-106.7 0-58-60.2-102-116.5-102zM256 338c-25.4 0-46 20.6-46 46 0 25.4 20.6 46 46 46s46-20.6 46-46c0-25.4-20.6-46-46-46z" fill="currentColor"/></svg>"#,
+);
+static PLAY_ICON: Icon = Icon::svg(
+    "play",
+    r#"<svg viewBox="0 0 448 512"><path d="M424.4 214.7c31.5 18.5 31.4 64.1 0 82.6l-352 208c-31.7 18.8-72.4-3.8-72.4-41.3v-416.1c0-41.8 43.8-58.2 72.4-41.3z" fill="currentColor"/></svg>"#,
+);
+static STOP_ICON: Icon = Icon::svg(
+    "stop",
+    r#"<svg viewBox="0 0 448 512"><path d="M400 32c26.5 0 48 21.5 48 48v352c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h352z" fill="currentColor"/></svg>"#,
+);
+static EDIT_ICON: Icon = Icon::svg(
+    "edit",
+    r#"<svg viewBox="0 0 576 512"><path d="M402.6 83.2l90.2 90.2c3.8 3.8 3.8 10 0 13.8l-218.4 218.4-92.8 10.3c-12.4 1.4-22.9-9.1-21.5-21.5l10.3-92.8 218.4-218.4c3.8-3.8 10-3.8 13.8 0zM564.6 60.3c15.2 15.2 15.2 39.9 0 55.2l-35.4 35.4c-3.8 3.8-10 3.8-13.8 0l-90.2-90.2c-3.8-3.8-3.8-10 0-13.8l35.4-35.4c15.3-15.2 40-15.2 55.2 0zM384 346.2c0-3.2 1.3-6.2 3.5-8.5l40-40c7.6-7.5 20.5-2.2 20.5 8.5v157.8c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h285.8c10.7 0 16.1 12.9 8.5 20.5l-40 40c-2.3 2.2-5.3 3.5-8.5 3.5h-229.8v320h320v-101.8z" fill="currentColor"/></svg>"#,
+);
 
 /// Draft for the same EventEditor.vue surface used by upstream stopwatch
 /// entries. Values keep their original JSON type so editing does not turn
@@ -563,6 +580,89 @@ fn start_edit_mutation(
     );
 }
 
+fn large_label_input(edit: &TextEdit, placeholder: &'static str, t: AwTheme) -> El {
+    text_input(edit, rune::tok::TextStyle::new(20.0, 400.0).lh(30.0))
+        .color(t.text)
+        .key("stopwatch-label-input")
+        .role("textbox")
+        .label(placeholder)
+        .placeholder(placeholder, t.text_muted)
+        .single_line()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h(48.0)
+        .px(16.0)
+        .py(8.0)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .radius(4.8)
+        .on_edit(|s: &mut AppState| &mut s.pages.stopwatch.label)
+}
+
+fn large_start_button(label: impl Into<String>, fill: Color) -> El {
+    let label = label.into();
+    el().key("stopwatch-start")
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(48.0)
+        .px(16.0)
+        .center()
+        .radius(4.8)
+        .fill(fill)
+        .hover_fill(rgb(33, 136, 56))
+        .border(1.0, fill)
+        .border_layout()
+        .child(
+            row()
+                .center_y()
+                .child(icon(&PLAY_ICON, 16.0).color(Color::WHITE))
+                .child(el().w(10.0))
+                .child(
+                    text(label)
+                        .font(rune::tok::TextStyle::new(20.0, 400.0).lh(30.0))
+                        .color(Color::WHITE),
+                ),
+        )
+        .focus_on_press()
+        .press_on_return()
+        .on_press(|s: &mut AppState, _tx: &mut Tx| start_from_input(s))
+}
+
+fn small_outline_icon_button(
+    key: String,
+    label: String,
+    glyph: &'static Icon,
+    color: Color,
+    t: AwTheme,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .h(31.0)
+        .px(8.0)
+        .center()
+        .radius(3.2)
+        .fill(t.surface)
+        .border(1.0, color)
+        .border_layout()
+        .child(
+            row()
+                .center_y()
+                .child(icon(glyph, 16.0).color(color))
+                .child(el().w(4.0))
+                .child(text(label).font(type_::label()).color(color)),
+        )
+        .focus_on_press()
+        .press_on_return()
+        .on_press(on_press)
+}
+
 fn timer_row(
     event: Event,
     now: chrono::DateTime<Utc>,
@@ -587,72 +687,84 @@ fn timer_row(
     if let Some(live) = live {
         time_el = time_el.live_text_reflow(&live);
     }
+    let action_button = if running {
+        small_outline_icon_button(
+            format!("stop-{event_id}"),
+            crate::i18n::tr(locale, "ui.stopwatchEntry.stop").to_string(),
+            &STOP_ICON,
+            t.primary,
+            t,
+            move |s: &mut AppState, _tx: &mut Tx| {
+                request_events_at_requested_limits(
+                    s,
+                    StopwatchEventsAction::Stop(event_for_stop.clone()),
+                );
+            },
+        )
+    } else {
+        small_outline_icon_button(
+            format!("restart-{event_id}"),
+            crate::i18n::tr(locale, "ui.stopwatchEntry.startNew").to_string(),
+            &PLAY_ICON,
+            t.primary,
+            t,
+            move |s: &mut AppState, _tx: &mut Tx| {
+                // Upstream passes `e.data.label` raw: an unlabeled timer
+                // restarts with an empty label, not the "No label" display
+                // fallback.
+                let label = event_for_restart
+                    .data
+                    .get("label")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                request_events_at_requested_limits(s, StopwatchEventsAction::Start(label));
+            },
+        )
+    };
     row()
         .key(format!("stopwatch-event-{event_id}"))
         .w_full()
         .center_y()
-        .gap(8.0)
         .py(8.0)
-        .px(4.0)
+        .px(12.0)
         .hover_fill(t.surface_muted)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(238, 238, 238))
         .child(
-            text(label)
-                .font(rune::tok::TextStyle {
-                    weight: 700.0,
-                    ..type_::body()
-                })
-                .color(t.text)
+            row()
+                .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .truncate(),
+                .center_y()
+                .mr(8.0)
+                .child(
+                    text(label)
+                        .font(rune::tok::TextStyle {
+                            weight: 700.0,
+                            ..type_::body()
+                        })
+                        .color(t.text)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(text(" | ").font(type_::body()).color(t.text_muted))
+                .child(time_el.shrink().min_w(0.0).truncate()),
         )
-        .child(text(" | ").font(type_::body()).color(t.text_muted))
-        .child(time_el.shrink().min_w(0.0).truncate())
-        .child(spacer())
-        .child(if running {
-            outline_button(
-                format!("stop-{event_id}"),
-                format!("■ {}", crate::i18n::tr(locale, "ui.stopwatchEntry.stop")),
-                true,
-                t,
-                move |s: &mut AppState, _tx| {
-                    request_events_at_requested_limits(
-                        s,
-                        StopwatchEventsAction::Stop(event_for_stop.clone()),
-                    );
-                },
-            )
-        } else {
-            outline_button(
-                format!("restart-{event_id}"),
-                format!(
-                    "▶ {}",
-                    crate::i18n::tr(locale, "ui.stopwatchEntry.startNew")
-                ),
-                true,
-                t,
-                move |s: &mut AppState, _tx| {
-                    // Upstream passes `e.data.label` raw: an unlabeled timer
-                    // restarts with an empty label, not the "No label" display
-                    // fallback.
-                    let label = event_for_restart
-                        .data
-                        .get("label")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    request_events_at_requested_limits(s, StopwatchEventsAction::Start(label));
-                },
-            )
-        })
-        .child(outline_button(
-            format!("edit-{event_id}"),
-            format!("✎ {}", crate::i18n::tr(locale, "ui.stopwatchEntry.edit")),
-            true,
-            t,
-            move |s: &mut AppState, _tx| load_event_draft(s, event_id),
-        ))
+        .child(
+            row()
+                .center_y()
+                .gap(8.0)
+                .child(action_button)
+                .child(small_outline_icon_button(
+                    format!("edit-{event_id}"),
+                    crate::i18n::tr(locale, "ui.stopwatchEntry.edit").to_string(),
+                    &EDIT_ICON,
+                    rgb(52, 58, 64),
+                    t,
+                    move |s: &mut AppState, _tx: &mut Tx| load_event_draft(s, event_id),
+                )),
+        )
 }
 
 fn sw_meta_row(label: &'static str, value: impl Into<String>, mono: bool, t: AwTheme) -> El {
@@ -1143,13 +1255,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let refreshing = state.refreshing.get();
     drop(events);
 
-    let label_input = input(
-        "stopwatch-label-input",
+    let label_input = large_label_input(
         &state.label,
         crate::i18n::tr(&locale, "stopwatch.placeholder"),
-        760.0,
         t,
-        |s: &mut AppState| &mut s.pages.stopwatch.label,
     )
     .on_submit(|s: &mut AppState, _tx: &mut Tx| start_from_input(s));
 
@@ -1160,8 +1269,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .gap(7.0)
                 .child(page_title(crate::i18n::tr(&locale, "stopwatch.title"), t))
                 .child(
-                    text("?")
-                        .font(type_::body())
+                    icon(&QUESTION_CIRCLE_ICON, 16.0)
                         .color(t.text_muted)
                         .role("button")
                         .label(crate::i18n::tr(&locale, "stopwatch.aboutTitle"))
@@ -1171,19 +1279,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             row()
                 .w_full()
-                .mt(12.0)
+                .mt(16.0)
                 .center_y()
                 .child(label_input)
-                .child(button(
-                    "stopwatch-start",
-                    format!("▶ {}", crate::i18n::tr(&locale, "stopwatch.start")),
+                .child(large_start_button(
+                    crate::i18n::tr(&locale, "stopwatch.start"),
                     t.success,
-                    true,
-                    t,
-                    |s: &mut AppState, _tx| start_from_input(s),
                 )),
         )
-        .child(crate::shell::divider(t).mt(12.0).mb(8.0));
+        .child(crate::shell::divider(t).mt(16.0).mb(16.0));
 
     if !error.is_empty() {
         page = page.child(alert("danger", error, t)).child(outline_button(
