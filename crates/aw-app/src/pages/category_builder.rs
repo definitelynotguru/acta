@@ -320,7 +320,14 @@ fn clear_words_request(state: &mut State, no_activity_buckets: bool) {
 /// the request key, so control edits naturally invalidate the prior answer in
 /// the same deep-watch manner as upstream's `queryOptions` watcher.
 pub fn ensure_words(s: &mut AppState) {
-    if !matches!(s.route, crate::routes::Route::CategoryBuilder) {
+    let embedded_active = matches!(
+        s.route,
+        crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            ..
+        }
+    ) && s.pages.settings.builder_mounted;
+    if !matches!(s.route, crate::routes::Route::CategoryBuilder) && !embedded_active {
         return;
     }
     let class_write_settled = {
@@ -950,6 +957,17 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    view_impl(s, cx, t, false)
+}
+
+/// CategoryBuilder embedded inside Categorization Settings. Upstream omits
+/// the standalone title and introduction in this mode because the settings
+/// section supplies its own heading.
+pub fn embedded_view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    view_impl(s, cx, t, true)
+}
+
+fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) -> El {
     let browser_locale = cx.locale().unwrap_or("").to_string();
     let locale = crate::effective_locale(s);
     let locale = locale.as_str();
@@ -1214,49 +1232,53 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         disabled_outline_button("category-builder-options".into(), options_label, t)
     };
 
-    let mut page = page_card("page-category_builder", t)
-        .gap(10.0)
-        .child(page_title(tr("ui.categoryBuilder.title"), t))
-        .child(
-            text(tr("ui.categoryBuilder.intro"))
-                .font(type_::body())
-                .color(t.text)
-                .w_full()
-                .wrap()
-                .mt(-2.0)
-                .mb(6.0),
-        )
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(0.0)
-                        .child(
-                            text(tr("search.options"))
-                                .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text(format!("{}: {hostname}", tr("ui.search.hostname")))
-                                .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
-                                .color(t.text),
-                        )
-                        .child(
-                            text(format!(
-                                "{}: {} - {}",
-                                tr("extraViews.categoryBuilder.range"),
-                                start_label,
-                                stop_label
-                            ))
+    let mut page = if embedded {
+        col().key("embedded-category-builder").w_full().gap(10.0)
+    } else {
+        page_card("page-category_builder", t)
+            .gap(10.0)
+            .child(page_title(tr("ui.categoryBuilder.title"), t))
+            .child(
+                text(tr("ui.categoryBuilder.intro"))
+                    .font(type_::body())
+                    .color(t.text)
+                    .w_full()
+                    .wrap()
+                    .mt(-2.0)
+                    .mb(6.0),
+            )
+    };
+    page = page.child(
+        row()
+            .w_full()
+            .items_start()
+            .child(
+                col()
+                    .grow(1.0)
+                    .gap(0.0)
+                    .child(
+                        text(tr("search.options"))
+                            .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
+                            .color(t.text),
+                    )
+                    .child(
+                        text(format!("{}: {hostname}", tr("ui.search.hostname")))
                             .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
                             .color(t.text),
-                        ),
-                )
-                .child(options_button),
-        );
+                    )
+                    .child(
+                        text(format!(
+                            "{}: {} - {}",
+                            tr("extraViews.categoryBuilder.range"),
+                            start_label,
+                            stop_label
+                        ))
+                        .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
+                        .color(t.text),
+                    ),
+            )
+            .child(options_button),
+    );
 
     if st.show_options {
         page = page

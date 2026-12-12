@@ -1066,6 +1066,7 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
                                     s.pages.notifications.release_follow_up_visible = false;
                                     s.set_route(Route::Settings {
                                         group: SettingsGroup::General,
+                                        builder_open: false,
                                     });
                                 },
                             ))

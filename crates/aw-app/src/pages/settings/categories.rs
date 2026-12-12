@@ -3968,6 +3968,7 @@ mod tests {
         let mut app = AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
             group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
         };
         app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
         let parent = catpath(&["Work"]);
@@ -4254,6 +4255,7 @@ mod tests {
         let mut app = AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
             group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
         };
         app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
         let mut child = catpath(&["Work", "Programming"]);

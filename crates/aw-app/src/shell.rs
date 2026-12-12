@@ -628,6 +628,7 @@ pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
                     localized_shell_label(&locale, "nav.settings"),
                     Route::Settings {
                         group: SettingsGroup::General,
+                        builder_open: false,
                     },
                     &s.route,
                     t,
@@ -803,7 +804,8 @@ fn push_modal_overlays(s: &AppState, t: AwTheme, overlays: &mut Vec<El>) {
     if matches!(
         s.route,
         Route::Settings {
-            group: SettingsGroup::Categorization
+            group: SettingsGroup::Categorization,
+            ..
         }
     ) {
         if let Some(modal) = crate::pages::settings::categories::settings_category_modal(s, t) {

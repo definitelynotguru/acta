@@ -131,6 +131,8 @@ impl AppState {
             Route::Bucket { id } => Some(id.clone()),
             _ => None,
         };
+        let leaving_settings = matches!(self.route, Route::Settings { .. })
+            && !matches!(route, Route::Settings { .. });
         self.route = route;
         if !matches!(self.route, Route::Activity { .. }) {
             let mut surfaces = self.pages.activity.custom_vis_surfaces.borrow_mut();
@@ -148,6 +150,18 @@ impl AppState {
             self.pages.activity.filter_category = category
                 .as_deref()
                 .map(crate::pages::activity::route_category_to_filter);
+        }
+        if let Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        } = &self.route
+        {
+            self.pages.settings.builder_open = true;
+            self.pages.settings.builder_mounted = true;
+        }
+        if leaving_settings {
+            self.pages.settings.builder_open = false;
+            self.pages.settings.builder_mounted = false;
         }
         if let Some(bucket_id) = bucket_navigation {
             crate::pages::bucket_detail::prefetch(self, &bucket_id);
@@ -1127,6 +1141,7 @@ scene!(
     scene_settings,
     Route::Settings {
         group: SettingsGroup::General,
+        builder_open: false,
     }
 );
 scene!(scene_category_builder, Route::CategoryBuilder);
@@ -1352,7 +1367,8 @@ mod tests {
     fn category_navigation_guard_applies_when_leaving_settings_or_builder_dirty() {
         assert!(category_navigation_guard_needed(
             &Route::Settings {
-                group: crate::routes::SettingsGroup::General
+                group: crate::routes::SettingsGroup::General,
+                builder_open: false,
             },
             &Route::Home,
             true
@@ -1379,6 +1395,7 @@ mod tests {
         let mut state = AppState::default();
         state.route = Route::Settings {
             group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
         };
         state.pages.category_builder.editor.dirty = true;
 
@@ -1386,7 +1403,8 @@ mod tests {
         assert_eq!(
             state.route,
             Route::Settings {
-                group: crate::routes::SettingsGroup::Categorization
+                group: crate::routes::SettingsGroup::Categorization,
+                builder_open: false,
             }
         );
 
@@ -1453,6 +1471,39 @@ mod tests {
             category: None,
         });
         assert_eq!(state.pages.activity.filter_category, None);
+    }
+
+    #[test]
+    fn settings_builder_deep_link_mounts_embedded_builder_once() {
+        let mut state = AppState::default();
+        state.set_route(Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        });
+        assert!(state.pages.settings.builder_open);
+        assert!(state.pages.settings.builder_mounted);
+
+        state.pages.settings.builder_open = false;
+        state.set_route(Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        });
+        assert!(state.pages.settings.builder_mounted);
+    }
+
+    #[test]
+    fn leaving_settings_resets_embedded_builder_local_state() {
+        let mut state = AppState::default();
+        state.set_route(Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        });
+        assert!(state.pages.settings.builder_open);
+        assert!(state.pages.settings.builder_mounted);
+
+        state.set_route(Route::Home);
+        assert!(!state.pages.settings.builder_open);
+        assert!(!state.pages.settings.builder_mounted);
     }
 
     #[test]

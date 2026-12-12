@@ -47,6 +47,7 @@ pub enum Route {
     Timespiral,
     Settings {
         group: SettingsGroup,
+        builder_open: bool,
     },
     CategoryBuilder,
     Stopwatch,
@@ -111,7 +112,16 @@ impl Route {
             ),
             Self::Alerts => "/alerts".into(),
             Self::Timespiral => "/timespiral".into(),
-            Self::Settings { group } => format!("/settings/{}", group.slug()),
+            Self::Settings {
+                group,
+                builder_open,
+            } => {
+                let mut path = format!("/settings/{}", group.slug());
+                if *builder_open {
+                    path.push_str("?builder=open");
+                }
+                path
+            }
             Self::CategoryBuilder => "/category-builder".into(),
             Self::Stopwatch => "/stopwatch".into(),
             Self::WorkReport => "/work-report".into(),
@@ -193,6 +203,7 @@ pub fn parse_route(path: &str) -> Route {
         "/settings" => {
             return Route::Settings {
                 group: SettingsGroup::General,
+                builder_open: false,
             };
         }
         "/category-builder" | "/settings/category-builder" => return Route::CategoryBuilder,
@@ -272,7 +283,13 @@ pub fn parse_route(path: &str) -> Route {
             _ => None,
         };
         if let Some(group) = group {
-            return Route::Settings { group };
+            return Route::Settings {
+                group,
+                builder_open: query_string
+                    .and_then(|query| query_param(query, "builder"))
+                    .as_deref()
+                    == Some("open"),
+            };
         }
     }
 
@@ -292,7 +309,8 @@ mod tests {
         assert_eq!(
             parse_route("/settings/privacy"),
             Route::Settings {
-                group: SettingsGroup::Privacy
+                group: SettingsGroup::Privacy,
+                builder_open: false,
             }
         );
         assert_eq!(
@@ -341,6 +359,26 @@ mod tests {
         assert_eq!(
             route.path(),
             "/activity/host/day/2026-12-10?category=Work%3EEmail"
+        );
+    }
+
+    #[test]
+    fn settings_builder_deep_link_roundtrips() {
+        let route = parse_route("/settings/categorization?builder=open");
+        assert_eq!(
+            route,
+            Route::Settings {
+                group: SettingsGroup::Categorization,
+                builder_open: true,
+            }
+        );
+        assert_eq!(route.path(), "/settings/categorization?builder=open");
+        assert_eq!(
+            parse_route("/settings/categorization"),
+            Route::Settings {
+                group: SettingsGroup::Categorization,
+                builder_open: false,
+            }
         );
     }
 

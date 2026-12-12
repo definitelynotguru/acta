@@ -54,6 +54,12 @@ pub struct State {
     pub notify_rows: Option<Vec<NotifyRow>>,
     pub notify_status: String,
     pub supporter_status: String,
+    /// Whether the inline Category Builder collapse is open, matching
+    /// CategorizationSettings.builderOpen upstream.
+    pub builder_open: bool,
+    /// Once opened the embedded builder stays mounted even if the collapse is
+    /// closed again, matching upstream's builderMounted flag.
+    pub builder_mounted: bool,
     /// Lazily discovered upstream sync controller. Keeping it in page state
     /// preserves the running child process when users leave and re-enter
     /// Settings; `OnceLock` also lets the immutable view bind its live labels.
@@ -84,6 +90,8 @@ impl Default for State {
             notify_rows: None,
             notify_status: String::new(),
             supporter_status: String::new(),
+            builder_open: false,
+            builder_mounted: false,
             sync: OnceLock::new(),
         }
     }
@@ -190,6 +198,7 @@ fn nav_item(
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.set_route(Route::Settings {
                 group: group.clone(),
+                builder_open: false,
             });
         })
 }
@@ -1501,7 +1510,76 @@ fn appearance_group(s: &AppState, t: AwTheme) -> El {
     section
 }
 
-fn categorization_group(s: &AppState, t: AwTheme) -> El {
+fn builder_section(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
+    let st = &s.pages.settings;
+    let toggle_label = if st.builder_open {
+        crate::i18n::tr(&locale, "settings.categorization.hideBuilder")
+    } else {
+        crate::i18n::tr(&locale, "settings.categorization.openBuilder")
+    };
+    let mut section = col()
+        .key("settings-builder-section")
+        .w_full()
+        .gap(8.0)
+        .mt(8.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .flex_wrap()
+                .gap(8.0)
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.builderTitle",
+                    ))
+                    .font(type_::h5())
+                    .color(t.text),
+                )
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.builderSubtitle",
+                    ))
+                    .font(type_::label())
+                    .color(t.text_muted),
+                )
+                .child(spacer())
+                .child(crate::pages::settings::categories::outline_button(
+                    "settings-builder-full-page".into(),
+                    crate::i18n::tr(&locale, "settings.categorization.openBuilderFullPage"),
+                    t,
+                    |s: &mut AppState, _tx: &mut Tx| {
+                        s.set_route(Route::CategoryBuilder);
+                    },
+                ))
+                .child(
+                    crate::pages::settings::categories::outline_button(
+                        "settings-builder-toggle".into(),
+                        toggle_label,
+                        t,
+                        |s: &mut AppState, _tx: &mut Tx| {
+                            let open = !s.pages.settings.builder_open;
+                            s.pages.settings.builder_open = open;
+                            if open {
+                                s.pages.settings.builder_mounted = true;
+                            }
+                        },
+                    )
+                    .expanded(st.builder_open),
+                ),
+        );
+    if st.builder_open && st.builder_mounted {
+        section = section.child(
+            el().mt(8.0)
+                .child(crate::pages::category_builder::embedded_view(s, cx, t)),
+        );
+    }
+    section
+}
+
+fn categorization_group(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let st = &s.pages.settings;
     let locale = crate::effective_locale(s);
     let active_pattern = text_setting(
@@ -1526,42 +1604,8 @@ fn categorization_group(s: &AppState, t: AwTheme) -> El {
             .w_full()
             .wrap(),
         )
-        .child(
-            row()
-                .flex_wrap()
-                .items_baseline()
-                .gap(3.0)
-                .child(
-                    text(crate::i18n::tr(
-                        &locale,
-                        "settings.categorization.builderIntro",
-                    ))
-                    .font(type_::label())
-                    .color(t.text_muted),
-                )
-                .child(
-                    text(crate::i18n::tr(
-                        &locale,
-                        "settings.categorization.categoryBuilder",
-                    ))
-                    .font(type_::label())
-                    .color(t.primary)
-                    .key("goto-category-builder")
-                    .cursor(Cursor::Pointer)
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        s.set_route(Route::CategoryBuilder);
-                    }),
-                )
-                .child(
-                    text(crate::i18n::tr(
-                        &locale,
-                        "settings.categorization.builderOutro",
-                    ))
-                    .font(type_::label())
-                    .color(t.text_muted),
-                ),
-        )
         .child(category_editor(s, t))
+        .child(builder_section(s, cx, t))
         .child(crate::shell::divider(t))
         .child(row_layout(
             crate::i18n::tr(&locale, "settings.activePattern.title"),
@@ -2346,10 +2390,10 @@ pub(crate) fn sync_clean_inputs(s: &mut AppState) {
 // Page
 // ---------------------------------------------------------------------------
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let group = match &s.route {
-        Route::Settings { group } => group.clone(),
+        Route::Settings { group, .. } => group.clone(),
         _ => SettingsGroup::General,
     };
 
@@ -2413,7 +2457,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         SettingsGroup::Categorization => (
             crate::i18n::tr(&locale, "settings.groups.categorization"),
             crate::i18n::tr(&locale, "settings.groups.categorizationHelp"),
-            categorization_group(s, t),
+            categorization_group(s, cx, t),
         ),
         SettingsGroup::Notifications => (
             crate::i18n::tr(&locale, "settings.notifications.title"),
@@ -2606,5 +2650,39 @@ mod tests {
         assert!(line.contains("skipped"));
         assert!(line.contains("3-level"));
         assert!(line.contains("duplicate device_id"));
+    }
+
+    #[test]
+    fn open_builder_embeds_category_builder_without_standalone_header() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: true,
+        };
+        app.pages.settings.builder_open = true;
+        app.pages.settings.builder_mounted = true;
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        assert!(rt.find("embedded-category-builder").is_some());
+        let elements = rt.elements();
+        assert!(!elements.iter().any(|element| element.text.as_deref()
+            == Some(crate::i18n::tr("en", "ui.categoryBuilder.title"))));
+        assert!(!elements.iter().any(|element| element.text.as_deref()
+            == Some(crate::i18n::tr("en", "ui.categoryBuilder.intro"))));
+        let toggle = elements
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-builder-toggle"))
+            .expect("builder toggle");
+        assert_eq!(toggle.expanded, Some(true));
     }
 }

@@ -800,6 +800,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                             s.set_route(Route::Settings {
                                 group: SettingsGroup::General,
+                                builder_open: false,
                             });
                         }),
                 )

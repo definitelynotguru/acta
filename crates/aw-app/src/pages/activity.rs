@@ -2921,6 +2921,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                         .on_press(|s: &mut AppState, _tx: &mut Tx| {
                                             s.set_route(Route::Settings {
                                                 group: crate::routes::SettingsGroup::General,
+                                                builder_open: false,
                                             });
                                         }),
                                 ),
@@ -2977,6 +2978,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .on_press(|s: &mut AppState, _tx: &mut Tx| {
                                     s.set_route(Route::Settings {
                                         group: crate::routes::SettingsGroup::Categorization,
+                                        builder_open: false,
                                     });
                                 }),
                         )
