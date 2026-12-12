@@ -1,6 +1,6 @@
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
     hairline, icon, row, spacer, text, text_input,
@@ -425,16 +425,83 @@ fn meta_row(label: &'static str, value: String, _mono: bool, t: AwTheme) -> El {
         .child(text(value).font(type_::BODY).color(t.text))
 }
 
-fn axis_step(span_seconds: f64) -> f64 {
-    // Nice vis-timeline-like steps targeting one tick every ~90px at the desktop width.
+fn axis_step(span_seconds: f64, width_px: f32) -> f64 {
+    // vis-timeline chooses the smallest canonical step whose on-screen spacing
+    // is at least `maxMinorChars` (7) measured characters. Its default minor
+    // character width is about 7px at the oracle font size.
+    let minimum_step = span_seconds * (7.0 * 7.0) / width_px.max(1.0) as f64;
     for step in [
-        300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0,
+        0.001,
+        0.005,
+        0.01,
+        0.05,
+        0.1,
+        0.2,
+        1.0,
+        5.0,
+        10.0,
+        15.0,
+        60.0,
+        300.0,
+        600.0,
+        900.0,
+        3600.0,
+        4.0 * 3600.0,
     ] {
-        if span_seconds / step <= 12.0 {
+        if step > minimum_step {
             return step;
         }
     }
-    86400.0
+    // With `showWeekScale` disabled vis-timeline moves directly from four-hour
+    // ticks to calendar-day ticks, then two-day ticks, then month/year scales.
+    if 12.0 * 3600.0 > minimum_step {
+        86400.0
+    } else if 86400.0 > minimum_step {
+        86400.0
+    } else if 2.0 * 86400.0 > minimum_step {
+        2.0 * 86400.0
+    } else if 30.0 * 86400.0 > minimum_step {
+        30.0 * 86400.0
+    } else if 90.0 * 86400.0 > minimum_step {
+        90.0 * 86400.0
+    } else {
+        365.0 * 86400.0
+    }
+}
+
+fn local_hour_step_floor(instant: DateTime<Utc>, step_seconds: i64) -> DateTime<Utc> {
+    let step_hours = (step_seconds / 3600).max(1) as u32;
+    let local = instant.with_timezone(&Local);
+    let hour = (local.hour() / step_hours) * step_hours;
+    let Some(naive) = local.date_naive().and_hms_opt(hour, 0, 0) else {
+        return instant;
+    };
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(tick) => tick.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(tick, _) => tick.with_timezone(&Utc),
+        chrono::LocalResult::None => instant,
+    }
+}
+
+fn axis_ticks(start: DateTime<Utc>, end: DateTime<Utc>, step_ms: i64) -> Vec<DateTime<Utc>> {
+    let mut ticks = Vec::new();
+    if step_ms <= 0 {
+        return ticks;
+    }
+    let mut tick = if step_ms == 3_600_000 || step_ms == 4 * 3_600_000 {
+        local_hour_step_floor(start, step_ms / 1000)
+    } else {
+        let first = start.timestamp_millis().div_euclid(step_ms) * step_ms;
+        DateTime::<Utc>::from_timestamp_millis(first).unwrap_or(start)
+    };
+    while tick < start {
+        tick += Duration::milliseconds(step_ms);
+    }
+    while tick <= end {
+        ticks.push(tick);
+        tick += Duration::milliseconds(step_ms);
+    }
+    ticks
 }
 
 /// Port of the upstream vis-timeline strip: event bars fitted to their extent,
@@ -512,22 +579,18 @@ fn timeline(
         LineCap::Butt,
         rgb(191, 191, 191),
     );
-    let step = axis_step(span);
-    let first_tick = fit_start.timestamp().div_euclid(step as i64) * step as i64;
-    let mut tick = first_tick;
-    while tick <= fit_end.timestamp() + step as i64 {
-        if tick >= fit_start.timestamp() {
-            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(fit_start);
-            let x = x_for(ts);
-            shape = shape.line(
-                [x, 0.0],
-                [x, height - 1.0],
-                0.55,
-                LineCap::Butt,
-                t.border_light,
-            );
-        }
-        tick += step as i64;
+    let step = axis_step(span, W);
+    let step_ms = (step * 1000.0).round() as i64;
+    let ticks = axis_ticks(fit_start, fit_end, step_ms);
+    for ts in ticks.iter().copied() {
+        let x = x_for(ts);
+        shape = shape.line(
+            [x, 0.0],
+            [x, height - 1.0],
+            0.55,
+            LineCap::Butt,
+            t.border_light,
+        );
     }
 
     // Event bars, colored by category like the upstream vis-timeline.
@@ -617,44 +680,43 @@ fn timeline(
         }
     }
 
-    // Hour tick labels.
-    let mut tick = first_tick;
-    while tick <= fit_end.timestamp() {
-        if tick >= fit_start.timestamp() {
-            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(fit_start);
-            let x = x_for(ts);
-            overlay = overlay.child(
-                text(ts.with_timezone(&Local).format("%H:%M").to_string())
-                    .font(type_::SMALL)
-                    .color(rgb(77, 77, 77))
-                    .absolute(x - 18.0, labels_y)
-                    .w(36.0),
-            );
-        }
-        tick += step as i64;
+    // Minor tick labels. Hour and minute scales use HH:mm in vis-timeline.
+    for ts in ticks.iter().copied() {
+        let x = x_for(ts);
+        overlay = overlay.child(
+            text(ts.with_timezone(&Local).format("%H:%M").to_string())
+                .font(type_::SMALL)
+                .color(rgb(77, 77, 77))
+                .absolute(x - 18.0, labels_y)
+                .w(36.0),
+        );
     }
 
-    // Per-day date labels centered under each visible day.
-    let mut day = fit_start
-        .with_timezone(&Local)
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .unwrap();
-    let end_local = fit_end.with_timezone(&Local);
-    while day <= end_local.naive_local() {
-        if let Some(day_start_local) = Local.from_local_datetime(&day).single() {
-            let day_start = day_start_local.with_timezone(&Utc);
-            let day_end = day_start + Duration::days(1);
-            let vis_start = day_start.max(fit_start);
-            let vis_end = day_end.min(fit_end);
-            if vis_end > vis_start {
-                let cx = (x_for(vis_start) + x_for(vis_end)) / 2.0;
+    // Major labels are anchored to the left edge and to visible midnights,
+    // not centered underneath each day. This mirrors vis-timeline's major
+    // text placement for hour/minute scales.
+    let start_local = fit_start.with_timezone(&Local);
+    overlay = overlay.child(
+        text(start_local.format("%a %-d %B").to_string())
+            .font(type_::SMALL)
+            .color(rgb(77, 77, 77))
+            .absolute(3.0, dates_y)
+            .w(120.0),
+    );
+    let mut day = start_local.date_naive() + chrono::Duration::days(1);
+    let end_day = fit_end.with_timezone(&Local).date_naive();
+    while day <= end_day {
+        if let Some(naive) = day.and_hms_opt(0, 0, 0)
+            && let Some(midnight) = Local.from_local_datetime(&naive).earliest()
+        {
+            let x = x_for(midnight.with_timezone(&Utc));
+            if x > 110.0 && x < W - 20.0 {
                 overlay = overlay.child(
-                    text(day_start_local.format("%a %-d %B").to_string())
+                    text(day.format("%a %-d %B").to_string())
                         .font(type_::SMALL)
                         .color(rgb(77, 77, 77))
-                        .absolute((cx - 55.0).max(0.0), dates_y)
-                        .w(110.0),
+                        .absolute(x + 3.0, dates_y)
+                        .w(120.0),
                 );
             }
         }
@@ -2311,6 +2373,35 @@ mod tests {
             "Start must be a valid datetime.",
             "End must be a valid datetime.",
         )
+    }
+
+    #[test]
+    fn vis_axis_step_uses_oracle_pixel_density() {
+        // A roughly 29-hour extent across 1092px gives 4-hour ticks in
+        // upstream vis-timeline, not the old fixed count-based 3-hour ticks.
+        assert_eq!(axis_step(29.0 * 3600.0, 1092.0), 4.0 * 3600.0);
+        assert_eq!(axis_step(24.0 * 3600.0, 1092.0), 4.0 * 3600.0);
+    }
+
+    #[test]
+    fn hour_axis_ticks_align_to_local_wall_clock_step() {
+        let start = DateTime::<Utc>::from_timestamp(1_787_286_000, 0).unwrap();
+        let end = start + Duration::hours(12);
+        let ticks = axis_ticks(start, end, 4 * 3_600_000);
+        assert!(!ticks.is_empty());
+        assert!(ticks.iter().all(|tick| {
+            let local = tick.with_timezone(&Local);
+            local.hour() % 4 == 0 && local.minute() == 0 && local.second() == 0
+        }));
+        assert!(ticks[0] >= start);
+        assert!(ticks[0] - start <= Duration::hours(4));
+    }
+
+    #[test]
+    fn subsecond_axis_ticks_are_not_rounded_away() {
+        let start = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let end = start + Duration::milliseconds(700);
+        assert!(!axis_ticks(start, end, 200).is_empty());
     }
 
     #[test]
