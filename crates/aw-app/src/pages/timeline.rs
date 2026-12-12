@@ -98,7 +98,7 @@ pub struct State {
     /// the month its inline calendar is browsing.
     pub(crate) edit_datetime_picker: Option<event_editor_datetime::EditorDateTimePickerState>,
     pub edit_load_loader: Latest<(String, i64, Result<Option<Event>, String>)>,
-    pub edit_mutation_loader: Latest<(String, bool, Result<(), String>)>,
+    pub edit_mutation_loader: Latest<(String, bool, Result<TimelineMutationSuccess, String>)>,
     pub edit_loading: bool,
     pub edit_busy: bool,
     pub edit_busy_backup: Option<EditDraft>,
@@ -315,6 +315,12 @@ enum EditMutation {
     Delete(i64),
 }
 
+#[derive(Clone)]
+pub(crate) enum TimelineMutationSuccess {
+    Save(Event),
+    Delete(i64),
+}
+
 fn start_edit_mutation(
     s: &mut AppState,
     bucket_id: &str,
@@ -338,14 +344,42 @@ fn start_edit_mutation(
         |(server_url, bucket_id, mutation, is_save)| {
             let result = crate::api::client_for(&server_url).and_then(|client| {
                 match mutation {
-                    EditMutation::Save(event) => client.insert_event(&bucket_id, &event),
-                    EditMutation::Delete(event_id) => client.delete_event(&bucket_id, event_id),
+                    EditMutation::Save(event) => client
+                        .insert_event(&bucket_id, &event)
+                        .map(|_| TimelineMutationSuccess::Save(event)),
+                    EditMutation::Delete(event_id) => client
+                        .delete_event(&bucket_id, event_id)
+                        .map(|_| TimelineMutationSuccess::Delete(event_id)),
                 }
                 .map_err(|err| err.to_string())
             });
             (bucket_id, is_save, result)
         },
     );
+}
+
+/// VisTimeline bridges the confirmed save with an immediate local override
+/// while the parent Timeline invalidates and refetches its cached range.
+pub(crate) fn apply_saved_event_to_cache(state: &mut State, bucket_id: &str, saved: &Event) {
+    if let Some(events) = state.range_events_by_bucket.get_mut(bucket_id)
+        && let Some(existing) = events.iter_mut().find(|existing| existing.id == saved.id)
+    {
+        *existing = saved.clone();
+    }
+}
+
+/// Re-fetch the data families VisTimeline/Timeline invalidate after a save.
+/// Custom ranges use Timeline's independent bucket query; duration mode uses
+/// the shared core cache. Canonical category/AFK rows are invalidated in both
+/// modes.
+pub(crate) fn refresh_after_save(s: &mut AppState) {
+    if s.pages.timeline.last_duration_mode {
+        s.force_refresh = true;
+    } else if let Some((start, end)) = s.pages.timeline.range_start.zip(s.pages.timeline.range_end)
+    {
+        load_range_events(s, start, end);
+    }
+    load_timeline_server_queries(s);
 }
 
 fn editor_datetime_action(s: &mut AppState, action: event_editor_datetime::EditorDateTimeAction) {
@@ -3721,6 +3755,27 @@ mod tests {
         }
         assert!(rt.find("timeline-editor-dialog").is_none());
         assert!(rt.state.pages.timeline.edit.is_none());
+    }
+
+    #[test]
+    fn saved_event_patches_cached_custom_range_row() {
+        let mut state = State::default();
+        let mut event = Event::new(Utc::now(), Duration::seconds(4), serde_json::Map::new());
+        event.id = Some(7);
+        state
+            .range_events_by_bucket
+            .insert("bucket".into(), vec![event.clone()]);
+
+        let mut saved = event.clone();
+        saved
+            .data
+            .insert("title".into(), serde_json::json!("edited"));
+        apply_saved_event_to_cache(&mut state, "bucket", &saved);
+
+        assert_eq!(
+            state.range_events_by_bucket["bucket"][0].data.get("title"),
+            Some(&serde_json::json!("edited"))
+        );
     }
 
     #[test]

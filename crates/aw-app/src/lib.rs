@@ -643,31 +643,49 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
-    if let Some((_bucket_id, is_save, result)) = s.pages.timeline.edit_mutation_loader.take() {
-        let state = &mut s.pages.timeline;
-        state.edit_busy = false;
-        match result {
-            Ok(()) => {
-                state.edit = None;
-                state.edit_busy_backup = None;
-                s.force_refresh = true;
-            }
-            Err(error) => {
-                let mut draft = state.edit_busy_backup.take().unwrap_or_else(|| {
-                    crate::pages::timeline::EditDraft {
-                        bucket_id: String::new(),
-                        event_id: 0,
-                        start: rune::TextEdit::default(),
-                        end: rune::TextEdit::default(),
-                        data_fields: Vec::new(),
-                        error: None,
-                        ready: false,
+    if let Some((bucket_id, is_save, result)) = s.pages.timeline.edit_mutation_loader.take() {
+        let mut saved_refresh = false;
+        {
+            let state = &mut s.pages.timeline;
+            state.edit_busy = false;
+            match result {
+                Ok(success) => {
+                    state.edit = None;
+                    state.edit_busy_backup = None;
+                    if let crate::pages::timeline::TimelineMutationSuccess::Save(event) = success {
+                        crate::pages::timeline::apply_saved_event_to_cache(
+                            state, &bucket_id, &event,
+                        );
+                        if let crate::model::Load::Ready(core) = &mut s.core
+                            && let Some(events) = core.events_by_bucket.get_mut(&bucket_id)
+                            && let Some(existing) =
+                                events.iter_mut().find(|existing| existing.id == event.id)
+                        {
+                            *existing = event;
+                        }
+                        saved_refresh = true;
                     }
-                });
-                let _ = is_save;
-                draft.error = Some(error);
-                state.edit = Some(draft);
+                }
+                Err(error) => {
+                    let mut draft = state.edit_busy_backup.take().unwrap_or_else(|| {
+                        crate::pages::timeline::EditDraft {
+                            bucket_id: String::new(),
+                            event_id: 0,
+                            start: rune::TextEdit::default(),
+                            end: rune::TextEdit::default(),
+                            data_fields: Vec::new(),
+                            error: None,
+                            ready: false,
+                        }
+                    });
+                    let _ = is_save;
+                    draft.error = Some(error);
+                    state.edit = Some(draft);
+                }
             }
+        }
+        if saved_refresh {
+            crate::pages::timeline::refresh_after_save(s);
         }
         tx.instant();
         changed = true;
