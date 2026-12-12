@@ -2547,19 +2547,21 @@ impl CustomVisSurface {
         self.native_view.clone()
     }
 
-    #[cfg(target_os = "macos")]
-    fn has_webview(&self) -> bool {
-        self.webview.is_some()
-    }
-
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    fn has_webview(&self) -> bool {
-        self.webview.is_some()
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    fn mountable_native_view(&self) -> Option<NativeView> {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.webview_failed {
+            return None;
+        }
+        // Rune attaches the Linux/Windows host only after the element is drawn,
+        // so the host must be mounted before the platform webview can exist.
+        // Waiting for `webview.is_some()` here deadlocks that bootstrap.
+        Some(self.native_view())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    fn has_webview(&self) -> bool {
-        false
+    fn mountable_native_view(&self) -> Option<NativeView> {
+        None
     }
 
     #[cfg(target_os = "macos")]
@@ -2778,7 +2780,7 @@ fn custom_vis_body(
         let mut surfaces = state.custom_vis_surfaces.borrow_mut();
         let surface = surfaces.entry(key).or_insert_with(CustomVisSurface::new);
         surface.sync_webview(&link);
-        surface.has_webview().then(|| surface.native_view())
+        surface.mountable_native_view()
     };
     if let Some(native_view) = embedded {
         // HTML iframes default to 300×150 CSS pixels; upstream applies no
@@ -3886,6 +3888,13 @@ mod tests {
 
         state.set_route(Route::Home);
         assert!(state.pages.activity.custom_vis_surfaces.borrow().is_empty());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn custom_vis_mounts_native_host_before_webview_exists() {
+        let surface = CustomVisSurface::new();
+        assert!(surface.mountable_native_view().is_some());
     }
 
     #[test]
