@@ -1196,11 +1196,11 @@ pub(crate) fn category_edit_modal(
                     .center_y()
                     .gap(4.0)
                     .cursor(Cursor::Pointer)
-                    .child(
-                        text(if selected { "☑" } else { "☐" })
-                            .font(type_::body())
-                            .color(t.text),
-                    )
+                    .child(bootstrap_checkbox(
+                        format!("{key_prefix}-match-field-{field}-box"),
+                        selected,
+                        t,
+                    ))
                     .child(text(field.clone()).font(type_::body()).color(t.text))
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         let fields = &mut s.pages.category_builder.editor.edit_match_fields;
@@ -2940,6 +2940,31 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 }
 
 /// Small iOS-style switch used across the settings pages.
+fn bootstrap_checkbox(key: impl Into<String>, checked: bool, t: AwTheme) -> El {
+    let key = key.into();
+    let fill = if checked { t.primary } else { t.surface };
+    let border = if checked {
+        t.primary
+    } else {
+        rgb(173, 181, 189)
+    };
+    let mut box_el = el()
+        .key(key)
+        .size(16.0, 16.0)
+        .corners([4.0; 4])
+        .border(1.0, border)
+        .fill(fill)
+        .center();
+    if checked {
+        box_el = box_el.child(
+            text("✓")
+                .font(rune::tok::TextStyle::new(10.0, 700.0).lh(10.0))
+                .color(Color::WHITE),
+        );
+    }
+    box_el
+}
+
 pub fn toggle_switch(
     key: impl Into<String>,
     on: bool,
@@ -3847,6 +3872,13 @@ mod tests {
     }
 
     fn settings_modal_runtime_with_priority(priority: &str) -> rune::Runtime<AppState> {
+        settings_modal_runtime_with_options(priority, false)
+    }
+
+    fn settings_modal_runtime_with_options(
+        priority: &str,
+        stored_match_keys: bool,
+    ) -> rune::Runtime<AppState> {
         let mut app = AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
             group: crate::routes::SettingsGroup::Categorization,
@@ -3856,6 +3888,11 @@ mod tests {
         let mut child = catpath(&["Work", "Programming"]);
         child.rule_none = false;
         child.regex = "code".into();
+        if stored_match_keys {
+            child
+                .extra_rule
+                .insert("select_keys".into(), json!(["app", "title"]));
+        }
         let mut classes = vec![parent, child];
         super::assign_ids(&mut classes);
         let child = classes[1].clone();
@@ -4169,6 +4206,24 @@ mod tests {
         assert_eq!(
             control.border_color,
             Some(crate::theme::theme(false).success)
+        );
+    }
+
+    #[test]
+    fn settings_category_match_fields_use_bootstrap_checkboxes() {
+        let mut rt = settings_modal_runtime_with_options("", true);
+        rt.frame(0.0);
+        let checkbox = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-category-match-field-app-box"))
+            .expect("match-field checkbox box");
+        assert_eq!(checkbox.rect[2], 16.0);
+        assert_eq!(checkbox.rect[3], 16.0);
+        assert_eq!(checkbox.fill, crate::theme::theme(false).primary);
+        assert_eq!(
+            checkbox.border_color,
+            Some(crate::theme::theme(false).primary)
         );
     }
 
