@@ -1780,6 +1780,24 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     Some(root)
 }
 
+pub(crate) fn route_category_to_filter(category: &str) -> String {
+    category.split('>').collect::<Vec<_>>().join(" > ")
+}
+
+pub(crate) fn filter_category_to_route(filter: &str) -> String {
+    filter.split(" > ").collect::<Vec<_>>().join(">")
+}
+
+/// Activity's category filter is route state upstream: the select writes the
+/// browser-style `a>b` query parameter and the route change triggers refresh.
+pub(crate) fn set_category_filter(s: &mut AppState, filter: Option<String>) {
+    s.pages.activity.filter_category = filter.clone();
+    if let Route::Activity { category, .. } = &mut s.route {
+        *category = filter.as_deref().map(filter_category_to_route);
+    }
+    s.force_refresh = true;
+}
+
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let (host, date, period, requested_view_id) = match &s.route {
@@ -1788,6 +1806,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             date,
             period_length,
             view_id,
+            ..
         } => (
             host.clone(),
             date.clone(),
@@ -2789,12 +2808,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .width(320.0)
             .open_state(&category_select_state, activity_select_access(select_key))
             .on_choose(|s: &mut AppState, id, _tx| {
-                s.pages.activity.filter_category = if id == "__all" {
-                    None
-                } else {
-                    Some(id.to_string())
-                };
-                s.force_refresh = true;
+                set_category_filter(s, (id != "__all").then(|| id.to_string()));
             })
             .build(&kit, &mut overlays);
         let right = col()
@@ -3586,6 +3600,7 @@ mod tests {
             period_length: Some("day".into()),
             date: Some("2026-02-18".into()),
             view_id: None,
+            category: None,
         };
         apply_period_to_route(&mut route, "all", "Monday", "04:00");
         assert_eq!(
@@ -3595,6 +3610,7 @@ mod tests {
                 period_length: Some("all".into()),
                 date: None,
                 view_id: None,
+                category: None,
             }
         );
         assert!(!shows_period_navigation("all"));
@@ -3684,6 +3700,7 @@ mod tests {
             period_length: None,
             date: None,
             view_id: None,
+            category: None,
         };
         app.pages.activity.editing = true;
         app.pages.activity.confirm_remove = true;
@@ -3723,6 +3740,7 @@ mod tests {
             period_length: None,
             date: None,
             view_id: None,
+            category: None,
         };
         app.pages.activity.new_view_open = true;
         let mut rt = rune::Runtime::new(
@@ -3741,5 +3759,40 @@ mod tests {
             .expect("new view modal");
         assert_eq!(modal.rect[1], 28.0);
         assert_eq!(modal.rect[2], 500.0);
+    }
+
+    #[test]
+    fn selecting_a_category_filter_updates_the_route_query() {
+        let mut state = crate::AppState::default();
+        state.route = crate::routes::Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: Some("2026-12-10".into()),
+            view_id: None,
+            category: None,
+        };
+
+        crate::pages::activity::set_category_filter(&mut state, Some("Work > Email".into()));
+        assert_eq!(
+            state.route,
+            crate::routes::Route::Activity {
+                host: "host".into(),
+                period_length: Some("day".into()),
+                date: Some("2026-12-10".into()),
+                view_id: None,
+                category: Some("Work>Email".into()),
+            }
+        );
+        assert_eq!(
+            state.pages.activity.filter_category.as_deref(),
+            Some("Work > Email")
+        );
+
+        crate::pages::activity::set_category_filter(&mut state, None);
+        assert!(matches!(
+            state.route,
+            crate::routes::Route::Activity { category: None, .. }
+        ));
+        assert_eq!(state.pages.activity.filter_category, None);
     }
 }

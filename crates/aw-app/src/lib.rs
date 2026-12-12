@@ -144,6 +144,11 @@ impl AppState {
         if let Some(query) = query_navigation {
             crate::pages::query::apply_route_query(self, query.as_deref());
         }
+        if let Route::Activity { category, .. } = &self.route {
+            self.pages.activity.filter_category = category
+                .as_deref()
+                .map(crate::pages::activity::route_category_to_filter);
+        }
         if let Some(bucket_id) = bucket_navigation {
             crate::pages::bucket_detail::prefetch(self, &bucket_id);
         }
@@ -229,6 +234,7 @@ pub fn activity_route(host: &str) -> Route {
         period_length: Some("day".into()),
         date: None,
         view_id: None,
+        category: None,
     }
 }
 
@@ -1093,6 +1099,7 @@ scene!(
         period_length: Some("day".into()),
         date: Some("2026-12-10".into()),
         view_id: None,
+        category: None,
     }
 );
 fn scene_buckets(s: &mut AppState) {
@@ -1407,6 +1414,45 @@ mod tests {
             state.pages.query.query_code.text,
             crate::pages::query::DEFAULT_QUERY
         );
+    }
+
+    #[test]
+    fn activity_category_deep_link_drives_filter_state() {
+        let mut state = AppState::default();
+        state.set_route(Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: Some("2026-12-10".into()),
+            view_id: None,
+            category: Some("Work>Email".into()),
+        });
+        assert_eq!(
+            state.pages.activity.filter_category.as_deref(),
+            Some("Work > Email")
+        );
+
+        state.pages.activity.filter_category = Some("Personal".into());
+        state.set_route(Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: Some("2026-12-10".into()),
+            view_id: Some("custom".into()),
+            category: Some("Work>Email".into()),
+        });
+        assert_eq!(
+            state.pages.activity.filter_category.as_deref(),
+            Some("Work > Email")
+        );
+
+        state.set_route(Route::Home);
+        state.set_route(Route::Activity {
+            host: "host".into(),
+            period_length: Some("day".into()),
+            date: Some("2026-12-10".into()),
+            view_id: None,
+            category: None,
+        });
+        assert_eq!(state.pages.activity.filter_category, None);
     }
 
     #[test]

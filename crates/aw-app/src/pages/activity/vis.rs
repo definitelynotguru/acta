@@ -4090,6 +4090,7 @@ mod tests {
             period_length: None,
             date: None,
             view_id: None,
+            category: None,
         });
         state
             .pages
@@ -4110,6 +4111,7 @@ mod tests {
             period_length: None,
             date: None,
             view_id: None,
+            category: None,
         });
         state
             .pages
@@ -4258,6 +4260,7 @@ mod tests {
             period_length: Some("day".into()),
             date: None,
             view_id: Some("custom".into()),
+            category: None,
         };
         let server_views = views::default_views();
         let settings = json!({ "views": views::views_to_value(&server_views) });
@@ -4283,6 +4286,7 @@ mod tests {
             period_length: Some("day".into()),
             date: None,
             view_id: Some("custom".into()),
+            category: None,
         };
         let server_views = s.pages.activity.views.clone();
         let settings = json!({ "views": views::views_to_value(&server_views) });

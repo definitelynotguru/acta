@@ -29,6 +29,7 @@ pub enum Route {
         period_length: Option<String>,
         date: Option<String>,
         view_id: Option<String>,
+        category: Option<String>,
     },
     Buckets,
     Bucket {
@@ -69,6 +70,7 @@ impl Route {
                 period_length,
                 date,
                 view_id,
+                category,
             } => {
                 let mut path = format!("/activity/{host}");
                 if let Some(period) = period_length {
@@ -82,6 +84,13 @@ impl Route {
                 if let Some(view) = view_id {
                     path.push_str("/view/");
                     path.push_str(view);
+                }
+                if let Some(category) = category {
+                    path.push_str("?category=");
+                    path.push_str(
+                        &url::form_urlencoded::byte_serialize(category.as_bytes())
+                            .collect::<String>(),
+                    );
                 }
                 path
             }
@@ -230,6 +239,7 @@ pub fn parse_route(path: &str) -> Route {
                 period_length,
                 date,
                 view_id,
+                category: query_string.and_then(|query| query_param(query, "category")),
             };
         }
         return Route::NotFound {
@@ -316,6 +326,25 @@ mod tests {
     }
 
     #[test]
+    fn activity_category_query_roundtrips_browser_format() {
+        let route = parse_route("/activity/host/day/2026-12-10?category=Work%3EEmail");
+        assert_eq!(
+            route,
+            Route::Activity {
+                host: "host".into(),
+                period_length: Some("day".into()),
+                date: Some("2026-12-10".into()),
+                view_id: None,
+                category: Some("Work>Email".into()),
+            }
+        );
+        assert_eq!(
+            route.path(),
+            "/activity/host/day/2026-12-10?category=Work%3EEmail"
+        );
+    }
+
+    #[test]
     fn parse_activity_and_landing_paths() {
         assert_eq!(
             parse_route("/activity/host%20one/view/"),
@@ -324,6 +353,7 @@ mod tests {
                 period_length: None,
                 date: None,
                 view_id: None,
+                category: None,
             }
         );
         assert_eq!(
@@ -333,6 +363,7 @@ mod tests {
                 period_length: Some("day".into()),
                 date: Some("2026-12-10".into()),
                 view_id: Some("custom".into()),
+                category: None,
             }
         );
     }
