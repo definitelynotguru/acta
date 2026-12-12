@@ -80,10 +80,10 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     InstalledExe := Uppercase(ExpandConstant('{app}\aw-app.exe'));
-    OwnsEntry := not RegQueryStringValue(HKEY_CURRENT_USER,
+    OwnsEntry := RegQueryStringValue(HKEY_CURRENT_USER,
       'Software\Microsoft\Windows\CurrentVersion\Run', 'aw-tauri', Command);
-    if (not OwnsEntry) and (Pos(InstalledExe, Uppercase(Command)) > 0) then
-      OwnsEntry := True;
+    if OwnsEntry then
+      OwnsEntry := Pos(InstalledExe, Uppercase(Command)) > 0;
     if OwnsEntry then
     begin
       RegDeleteValue(HKEY_CURRENT_USER,

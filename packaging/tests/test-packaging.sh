@@ -29,6 +29,12 @@ assert_contains() {
     grep -qF "$needle" "$file" || fail "$file does not contain $needle"
 }
 
+assert_not_contains() {
+    local file="$1"
+    local needle="$2"
+    ! grep -qF "$needle" "$file" || fail "$file unexpectedly contains $needle"
+}
+
 # Template rendering is the smallest public seam shared by all platforms.
 cat > "$TMP_ROOT/template.in" <<'EOF'
 name=@APP_NAME@
@@ -315,6 +321,8 @@ assert_file "$AW_DIST_DIR/windows/activitywatch-setup.iss"
 assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "aw-app.exe"
 assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "WebView2RuntimeInstalled"
 assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "MicrosoftEdgeWebview2Setup.exe"
+assert_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "OwnsEntry := RegQueryStringValue"
+assert_not_contains "$AW_DIST_DIR/windows/activitywatch-setup.iss" "OwnsEntry := not RegQueryStringValue"
 
 # Updater manifest generation mirrors the upstream Tauri feed shape without
 # signing, uploading, or publishing anything. Fixture .sig contents are opaque
