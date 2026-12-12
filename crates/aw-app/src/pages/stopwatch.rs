@@ -264,6 +264,14 @@ fn query_events(
     Ok((events, has_more_running, has_more_history))
 }
 
+fn next_running_page_limits(state: &State) -> (usize, usize) {
+    (state.running_limit.get() + 100, state.history_limit.get())
+}
+
+fn next_history_page_limits(state: &State) -> (usize, usize) {
+    (state.running_limit.get(), state.history_limit.get() + 100)
+}
+
 fn request_events(s: &mut AppState, running_limit: usize, history_limit: usize) {
     let state = &mut s.pages.stopwatch;
     state.refreshing.set(true);
@@ -1594,10 +1602,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 !refreshing,
                 t,
                 |s: &mut AppState, _tx| {
-                    let state = &s.pages.stopwatch;
-                    let running_limit = state.requested_running_limit.get() + 100;
-                    state.requested_running_limit.set(running_limit);
-                    let history_limit = state.requested_history_limit.get();
+                    let (running_limit, history_limit) =
+                        next_running_page_limits(&s.pages.stopwatch);
+                    s.pages.stopwatch.requested_running_limit.set(running_limit);
                     request_events(s, running_limit, history_limit);
                 },
             )));
@@ -1636,10 +1643,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     !refreshing,
                     t,
                     |s: &mut AppState, _tx| {
-                        let state = &s.pages.stopwatch;
-                        let running_limit = state.requested_running_limit.get();
-                        let history_limit = state.requested_history_limit.get() + 100;
-                        state.requested_history_limit.set(history_limit);
+                        let (running_limit, history_limit) =
+                            next_history_page_limits(&s.pages.stopwatch);
+                        s.pages.stopwatch.requested_history_limit.set(history_limit);
                         request_events(s, running_limit, history_limit);
                     },
                 )));
@@ -2111,6 +2117,18 @@ mod tests {
         assert_eq!(events[0].data.get("running"), Some(&json!(false)));
         assert_eq!(events[0].duration, chrono::Duration::seconds(20));
         assert!(!state.event_cache.borrow().contains_key(&5));
+    }
+
+    #[test]
+    fn show_more_retries_from_last_committed_limits() {
+        let state = State::default();
+        state.running_limit.set(100);
+        state.history_limit.set(100);
+        state.requested_running_limit.set(200);
+        state.requested_history_limit.set(250);
+
+        assert_eq!(next_running_page_limits(&state), (200, 100));
+        assert_eq!(next_history_page_limits(&state), (100, 200));
     }
 
     #[test]
