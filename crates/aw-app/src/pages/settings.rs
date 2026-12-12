@@ -1606,16 +1606,8 @@ fn categorization_group(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     col()
         .w_full()
         .gap(14.0)
-        .child(
-            text(crate::i18n::tr(
-                &locale,
-                "settings.categorization.rulesHelp",
-            ))
-            .font(type_::label())
-            .color(t.text_muted)
-            .w_full()
-            .wrap(),
-        )
+        .child(crate::pages::settings::categories::category_intro(s, t))
+        .child(crate::pages::settings::categories::category_set_panel(s, t))
         .child(category_editor(s, t))
         .child(builder_section(s, cx, t))
         .child(crate::shell::divider(t))
@@ -2699,6 +2691,173 @@ mod tests {
     }
 
     #[test]
+    fn categorization_settings_show_upstream_intro_and_category_set_panel() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({
+            "category_sets": [
+                {"id": "default", "categories": []},
+                {"id": "focus", "categories": []}
+            ],
+            "active_set_ids": ["default"],
+        });
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                view(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        assert!(rt.find("category-set-panel").is_some());
+        assert!(rt.find("category-set-select").is_some());
+        assert!(rt.find("category-set-extra-focus").is_some());
+        let elements = rt.elements();
+        assert!(elements.iter().any(|element| element.text.as_deref()
+            == Some(crate::i18n::tr("en", "settings.categorization.forum"))));
+        assert!(elements.iter().any(|element| element.text.as_deref()
+            == Some(crate::i18n::tr(
+                "en",
+                "settings.categorization.documentation"
+            ))));
+        assert!(elements.iter().any(|element| element.text.as_deref()
+            == Some(crate::i18n::tr("en", "settings.categorization.alsoApply"))));
+    }
+
+    #[test]
+    fn category_set_select_and_extra_checkbox_update_in_memory_store() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({
+            "category_sets": [
+                {"id": "default", "categories": [{"name": ["Work"], "rule": {"type": "regex", "regex": "work"}}]},
+                {"id": "focus", "categories": [{"name": ["Focus"], "rule": {"type": "regex", "regex": "focus"}}]}
+            ],
+            "active_set_ids": ["default"],
+        });
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        rt.click("category-set-extra-focus");
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .pages
+                .category_builder
+                .editor
+                .active_set_ids
+                .as_deref(),
+            Some(&["default".to_string(), "focus".to_string()][..])
+        );
+        assert!(rt.state.pages.category_builder.editor.dirty);
+
+        rt.click("category-set-select");
+        rt.frame(0.016);
+        rt.click("category-set-option-1");
+        rt.frame(0.016);
+        assert!(rt.find("category-set-switch-modal").is_some());
+        rt.click("category-set-switch-confirm");
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .pages
+                .category_builder
+                .editor
+                .active_set_ids
+                .as_deref(),
+            Some(&["focus".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn category_set_create_and_delete_modals_follow_upstream_flow() {
+        let mut app = crate::AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+            builder_open: false,
+        };
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = serde_json::json!({
+            "category_sets": [{"id": "default", "categories": []}],
+            "active_set_ids": ["default"],
+        });
+        app.core = crate::model::Load::Ready(core);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
+                crate::shell::shell(s, cx, crate::theme::theme(false))
+            },
+            (1100.0, 1000.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.016);
+
+        rt.click("category-set-new");
+        rt.frame(0.016);
+        assert!(rt.find("category-set-create-modal").is_some());
+        rt.state.pages.category_builder.editor.create_set_name = rune::TextEdit::new("focus");
+        rt.click("category-set-create-confirm");
+        rt.frame(0.016);
+        assert!(rt.find("category-set-create-modal").is_none());
+        assert_eq!(
+            rt.state
+                .pages
+                .category_builder
+                .editor
+                .active_set_ids
+                .as_deref(),
+            Some(&["focus".to_string()][..])
+        );
+        assert!(rt.state.pages.category_builder.editor.dirty);
+
+        rt.click("category-set-delete");
+        rt.frame(0.016);
+        assert!(rt.find("category-set-delete-modal").is_some());
+        rt.click("category-set-delete-confirm");
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .pages
+                .category_builder
+                .editor
+                .active_set_ids
+                .as_deref(),
+            Some(&["default".to_string()][..])
+        );
+        assert!(
+            rt.state
+                .pages
+                .category_builder
+                .editor
+                .classes_write_loader
+                .is_busy(),
+            "upstream immediately saves after deleting a set"
+        );
+    }
+
+    #[test]
     fn clean_category_tree_save_button_is_disabled_like_upstream() {
         let mut app = crate::AppState::new("http://server".into());
         app.route = crate::routes::Route::Settings {
@@ -2715,7 +2874,7 @@ mod tests {
             |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
                 view(s, cx, crate::theme::theme(false))
             },
-            (1100.0, 1000.0),
+            (1100.0, 1400.0),
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
@@ -2734,6 +2893,21 @@ mod tests {
             "upstream disables Save while classes_unsaved_changes is false"
         );
         assert!(rt.find("cat-discard").is_none());
+        let elements = rt.elements();
+        let add = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("cat-add"))
+            .expect("add category button");
+        let save = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("cat-save"))
+            .expect("save button");
+        assert_eq!(
+            add.rect[3], 38.0,
+            "upstream bottom buttons are normal Bootstrap size"
+        );
+        assert_eq!(save.rect[3], 38.0);
+        assert_eq!(add.fill, crate::theme::rgb(108, 117, 125));
     }
 
     #[test]
@@ -2751,7 +2925,7 @@ mod tests {
             |s: &crate::AppState, cx: &mut Cx<crate::AppState>| {
                 view(s, cx, crate::theme::theme(false))
             },
-            (1100.0, 1000.0),
+            (1100.0, 1400.0),
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
@@ -2806,6 +2980,40 @@ mod tests {
                 .iter()
                 .any(|element| element.text.as_deref() == Some("Minecraft|RimWorld")),
             "the regex is a separate Bootstrap code-styled segment upstream"
+        );
+        let programming_prefix = elements
+            .iter()
+            .filter(|element| element.text.as_deref() == Some("Rule (regex):"))
+            .nth(1)
+            .expect("programming rule prefix")
+            .clone();
+        let programming_regex = elements
+            .iter()
+            .find(|element| {
+                element
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("GitHub|Stack Overflow|BitBucket"))
+            })
+            .expect("programming regex")
+            .clone();
+        let email_regex = elements
+            .iter()
+            .find(|element| {
+                element
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Gmail|Thunderbird|mutt"))
+            })
+            .expect("email regex")
+            .clone();
+        assert_eq!(
+            programming_regex.rect[0], programming_prefix.rect[0],
+            "long regexes wrap to the next browser inline line at the rule column's left edge"
+        );
+        assert!(
+            email_regex.rect[0] > programming_prefix.rect[0],
+            "short regexes remain inline after their label"
         );
         assert!(
             prefix.rect[0] - work.rect[0] > 180.0,

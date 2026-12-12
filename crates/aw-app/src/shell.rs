@@ -811,6 +811,9 @@ fn push_modal_overlays(s: &AppState, t: AwTheme, overlays: &mut Vec<El>) {
         if let Some(modal) = crate::pages::settings::categories::settings_category_modal(s, t) {
             overlays.push(modal);
         }
+        if let Some(modal) = crate::pages::settings::categories::settings_category_set_modal(s, t) {
+            overlays.push(modal);
+        }
     }
     if matches!(s.route, Route::CategoryBuilder) {
         if let Some(modal) = crate::pages::category_builder::modal_overlay(s, t) {

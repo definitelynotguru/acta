@@ -48,7 +48,10 @@ pub struct SettingWriteAnswer {
 #[derive(Clone, Debug)]
 pub struct CategoryImportAnswer {
     pub path: PathBuf,
-    pub result: Result<Vec<CatEdit>, String>,
+    /// Optional category-set id followed by the imported categories. Legacy
+    /// exports have no id and import into the effective class list directly;
+    /// named exports first show upstream's replace/layer choice modal.
+    pub result: Result<(Option<String>, Vec<CatEdit>), String>,
 }
 
 #[derive(Clone, Debug)]
@@ -644,7 +647,10 @@ pub(crate) fn apply_classes_write_answer(s: &mut AppState, answer: SettingWriteA
     }
 }
 
-fn parse_import_file(path: &std::path::Path, locale: &str) -> Result<Vec<CatEdit>, String> {
+fn parse_import_file(
+    path: &std::path::Path,
+    locale: &str,
+) -> Result<(Option<String>, Vec<CatEdit>), String> {
     let invalid =
         || crate::i18n::tr(locale, "settings.categorization.invalidImportFile").to_string();
     let parsed = std::fs::read_to_string(path)
@@ -657,7 +663,8 @@ fn parse_import_file(path: &std::path::Path, locale: &str) -> Result<Vec<CatEdit
     if categories.iter().any(Option::is_none) {
         return Err("Could not import categories: file contains an invalid category.".into());
     }
-    Ok(categories.into_iter().flatten().collect())
+    let id = parsed.get("id").and_then(Value::as_str).map(str::to_string);
+    Ok((id, categories.into_iter().flatten().collect()))
 }
 
 pub(crate) fn apply_import_answer(s: &mut AppState, answer: CategoryImportAnswer) {
@@ -665,18 +672,26 @@ pub(crate) fn apply_import_answer(s: &mut AppState, answer: CategoryImportAnswer
         return;
     }
     s.pages.category_builder.editor.pending_import_path = None;
-    let editor = &mut s.pages.category_builder.editor;
     match answer.result {
-        Ok(mut categories) => {
-            // Upstream `import()` is `assignIds(createMissingParents(classes))`.
+        Ok((Some(id), categories)) => {
+            s.pages.category_builder.editor.pending_import_set = Some((id, categories));
+        }
+        Ok((None, mut categories)) => {
+            // Upstream legacy `import()` is
+            // `assignIds(createMissingParents(classes))` followed by a sync
+            // into the primary set so Save persists the imported tree.
+            ensure_editor_store(s);
+            let editor = &mut s.pages.category_builder.editor;
+            let mut categories = create_missing_parents(&mut categories).to_vec();
             assign_ids(&mut categories);
             editor.classes = Some(categories);
+            sync_editor_to_primary(editor);
             editor.dirty = true;
             editor.editing = None;
             editor.status = "Imported categories. Save to make them durable.".into();
         }
         Err(error) => {
-            editor.status = error;
+            s.pages.category_builder.editor.status = error;
         }
     }
 }
@@ -743,7 +758,18 @@ pub struct EditorState {
     /// `None` until the first editing interaction; before that the tree is a
     /// read-only mirror of the server's `classes` setting.
     pub classes: Option<Vec<CatEdit>>,
+    /// In-memory category-set store state. These stay `None` until a mutation
+    /// needs them; once loaded they are the dirty upstream Pinia store copy
+    /// and must not be overwritten by periodic server refreshes.
+    pub category_sets: Option<Vec<CategorySet>>,
+    pub active_set_ids: Option<Vec<String>>,
     pub dirty: bool,
+    pub set_select_open: bool,
+    pub create_set_modal: bool,
+    pub create_set_name: TextEdit,
+    pub delete_set_confirm: bool,
+    pub pending_set_switch: Option<String>,
+    pub pending_import_set: Option<(String, Vec<CatEdit>)>,
     pub collapsed: HashSet<String>,
     /// Explicitly expanded non-root rows. Upstream initializes each tree
     /// component with `expanded = depth < 1`, so child rows start collapsed
@@ -793,7 +819,15 @@ impl Default for EditorState {
     fn default() -> Self {
         Self {
             classes: None,
+            category_sets: None,
+            active_set_ids: None,
             dirty: false,
+            set_select_open: false,
+            create_set_modal: false,
+            create_set_name: TextEdit::new(""),
+            delete_set_confirm: false,
+            pending_set_switch: None,
+            pending_import_set: None,
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             editing: None,
@@ -824,6 +858,305 @@ impl Default for EditorState {
     }
 }
 
+pub(crate) fn category_intro(s: &AppState, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
+    let link = |key: &'static str, label: &'static str, url: &'static str| {
+        text(label)
+            .font(type_::label())
+            .color(t.primary)
+            .key(key)
+            .role("link")
+            .label(label)
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .on_press(move |_s: &mut AppState, tx: &mut Tx| {
+                let _ = tx.open_url(url);
+            })
+    };
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(
+            text(crate::i18n::tr(
+                &locale,
+                "settings.categorization.rulesHelp",
+            ))
+            .font(type_::label())
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(4.0)
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.forumIntro",
+                    ))
+                    .font(type_::label())
+                    .color(t.text_muted),
+                )
+                .child(link(
+                    "category-forum-link",
+                    crate::i18n::tr(&locale, "settings.categorization.forum"),
+                    "https://forum.activitywatch.net/c/projects/category-rules",
+                ))
+                .child(text(".").font(type_::label()).color(t.text_muted)),
+        )
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(4.0)
+                .child(
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.docsIntro",
+                    ))
+                    .font(type_::label())
+                    .color(t.text_muted),
+                )
+                .child(link(
+                    "category-docs-link",
+                    crate::i18n::tr(&locale, "settings.categorization.documentation"),
+                    "https://docs.activitywatch.net/en/latest/features/categorization.html",
+                ))
+                .child(text(".").font(type_::label()).color(t.text_muted)),
+        )
+}
+
+/// Category-set selector and layering controls from CategorizationSettings.
+/// This is local Pinia-store state upstream: changing it does not write to the
+/// server until the ordinary category Save button is pressed.
+pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
+    let locale = crate::effective_locale(s);
+    let loaded = load_editor_state(s);
+    let editor = &s.pages.category_builder.editor;
+    let sets = editor
+        .category_sets
+        .clone()
+        .unwrap_or_else(|| loaded.sets.clone());
+    let active_ids = editor
+        .active_set_ids
+        .clone()
+        .unwrap_or_else(|| loaded.active_ids.clone());
+    let active_id = active_ids
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "default".into());
+    let extras: std::collections::HashSet<String> = active_ids.iter().skip(1).cloned().collect();
+    let open = editor.set_select_open;
+
+    let mut select = col().w(220.0).child(
+        el().key("category-set-select")
+            .role("button")
+            .label(format!("Category set: {active_id}"))
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .h(31.0)
+            .px(10.0)
+            .center_y()
+            .radius(4.0)
+            .fill(t.surface)
+            .border(1.0, t.border)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(text(active_id.clone()).font(type_::label()).color(t.text))
+                    .child(text("⌄").font(type_::label()).color(t.text_muted)),
+            )
+            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                let editor = &mut s.pages.category_builder.editor;
+                editor.set_select_open = !editor.set_select_open;
+            }),
+    );
+    if open {
+        let mut list = col()
+            .w_full()
+            .radius(4.0)
+            .fill(t.surface)
+            .border(1.0, t.border)
+            .mt(2.0);
+        for (index, set) in sets.iter().enumerate() {
+            let id = set.id.clone();
+            let selected = id == active_id;
+            list = list.child(
+                el().key(format!("category-set-option-{index}"))
+                    .cursor(Cursor::Pointer)
+                    .w_full()
+                    .px(10.0)
+                    .py(5.0)
+                    .fill(if selected {
+                        t.primary_soft
+                    } else {
+                        Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }
+                    })
+                    .hover_fill(t.surface_muted)
+                    .child(text(id.clone()).font(type_::body()).color(t.text))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        let dirty = s.pages.category_builder.editor.dirty;
+                        if dirty {
+                            s.pages.category_builder.editor.pending_set_switch = Some(id.clone());
+                        } else {
+                            switch_category_set(s, &id);
+                        }
+                        s.pages.category_builder.editor.set_select_open = false;
+                    }),
+            );
+        }
+        select = select.child(list);
+    }
+
+    let mut controls = row()
+        .w_full()
+        .center_y()
+        .flex_wrap()
+        .gap(8.0)
+        .child(
+            text(crate::i18n::tr(
+                &locale,
+                "settings.categorization.categorySet",
+            ))
+            .font(type_::label())
+            .color(t.text),
+        )
+        .child(select)
+        .child(word_button(
+            "category-set-new".into(),
+            crate::i18n::tr(&locale, "settings.categorization.newSet"),
+            t.surface,
+            t.primary,
+            t.primary,
+            t.primary_soft,
+            |s: &mut AppState, _tx: &mut Tx| {
+                let editor = &mut s.pages.category_builder.editor;
+                editor.create_set_name = TextEdit::new("");
+                editor.create_set_modal = true;
+            },
+        ));
+    if sets.len() > 1 {
+        controls = controls.child(word_button(
+            "category-set-delete".into(),
+            crate::i18n::tr(&locale, "settings.categorization.deleteSet"),
+            t.surface,
+            t.danger,
+            t.danger,
+            rgb(248, 215, 218),
+            move |s: &mut AppState, _tx: &mut Tx| {
+                s.pages.category_builder.editor.delete_set_confirm = true;
+            },
+        ));
+    }
+
+    let mut root = col()
+        .key("category-set-panel")
+        .w_full()
+        .gap(5.0)
+        .padding(12.0)
+        .radius(4.0)
+        .fill(t.surface_muted)
+        .child(controls);
+    if sets.len() > 1 {
+        root = root.child(
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "settings.categorization.setsAvailable"),
+                &[("count", &sets.len().to_string())],
+            ))
+            .font(type_::small())
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
+        );
+    }
+    let other_sets: Vec<CategorySet> = sets
+        .iter()
+        .filter(|set| set.id != active_id)
+        .cloned()
+        .collect();
+    if !other_sets.is_empty() {
+        let mut extras_row = row().w_full().center_y().flex_wrap().gap(10.0).child(
+            text(crate::i18n::tr(
+                &locale,
+                "settings.categorization.alsoApply",
+            ))
+            .font(type_::small())
+            .color(t.text),
+        );
+        for set in other_sets {
+            let id = set.id.clone();
+            let checked = extras.contains(&id);
+            let active_ids_now = active_ids.clone();
+            let all_sets = sets.clone();
+            let primary = active_id.clone();
+            extras_row = extras_row.child(
+                row()
+                    .center_y()
+                    .gap(5.0)
+                    .key(format!("category-set-extra-{id}"))
+                    .role("checkbox")
+                    .label(id.clone())
+                    .cursor(Cursor::Pointer)
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
+                    .child(bootstrap_checkbox(
+                        format!("category-set-extra-box-{id}"),
+                        checked,
+                        t,
+                    ))
+                    .child(text(id.clone()).font(type_::small()).color(t.text))
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        let mut selected: std::collections::HashSet<String> =
+                            active_ids_now.iter().skip(1).cloned().collect();
+                        if checked {
+                            selected.remove(&id);
+                        } else {
+                            selected.insert(id.clone());
+                        }
+                        let ordered = all_sets
+                            .iter()
+                            .filter(|set| set.id != primary)
+                            .filter(|set| selected.contains(&set.id))
+                            .map(|set| set.id.clone())
+                            .collect::<Vec<_>>();
+                        let mut ids = vec![primary.clone()];
+                        ids.extend(ordered);
+                        set_active_category_sets(s, ids);
+                    }),
+            );
+        }
+        root = root.child(extras_row);
+    }
+    if !extras.is_empty() {
+        root = root.child(
+            text(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "settings.categorization.alsoApplyHelp"),
+                &[("primary", active_id.as_str())],
+            ))
+            .font(type_::small())
+            .color(t.text_muted)
+            .w_full()
+            .wrap(),
+        );
+    }
+    root
+}
+
 impl EditorState {
     /// The classes to display: local edits when present, else the server's.
     pub fn visible_classes(&self, s: &AppState) -> Vec<CatEdit> {
@@ -851,6 +1184,8 @@ impl EditorState {
     pub fn mark_saved(&mut self, locale: &str) {
         self.dirty = false;
         self.classes = None;
+        self.category_sets = None;
+        self.active_set_ids = None;
         self.editing = None;
         self.status = crate::i18n::tr(locale, "settings.notifications.saved").into();
     }
@@ -1639,6 +1974,258 @@ fn remove_category_edit(s: &mut AppState) {
 /// Full-screen Settings instance of the shared category modal. Select overlay
 /// elements are appended as siblings of the modal so they are not trapped by
 /// the settings group's nested layout or scroll clipping.
+fn close_category_set_modal(s: &mut AppState) {
+    let editor = &mut s.pages.category_builder.editor;
+    editor.create_set_modal = false;
+    editor.delete_set_confirm = false;
+    editor.pending_set_switch = None;
+    editor.pending_import_set = None;
+}
+
+fn submit_create_category_set(s: &mut AppState) {
+    let name = s.pages.category_builder.editor.create_set_name.text.clone();
+    if create_category_set(s, &name) {
+        close_category_set_modal(s);
+    } else {
+        s.pages.category_builder.editor.status =
+            format!("A set named \"{}\" already exists.", name.trim());
+    }
+}
+
+fn confirm_delete_category_set(s: &mut AppState) {
+    let id = s
+        .pages
+        .category_builder
+        .editor
+        .active_set_ids
+        .as_ref()
+        .and_then(|ids| ids.first())
+        .cloned()
+        .unwrap_or_else(|| {
+            load_editor_state(s)
+                .active_ids
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "default".into())
+        });
+    close_category_set_modal(s);
+    if delete_category_set(s, &id) {
+        // CategorizationSettings saves immediately after deleting a set,
+        // unlike ordinary tree edits which remain unsaved until Save.
+        save_classes(s);
+    }
+}
+
+fn confirm_switch_category_set(s: &mut AppState) {
+    let Some(id) = s.pages.category_builder.editor.pending_set_switch.take() else {
+        return;
+    };
+    // Upstream first calls discardChanges, restoring effective classes from
+    // the in-memory set store but not deleting created/imported sets.
+    let editor = &mut s.pages.category_builder.editor;
+    if let (Some(sets), Some(active_ids)) =
+        (editor.category_sets.clone(), editor.active_set_ids.clone())
+    {
+        editor.classes = Some(compute_effective_classes(&sets, &active_ids));
+    }
+    editor.dirty = false;
+    editor.editing = None;
+    switch_category_set(s, &id);
+}
+
+fn modal_action_row(buttons: Vec<El>) -> El {
+    let mut actions = row()
+        .w_full()
+        .center_y()
+        .justify_end()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0);
+    for button in buttons {
+        actions = actions.child(button);
+    }
+    actions
+}
+
+/// Create/delete/unsaved-switch/import category-set dialogs. They are shell
+/// overlays rather than nested page elements so they sit above every UI layer,
+/// matching Bootstrap's teleported `b-modal` behavior.
+pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
+    let locale = crate::effective_locale(s);
+    let editor = &s.pages.category_builder.editor;
+    if editor.create_set_modal {
+        let body = col()
+            .w_full()
+            .px(16.0)
+            .py(16.0)
+            .child(modal_input_group_text_field_inner(
+                "category-set-create-name",
+                crate::i18n::tr(&locale, "settings.categorization.newSetNameLabel"),
+                Some(
+                    crate::i18n::tr(&locale, "settings.categorization.newSetNamePlaceholder")
+                        .to_string(),
+                ),
+                Some(!editor.create_set_name.text.trim().is_empty()),
+                &editor.create_set_name,
+                |s: &mut AppState| &mut s.pages.category_builder.editor.create_set_name,
+                Some(submit_create_category_set),
+                t,
+            ));
+        let buttons = modal_action_row(vec![
+            word_button(
+                "category-set-create-cancel".into(),
+                crate::i18n::tr(&locale, "common.cancel"),
+                t.surface,
+                t.border,
+                t.text,
+                t.surface_muted,
+                |s: &mut AppState, _tx: &mut Tx| close_category_set_modal(s),
+            ),
+            word_button(
+                "category-set-create-confirm".into(),
+                crate::i18n::tr(&locale, "settings.categorization.createSet"),
+                t.primary,
+                t.primary,
+                Color::WHITE,
+                t.primary,
+                |s: &mut AppState, _tx: &mut Tx| submit_create_category_set(s),
+            ),
+        ]);
+        return Some(modal_frame(
+            "category-set-create",
+            crate::i18n::tr(&locale, "settings.categorization.newSetModalTitle"),
+            t,
+            body,
+            buttons,
+            close_category_set_modal,
+        ));
+    }
+    if editor.delete_set_confirm {
+        let id = editor
+            .active_set_ids
+            .as_ref()
+            .and_then(|ids| ids.first())
+            .cloned()
+            .unwrap_or_else(|| "default".into());
+        let body = col().w_full().px(16.0).py(16.0).child(
+            text(format!(
+                "Delete category set \"{id}\"? This cannot be undone."
+            ))
+            .font(type_::body())
+            .color(t.text)
+            .w_full()
+            .wrap(),
+        );
+        let buttons = modal_action_row(vec![
+            word_button(
+                "category-set-delete-cancel".into(),
+                crate::i18n::tr(&locale, "common.cancel"),
+                t.surface,
+                t.border,
+                t.text,
+                t.surface_muted,
+                |s: &mut AppState, _tx: &mut Tx| close_category_set_modal(s),
+            ),
+            word_button(
+                "category-set-delete-confirm".into(),
+                "Delete",
+                t.danger,
+                t.danger,
+                Color::WHITE,
+                t.danger,
+                |s: &mut AppState, _tx: &mut Tx| confirm_delete_category_set(s),
+            ),
+        ]);
+        return Some(modal_frame(
+            "category-set-delete",
+            "Delete Category Set",
+            t,
+            body,
+            buttons,
+            close_category_set_modal,
+        ));
+    }
+    if editor.pending_set_switch.is_some() {
+        let body = col().w_full().px(16.0).py(16.0).child(
+            text("You have unsaved changes. Switch sets anyway? (Changes will be discarded)")
+                .font(type_::body())
+                .color(t.text)
+                .w_full()
+                .wrap(),
+        );
+        let buttons = modal_action_row(vec![
+            word_button(
+                "category-set-switch-cancel".into(),
+                crate::i18n::tr(&locale, "common.cancel"),
+                t.surface,
+                t.border,
+                t.text,
+                t.surface_muted,
+                |s: &mut AppState, _tx: &mut Tx| close_category_set_modal(s),
+            ),
+            word_button(
+                "category-set-switch-confirm".into(),
+                "Switch",
+                t.primary,
+                t.primary,
+                Color::WHITE,
+                t.primary,
+                |s: &mut AppState, _tx: &mut Tx| confirm_switch_category_set(s),
+            ),
+        ]);
+        return Some(modal_frame(
+            "category-set-switch",
+            "Unsaved Changes",
+            t,
+            body,
+            buttons,
+            close_category_set_modal,
+        ));
+    }
+    if let Some((id, _categories)) = &editor.pending_import_set {
+        let prompt = crate::i18n::interpolate(
+            crate::i18n::tr(&locale, "settings.categorization.importSetPrompt"),
+            &[("id", id.as_str())],
+        );
+        let body = col().w_full().gap(14.0).px(16.0).py(16.0).child(
+            text(prompt)
+                .font(type_::body())
+                .color(t.text)
+                .w_full()
+                .wrap(),
+        );
+        let buttons = modal_action_row(vec![
+            word_button(
+                "category-set-import-replace".into(),
+                crate::i18n::tr(&locale, "settings.categorization.importReplace"),
+                t.surface,
+                t.primary,
+                t.primary,
+                t.primary_soft,
+                |s: &mut AppState, _tx: &mut Tx| import_named_replace(s),
+            ),
+            word_button(
+                "category-set-import-on-top".into(),
+                crate::i18n::tr(&locale, "settings.categorization.importAddOnTop"),
+                t.primary,
+                t.primary,
+                Color::WHITE,
+                t.primary,
+                |s: &mut AppState, _tx: &mut Tx| import_named_add_on_top(s),
+            ),
+        ]);
+        return Some(modal_frame(
+            "category-set-import",
+            crate::i18n::tr(&locale, "settings.categorization.importSetTitle"),
+            t,
+            body,
+            buttons,
+            close_category_set_modal,
+        ));
+    }
+    None
+}
+
 pub fn settings_category_modal(s: &AppState, t: AwTheme) -> Option<El> {
     let editor = &s.pages.category_builder.editor;
     if editor.editing.is_none() || s.pages.category_builder.creating_word.is_some() {
@@ -1688,8 +2275,20 @@ pub fn save_classes(s: &mut AppState) {
         return;
     };
     let loaded = load_editor_state(s);
-    let mut sets = loaded.sets;
-    let active_ids = loaded.active_ids;
+    let mut sets = s
+        .pages
+        .category_builder
+        .editor
+        .category_sets
+        .clone()
+        .unwrap_or(loaded.sets);
+    let active_ids = s
+        .pages
+        .category_builder
+        .editor
+        .active_set_ids
+        .clone()
+        .unwrap_or(loaded.active_ids);
     let synced_classes = sync_to_primary_set(&local_classes, &mut sets, &active_ids);
     let ordered_sets = ordered_active_sets(&sets, &active_ids);
     let legacy_classes = merge_category_sets(&ordered_sets);
@@ -2369,6 +2968,292 @@ pub fn load_editor_state(s: &AppState) -> LoadedCategories {
     }
 }
 
+/// Materialize the editor's upstream-like in-memory category store. Class
+/// mutations predate the set UI in Acta, so a dirty flat class list is first
+/// synced back into its primary set instead of being discarded.
+fn ensure_editor_store(s: &mut AppState) {
+    let loaded = load_editor_state(s);
+    let editor = &mut s.pages.category_builder.editor;
+    if editor.category_sets.is_none() || editor.active_set_ids.is_none() {
+        let mut sets = editor.category_sets.take().unwrap_or(loaded.sets);
+        let active_ids = editor.active_set_ids.take().unwrap_or(loaded.active_ids);
+        if let Some(classes) = editor.classes.clone() {
+            let synced = sync_to_primary_set(&classes, &mut sets, &active_ids);
+            editor.classes = Some(synced);
+        }
+        editor.category_sets = Some(sets);
+        editor.active_set_ids = Some(active_ids);
+    }
+    if editor.classes.is_none() {
+        editor.ensure_loaded(loaded.classes);
+    }
+}
+
+fn sync_editor_to_primary(editor: &mut EditorState) {
+    let (Some(classes), Some(mut sets), Some(active_ids)) = (
+        editor.classes.clone(),
+        editor.category_sets.clone(),
+        editor.active_set_ids.clone(),
+    ) else {
+        return;
+    };
+    let synced = sync_to_primary_set(&classes, &mut sets, &active_ids);
+    editor.category_sets = Some(sets);
+    editor.classes = Some(synced);
+}
+
+/// Port of the store's `switchToSet`: edits are first synchronized into the
+/// previously primary set, then the selected set becomes the only active set.
+fn switch_category_set(s: &mut AppState, id: &str) {
+    ensure_editor_store(s);
+    let editor = &mut s.pages.category_builder.editor;
+    if !editor
+        .category_sets
+        .as_ref()
+        .is_some_and(|sets| sets.iter().any(|set| set.id == id))
+    {
+        return;
+    }
+    let changed = editor
+        .active_set_ids
+        .as_ref()
+        .is_none_or(|ids| ids.len() != 1 || ids[0] != id);
+    sync_editor_to_primary(editor);
+    let sets = editor.category_sets.clone().unwrap_or_default();
+    let ids = vec![id.to_string()];
+    editor.classes = Some(compute_effective_classes(&sets, &ids));
+    editor.active_set_ids = Some(ids);
+    editor.dirty = changed;
+    editor.editing = None;
+}
+
+/// Port of `createSet` followed by the view's immediate `switchToSet`. The
+/// store itself does not reject exact duplicates because upstream validates in
+/// the modal; this helper carries that validation into the shared UI action.
+fn create_category_set(s: &mut AppState, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    ensure_editor_store(s);
+    if s.pages
+        .category_builder
+        .editor
+        .category_sets
+        .as_ref()
+        .is_some_and(|sets| sets.iter().any(|set| set.id == name))
+    {
+        return false;
+    }
+    s.pages
+        .category_builder
+        .editor
+        .category_sets
+        .as_mut()
+        .expect("ensured category sets")
+        .push(CategorySet {
+            id: name.to_string(),
+            categories: Vec::new(),
+            tombstones: Vec::new(),
+        });
+    switch_category_set(s, name);
+    true
+}
+
+/// Port of the store's `importSetOnTop`: preserve local edits against the
+/// old sets, replace or create the imported secondary set, and layer it above
+/// lower-priority sets without syncing the stale pre-import view again.
+fn import_named_add_on_top(s: &mut AppState) {
+    let Some((mut id, categories)) = s.pages.category_builder.editor.pending_import_set.take()
+    else {
+        return;
+    };
+    ensure_editor_store(s);
+    {
+        let editor = &mut s.pages.category_builder.editor;
+        sync_editor_to_primary(editor);
+    }
+    let editor = &mut s.pages.category_builder.editor;
+    let primary = editor
+        .active_set_ids
+        .as_ref()
+        .and_then(|ids| ids.first())
+        .cloned()
+        .unwrap_or_else(|| "default".into());
+    if id == primary {
+        loop {
+            id.push_str("-imported");
+            if !editor
+                .category_sets
+                .as_ref()
+                .is_some_and(|sets| sets.iter().any(|set| set.id == id))
+            {
+                break;
+            }
+        }
+    }
+    if let Some(existing) = editor
+        .category_sets
+        .as_mut()
+        .and_then(|sets| sets.iter_mut().find(|set| set.id == id))
+    {
+        existing.categories = categories;
+    } else {
+        editor
+            .category_sets
+            .as_mut()
+            .expect("ensured category sets")
+            .push(CategorySet {
+                id: id.clone(),
+                categories,
+                tombstones: Vec::new(),
+            });
+    }
+    let mut active_ids = editor.active_set_ids.clone().unwrap_or_default();
+    if !active_ids.contains(&id) {
+        active_ids.push(id);
+    }
+    let sets = editor.category_sets.clone().unwrap_or_default();
+    editor.classes = Some(compute_effective_classes(&sets, &active_ids));
+    editor.active_set_ids = Some(active_ids);
+    editor.dirty = true;
+    editor.editing = None;
+    editor.status = "Imported categories. Save to make them durable.".into();
+}
+
+/// Port of the view's `onImportReplace`: resolve inactive-set id collisions,
+/// replace or create that set, then make it primary unless it already was.
+fn import_named_replace(s: &mut AppState) {
+    let Some((id, categories)) = s.pages.category_builder.editor.pending_import_set.take() else {
+        return;
+    };
+    ensure_editor_store(s);
+    let primary = s
+        .pages
+        .category_builder
+        .editor
+        .active_set_ids
+        .as_ref()
+        .and_then(|ids| ids.first())
+        .cloned()
+        .unwrap_or_else(|| "default".into());
+    let mut set_id = id;
+    loop {
+        let collision = s
+            .pages
+            .category_builder
+            .editor
+            .category_sets
+            .as_ref()
+            .is_some_and(|sets| sets.iter().any(|set| set.id == set_id && set.id != primary));
+        if !collision {
+            break;
+        }
+        set_id.push_str("-imported");
+    }
+
+    let exists = s
+        .pages
+        .category_builder
+        .editor
+        .category_sets
+        .as_ref()
+        .is_some_and(|sets| sets.iter().any(|set| set.id == set_id));
+    if exists {
+        if let Some(existing) = s
+            .pages
+            .category_builder
+            .editor
+            .category_sets
+            .as_mut()
+            .and_then(|sets| sets.iter_mut().find(|set| set.id == set_id))
+        {
+            existing.categories = categories;
+        }
+        if set_id == primary {
+            let editor = &mut s.pages.category_builder.editor;
+            let sets = editor.category_sets.clone().unwrap_or_default();
+            let active_ids = editor.active_set_ids.clone().unwrap_or_default();
+            editor.classes = Some(compute_effective_classes(&sets, &active_ids));
+            editor.editing = None;
+        } else {
+            switch_category_set(s, &set_id);
+        }
+    } else {
+        s.pages
+            .category_builder
+            .editor
+            .category_sets
+            .as_mut()
+            .expect("ensured category sets")
+            .push(CategorySet {
+                id: set_id.clone(),
+                categories,
+                tombstones: Vec::new(),
+            });
+        switch_category_set(s, &set_id);
+    }
+    let editor = &mut s.pages.category_builder.editor;
+    editor.dirty = true;
+    editor.status = "Imported categories. Save to make them durable.".into();
+}
+
+/// Port of `deleteSet`: remove the set, replace an empty active list with the
+/// first remaining set or an empty default, then recompute effective classes.
+fn delete_category_set(s: &mut AppState, id: &str) -> bool {
+    ensure_editor_store(s);
+    let editor = &mut s.pages.category_builder.editor;
+    let Some(sets) = editor.category_sets.as_mut() else {
+        return false;
+    };
+    let Some(index) = sets.iter().position(|set| set.id == id) else {
+        return false;
+    };
+    sets.remove(index);
+    let mut active_ids = editor.active_set_ids.clone().unwrap_or_default();
+    active_ids.retain(|active| active != id);
+    if active_ids.is_empty() {
+        active_ids.push(
+            editor
+                .category_sets
+                .as_ref()
+                .and_then(|sets| sets.first())
+                .map(|set| set.id.clone())
+                .unwrap_or_else(|| "default".into()),
+        );
+    }
+    if editor
+        .category_sets
+        .as_ref()
+        .is_some_and(|sets| sets.is_empty())
+    {
+        editor.category_sets = Some(vec![CategorySet {
+            id: "default".into(),
+            categories: Vec::new(),
+            tombstones: Vec::new(),
+        }]);
+    }
+    let sets = editor.category_sets.clone().unwrap_or_default();
+    editor.classes = Some(compute_effective_classes(&sets, &active_ids));
+    editor.active_set_ids = Some(active_ids);
+    editor.dirty = true;
+    editor.editing = None;
+    true
+}
+
+/// Port of `setActiveSets`: multiple sets are layered in priority order and
+/// changing that layer selection is itself unsaved store state.
+fn set_active_category_sets(s: &mut AppState, ids: Vec<String>) {
+    ensure_editor_store(s);
+    let editor = &mut s.pages.category_builder.editor;
+    sync_editor_to_primary(editor);
+    let sets = editor.category_sets.clone().unwrap_or_default();
+    editor.classes = Some(compute_effective_classes(&sets, &ids));
+    editor.active_set_ids = Some(ids);
+    editor.dirty = true;
+    editor.editing = None;
+}
+
 pub(crate) fn valid_nonempty_rule_regex(pattern: &str) -> bool {
     !pattern.is_empty() && valid_rule_regex(pattern)
 }
@@ -2640,6 +3525,86 @@ pub(crate) fn modal_text_field(
         )
 }
 
+static CATEGORY_EDIT_ICON: Icon = Icon::svg(
+    "edit",
+    r#"<svg viewBox="0 0 576 512"><path d="M402.6 83.2l90.2 90.2c3.8 3.8 3.8 10 0 13.8l-218.4 218.4-92.8 10.3c-12.4 1.4-22.9-9.1-21.5-21.5l10.3-92.8 218.4-218.4c3.8-3.8 10-3.8 13.8 0zM564.6 60.3c15.2 15.2 15.2 39.9 0 55.2l-35.4 35.4c-3.8 3.8-10 3.8-13.8 0l-90.2-90.2c-3.8-3.8-3.8-10 0-13.8l35.4-35.4c15.3-15.2 40-15.2 55.2 0zM384 346.2c0-3.2 1.3-6.2 3.5-8.5l40-40c7.6-7.5 20.5-2.2 20.5 8.5v157.8c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h285.8c10.7 0 16.1 12.9 8.5 20.5l-40 40c-2.3 2.2-5.3 3.5-8.5 3.5h-229.8v320h320v-101.8z" fill="currentColor"/></svg>"#,
+);
+static CATEGORY_PLUS_ICON: Icon = Icon::svg(
+    "plus",
+    r#"<svg viewBox="0 0 448 512"><path d="M416 208c17.7 0 32 14.3 32 32v32c0 17.7-14.3 32-32 32h-144v144c0 17.7-14.3 32-32 32h-32c-17.7 0-32-14.3-32-32v-144h-144c-17.7 0-32-14.3-32-32v-32c0-17.7 14.3-32 32-32h144v-144c0-17.7 14.3-32 32-32h32c17.7 0 32 14.3 32 32v144h144z" fill="currentColor"/></svg>"#,
+);
+
+/// Borderless pill icon buttons used by CategoryEditTree rows upstream.
+fn category_row_icon_button(
+    key: String,
+    label: &'static str,
+    glyph: &'static Icon,
+    color: Color,
+    hover_fill: Color,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .size(31.0, 31.0)
+        .center()
+        .radius(15.5)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        })
+        .hover_fill(hover_fill)
+        .child(icon(glyph, 12.0).color(color))
+        .on_press(on_press)
+}
+
+/// Bootstrap's normal 38px button used below the category tree upstream.
+fn normal_action_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    fill: Color,
+    border: Color,
+    text_color: Color,
+    hover_fill: Color,
+    enabled: bool,
+    glyph: Option<&'static Icon>,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let mut content = row().center_y().gap(7.0);
+    if let Some(glyph) = glyph {
+        content = content.child(icon(glyph, 13.0).color(text_color));
+    }
+    content = content.child(text(label.clone()).font(type_::body()).color(text_color));
+    let button = el()
+        .key(key.into())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(38.0)
+        .px(12.0)
+        .center()
+        .radius(4.0)
+        .border(1.0, border)
+        .fill(fill)
+        .hover_fill(hover_fill)
+        .child(content);
+    if enabled {
+        button.on_press(on_press)
+    } else {
+        button.opacity(0.65).disabled(true)
+    }
+}
+
 fn small_button(
     key: impl Into<String>,
     label: impl Into<String>,
@@ -2888,7 +3853,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             );
         }
 
-        let mut rule_cell = row().center_y().gap(4.0).grow(2.0).shrink().min_w(0.0);
+        let mut rule_cell = row().items_start().gap(4.0).grow(2.0).shrink().min_w(0.0);
         if cat.rule_none {
             rule_cell = rule_cell.child(
                 text(crate::i18n::tr(&locale, "ui.categoryEditor.noRule"))
@@ -2898,31 +3863,47 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     .min_w(0.0),
             );
         } else {
-            rule_cell = rule_cell
-                .child(
-                    text(format!(
-                        "{} (regex):",
-                        crate::i18n::tr(&locale, "ui.categoryEditor.rule")
-                    ))
-                    .font(type_::body())
-                    .color(t.text),
-                )
-                .child(
-                    text(cat.regex.clone())
-                        .font(type_::mono_caption())
-                        .color(rgb(232, 62, 140))
-                        .shrink()
-                        .min_w(0.0)
-                        .wrap(),
-                );
+            let label = text(format!(
+                "{} (regex):",
+                crate::i18n::tr(&locale, "ui.categoryEditor.rule")
+            ))
+            .font(type_::body())
+            .color(t.text);
+            let regex = text(cat.regex.clone())
+                .font(type_::mono_caption())
+                .color(rgb(232, 62, 140))
+                .shrink()
+                .min_w(0.0)
+                .wrap()
+                .wrap_anywhere();
+            // Browser inline layout first tries `label + code` on one line.
+            // When the unbroken regex cannot fit beside the label, the code
+            // element itself moves to the next line at the column's left edge.
+            // Rune has no mixed inline text elements, so reproduce that split
+            // with the mono measurement at the desktop widths where Bootstrap
+            // shows this column.
+            let estimated_inline_width = 96.0 + cat.regex.chars().count() as f32 * 7.2;
+            let content = if estimated_inline_width <= 420.0 {
+                row()
+                    .items_start()
+                    .gap(4.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(label)
+                    .child(regex)
+            } else {
+                col().gap(0.0).shrink().min_w(0.0).child(label).child(regex)
+            };
+            rule_cell = rule_cell.child(content);
         }
         rule_cell = rule_cell
             .child(spacer())
-            .child(small_button(
+            .child(category_row_icon_button(
                 format!("edit-{key}"),
-                "✎",
-                t,
-                false,
+                "Edit category",
+                &CATEGORY_EDIT_ICON,
+                rgb(108, 117, 125),
+                rgb(226, 230, 234),
                 move |s: &mut AppState, _tx: &mut Tx| {
                     let server_classes = load_editor_state(s).classes;
                     let editor = &mut s.pages.category_builder.editor;
@@ -2934,11 +3915,12 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     }
                 },
             ))
-            .child(small_button(
+            .child(category_row_icon_button(
                 format!("child-{key}"),
-                "+",
-                t,
-                false,
+                "Add subclass",
+                &CATEGORY_PLUS_ICON,
+                rgb(40, 167, 69),
+                rgb(212, 237, 218),
                 move |s: &mut AppState, _tx: &mut Tx| {
                     let locale = crate::effective_locale(s);
                     let new_class = crate::i18n::tr(&locale, "ui.categoryEditor.newClass");
@@ -3175,6 +4157,8 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                             |s: &mut AppState, _tx: &mut Tx| {
                                 let editor = &mut s.pages.category_builder.editor;
                                 editor.classes = None;
+                                editor.category_sets = None;
+                                editor.active_set_ids = None;
                                 editor.dirty = false;
                                 editor.editing = None;
                             },
@@ -3189,14 +4173,15 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         .w_full()
         .center_y()
         .gap(8.0)
-        .child(small_button(
+        .child(normal_action_button(
             "cat-add",
-            format!(
-                "+ {}",
-                crate::i18n::tr(&locale, "settings.categorization.addCategory")
-            ),
-            t,
-            false,
+            crate::i18n::tr(&locale, "settings.categorization.addCategory"),
+            rgb(108, 117, 125),
+            rgb(108, 117, 125),
+            Color::WHITE,
+            rgb(90, 98, 104),
+            true,
+            Some(&CATEGORY_PLUS_ICON),
             |s: &mut AppState, _tx: &mut Tx| {
                 let server_classes = load_editor_state(s).classes;
                 s.pages
@@ -3227,11 +4212,15 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             },
         ))
         .child(spacer())
-        .child(small_success_button(
+        .child(normal_action_button(
             "cat-save",
             crate::i18n::tr(&locale, "common.save"),
-            t,
+            t.success,
+            t.success,
+            Color::WHITE,
+            rgb(33, 136, 56),
             dirty,
+            None,
             |s: &mut AppState, _tx: &mut Tx| save_classes(s),
         ));
 
@@ -3678,6 +4667,169 @@ mod tests {
         let classes = vec![catpath(&["Work"]), catpath(&["Media"])];
         super::sync_to_primary_set(&classes, &mut sets, &ids);
         assert!(sets[0].tombstones.is_empty());
+    }
+
+    #[test]
+    fn import_add_on_top_preserves_primary_edits_and_layers_imported_set() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = json!({
+            "category_sets": [{"id": "default", "categories": [{"name": ["Work"], "rule": {"type": "regex", "regex": "work"}}]}],
+            "active_set_ids": ["default"],
+        });
+        app.core = crate::model::Load::Ready(core);
+        super::ensure_editor_store(&mut app);
+        app.pages
+            .category_builder
+            .editor
+            .classes
+            .as_mut()
+            .expect("classes")[0]
+            .regex = "edited".into();
+        let imported = vec![CatEdit {
+            name: vec!["Imported".into()],
+            rule_none: false,
+            regex: "imported".into(),
+            ignore_case: false,
+            color: None,
+            extra_rule: serde_json::Map::new(),
+            extra_data: serde_json::Map::new(),
+            id: None,
+        }];
+        app.pages.category_builder.editor.pending_import_set =
+            Some(("focus".to_string(), imported));
+
+        super::import_named_add_on_top(&mut app);
+
+        let editor = &app.pages.category_builder.editor;
+        assert_eq!(
+            editor.active_set_ids.as_deref(),
+            Some(&["default".to_string(), "focus".to_string()][..])
+        );
+        let sets = editor.category_sets.as_ref().expect("sets");
+        assert_eq!(
+            sets.iter()
+                .find(|set| set.id == "default")
+                .expect("default")
+                .categories[0]
+                .regex,
+            "edited"
+        );
+        assert!(
+            editor
+                .classes
+                .as_ref()
+                .expect("classes")
+                .iter()
+                .any(|cat| cat.name == vec!["Imported".to_string()])
+        );
+        assert!(editor.pending_import_set.is_none());
+        assert!(editor.dirty);
+    }
+
+    #[test]
+    fn named_category_import_is_staged_for_replace_or_layering_instead_of_flat_import() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = json!({});
+        app.core = crate::model::Load::Ready(core);
+        app.pages.category_builder.editor.pending_import_path =
+            Some(std::path::PathBuf::from("/tmp/import.json"));
+        let categories = vec![CatEdit {
+            name: vec!["Imported".into()],
+            rule_none: false,
+            regex: "imported".into(),
+            ignore_case: false,
+            color: None,
+            extra_rule: serde_json::Map::new(),
+            extra_data: serde_json::Map::new(),
+            id: None,
+        }];
+
+        super::apply_import_answer(
+            &mut app,
+            super::CategoryImportAnswer {
+                path: std::path::PathBuf::from("/tmp/import.json"),
+                result: Ok((Some("focus".to_string()), categories)),
+            },
+        );
+
+        let editor = &app.pages.category_builder.editor;
+        assert!(editor.pending_import_set.is_some());
+        assert!(editor.classes.is_none());
+        assert!(!editor.dirty);
+    }
+
+    #[test]
+    fn creating_a_category_set_switches_to_it_and_save_uses_it_as_primary() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = json!({});
+        app.core = crate::model::Load::Ready(core);
+        super::ensure_editor_store(&mut app);
+
+        assert!(super::create_category_set(&mut app, "work-profile"));
+        super::save_classes(&mut app);
+
+        let editor = &app.pages.category_builder.editor;
+        assert_eq!(
+            editor.active_set_ids.as_deref(),
+            Some(&["work-profile".to_string()][..])
+        );
+        let input = editor
+            .pending_classes_write
+            .as_ref()
+            .expect("save prepared");
+        let sets = input
+            .additional_writes
+            .iter()
+            .find(|(key, _)| key == "category_sets")
+            .map(|(_, value)| value)
+            .expect("category_sets payload");
+        assert!(
+            sets.as_array()
+                .expect("sets array")
+                .iter()
+                .any(|set| { set["id"] == "work-profile" && set["categories"] == json!([]) })
+        );
+    }
+
+    #[test]
+    fn switching_category_sets_syncs_previous_primary_and_recomputes_effective_classes() {
+        let mut app = crate::AppState::new("http://server".into());
+        let mut core = crate::fixtures::core_fixture();
+        core.settings = json!({
+            "category_sets": [
+                {"id": "primary", "categories": [{"name": ["Work"], "rule": {"type": "regex", "regex": "work"}}]},
+                {"id": "secondary", "categories": [{"name": ["Media"], "rule": {"type": "regex", "regex": "media"}}]},
+            ],
+            "active_set_ids": ["primary"],
+        });
+        app.core = crate::model::Load::Ready(core);
+        super::ensure_editor_store(&mut app);
+        if let Some(classes) = &mut app.pages.category_builder.editor.classes {
+            classes[0].regex = "edited".into();
+        }
+
+        super::switch_category_set(&mut app, "secondary");
+
+        let editor = &app.pages.category_builder.editor;
+        assert_eq!(
+            editor.active_set_ids.as_deref(),
+            Some(&["secondary".to_string()][..])
+        );
+        assert!(editor.dirty);
+        assert!(
+            editor
+                .category_sets
+                .as_ref()
+                .and_then(|sets| sets.iter().find(|set| set.id == "primary"))
+                .is_some_and(|set| set.categories[0].regex == "edited")
+        );
+        assert_eq!(
+            editor.classes.as_ref().expect("classes")[0].name,
+            vec!["Media".to_string()]
+        );
     }
 
     #[test]
