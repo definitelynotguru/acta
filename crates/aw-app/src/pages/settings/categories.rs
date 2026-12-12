@@ -959,9 +959,10 @@ fn bootstrap_input_group(
         )
 }
 
-fn modal_input_group_text_field(
+fn modal_input_group_text_field_inner(
     key: impl Into<String>,
     label: impl Into<String>,
+    placeholder: Option<String>,
     edit: &rune::TextEdit,
     access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
     on_enter: Option<fn(&mut AppState)>,
@@ -975,6 +976,9 @@ fn modal_input_group_text_field(
         .label(label.clone())
         .single_line()
         .on_edit(rune::edit_access(access));
+    if let Some(placeholder) = placeholder {
+        input = input.placeholder(placeholder, t.text_muted);
+    }
     if let Some(on_enter) = on_enter {
         input = input.on_input_key(move |s: &mut AppState, ev, _tx| {
             if ev.key == Key::Enter {
@@ -1000,6 +1004,37 @@ fn modal_input_group_text_field(
         .py(6.0)
         .child(input);
     bootstrap_input_group(key, label, control, t)
+}
+
+fn modal_input_group_text_field(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    edit: &rune::TextEdit,
+    access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
+    on_enter: Option<fn(&mut AppState)>,
+    t: AwTheme,
+) -> El {
+    modal_input_group_text_field_inner(key, label, None, edit, access, on_enter, t)
+}
+
+fn modal_input_group_text_field_with_placeholder(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    placeholder: impl Into<String>,
+    edit: &rune::TextEdit,
+    access: impl Fn(&mut AppState) -> &mut rune::TextEdit + Copy + 'static,
+    on_enter: Option<fn(&mut AppState)>,
+    t: AwTheme,
+) -> El {
+    modal_input_group_text_field_inner(
+        key,
+        label,
+        Some(placeholder.into()),
+        edit,
+        access,
+        on_enter,
+        t,
+    )
 }
 
 /// Shared upstream `CategoryEditModal`. The editor state itself is already
@@ -1158,10 +1193,15 @@ pub(crate) fn category_edit_modal(
                 .font(type_::small())
                 .color(t.text_muted),
         );
+        let mut field_options = vec!["app".to_string(), "title".to_string()];
+        for key in &editor.edit_match_fields {
+            if key != "app" && key != "title" && !field_options.iter().any(|field| field == key) {
+                field_options.push(key.clone());
+            }
+        }
         let mut fields = row().w_full().center_y().gap(12.0);
-        for field in ["app", "title"] {
-            let selected = editor.edit_match_fields.iter().any(|key| key == field);
-            let field = field.to_string();
+        for field in field_options {
+            let selected = editor.edit_match_fields.iter().any(|key| key == &field);
             fields = fields.child(
                 row()
                     .key(format!("{key_prefix}-match-field-{field}"))
@@ -1193,19 +1233,15 @@ pub(crate) fn category_edit_modal(
                     .w_full()
                     .wrap(),
             )
-            .child(modal_input_group_text_field(
+            .child(modal_input_group_text_field_with_placeholder(
                 format!("{key_prefix}-priority"),
                 tr("settings.categorization.priority"),
+                tr("settings.categorization.priorityDefault"),
                 &editor.edit_priority,
                 |s: &mut AppState| &mut s.pages.category_builder.editor.edit_priority,
                 Some(submit),
                 t,
-            ))
-            .child(
-                text(tr("settings.categorization.priorityDefault"))
-                    .font(type_::small())
-                    .color(t.text_muted),
-            );
+            ));
         if priority_from_input(&editor.edit_priority.text).is_none() {
             body = body.child(
                 text(tr("settings.categorization.priorityInteger"))
@@ -1415,6 +1451,15 @@ pub(crate) fn category_edit_modal(
         rgb(200, 35, 51),
         move |s: &mut AppState, _tx: &mut Tx| remove(s),
     ));
+
+    body = body.key_layer(move |s: &mut AppState, ev, _tx| {
+        if ev.key == Key::Enter && can_submit {
+            submit(s);
+            true
+        } else {
+            false
+        }
+    });
 
     let buttons = row()
         .w_full()
@@ -2913,7 +2958,6 @@ pub fn toggle_switch(
         .label(fallback_label)
         .focusable(true)
         .focus_on_press()
-        .press_on_return()
         .cursor(Cursor::Pointer)
         .size(36.0, 20.0)
         .radius(10.0)
@@ -4023,6 +4067,77 @@ mod tests {
                 trigger.rect
             );
         }
+    }
+
+    #[test]
+    fn settings_category_modal_includes_stored_custom_match_fields() {
+        let mut app = AppState::new("http://server".into());
+        app.route = crate::routes::Route::Settings {
+            group: crate::routes::SettingsGroup::Categorization,
+        };
+        app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        let mut child = catpath(&["Work", "Programming"]);
+        child.rule_none = false;
+        child.regex = "code".into();
+        child
+            .extra_rule
+            .insert("select_keys".into(), json!(["title", "custom", "app"]));
+        let mut classes = vec![child];
+        super::assign_ids(&mut classes);
+        let child = classes[0].clone();
+        let id = child.id.expect("assigned id");
+        let editor = &mut app.pages.category_builder.editor;
+        editor.classes = Some(classes);
+        editor.begin_edit(id, &child);
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &AppState, cx: &mut Cx<AppState>| {
+                crate::pages::settings::view(s, cx, crate::theme::theme(false))
+            },
+            (1000.0, 760.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("settings-category-match-field-app").is_some());
+        assert!(rt.find("settings-category-match-field-title").is_some());
+        assert!(rt.find("settings-category-match-field-custom").is_some());
+    }
+
+    #[test]
+    fn settings_category_modal_enter_submits_without_text_input_focus() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        rt.key(modal_key_event(rune::Key::Enter));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("settings-category-modal").is_none());
+        let classes = rt
+            .state
+            .pages
+            .category_builder
+            .editor
+            .classes
+            .as_ref()
+            .expect("classes retained");
+        assert!(
+            classes
+                .iter()
+                .any(|cat| cat.name == vec!["Work", "Programming"])
+        );
+    }
+
+    #[test]
+    fn settings_category_modal_enter_from_checkbox_submits_like_upstream() {
+        let mut rt = settings_modal_runtime();
+        rt.frame(0.0);
+        rt.click("settings-category-ignore-case");
+        rt.frame(0.016);
+        rt.key(modal_key_event(rune::Key::Enter));
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        assert!(rt.find("settings-category-modal").is_none());
     }
 
     #[test]
