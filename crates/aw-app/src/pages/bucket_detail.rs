@@ -1168,6 +1168,8 @@ fn editor_modal(
         })
         .role("dialog")
         .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .max_w(500.0)
         .radius(6.0)
@@ -2624,6 +2626,17 @@ mod tests {
         rt.frame(0.016);
         assert!(rt.find("editor-dialog").is_some());
         assert!(rt.find("event-editor-close").is_some());
+        let dialog = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("editor-dialog"))
+            .expect("event editor dialog");
+        assert_eq!(dialog.role, "dialog");
+        assert_eq!(
+            dialog.label.as_deref(),
+            Some(crate::i18n::tr("en", "ui.eventEditor.editTitle"))
+        );
+        assert!(dialog.focusable);
         assert!(rt.find("edit-datetime-popup").is_none());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);

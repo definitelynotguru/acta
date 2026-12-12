@@ -794,6 +794,10 @@ fn timeline_editor_modal(
                 s.pages.timeline.edit_datetime_picker = None;
             }
         })
+        .role("dialog")
+        .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
         .max_w(500.0)
         .radius(6.0)
@@ -3701,6 +3705,12 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("timeline-editor-dialog"))
             .expect("event editor dialog");
         assert_eq!(dialog.rect[2], 500.0);
+        assert_eq!(dialog.role, "dialog");
+        assert_eq!(
+            dialog.label.as_deref(),
+            Some(crate::i18n::tr("en", "ui.eventEditor.editTitle"))
+        );
+        assert!(dialog.focusable);
         assert!(rt.find("timeline-edit-datetime-popup").is_none());
         rt.pointer_move(20.0, 20.0);
         rt.pointer_down(20.0, 20.0);
