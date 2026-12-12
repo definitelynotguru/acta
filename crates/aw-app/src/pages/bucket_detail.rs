@@ -513,10 +513,10 @@ fn timeline(
     settings: &serde_json::Value,
     t: AwTheme,
 ) -> El {
-    // The desktop shell is 1140px wide with 8px outer inset and 16px card
-    // padding on both sides, leaving exactly 1092px for upstream's full-width
-    // vis-timeline at the oracle viewport.
-    const W: f32 = 1092.0;
+    // The desktop shell's 1124px border box reserves one border pixel and
+    // 16px of padding on each side, leaving exactly 1090px for upstream's
+    // full-width vis-timeline at the oracle viewport.
+    const W: f32 = 1090.0;
     // Measured from the upstream oracle: 6px top offset, 36px items, a
     // 52px center panel, then the minor and major axis rows in a 112px frame.
     const BAR_TOP: f32 = 6.0;
@@ -2377,10 +2377,10 @@ mod tests {
 
     #[test]
     fn vis_axis_step_uses_oracle_pixel_density() {
-        // A roughly 29-hour extent across 1092px gives 4-hour ticks in
+        // A roughly 29-hour extent across 1090px gives 4-hour ticks in
         // upstream vis-timeline, not the old fixed count-based 3-hour ticks.
-        assert_eq!(axis_step(29.0 * 3600.0, 1092.0), 4.0 * 3600.0);
-        assert_eq!(axis_step(24.0 * 3600.0, 1092.0), 4.0 * 3600.0);
+        assert_eq!(axis_step(29.0 * 3600.0, 1090.0), 4.0 * 3600.0);
+        assert_eq!(axis_step(24.0 * 3600.0, 1090.0), 4.0 * 3600.0);
     }
 
     #[test]

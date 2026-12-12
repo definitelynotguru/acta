@@ -1058,7 +1058,7 @@ pub fn spec() -> AppSpec<AppState> {
         ],
         fonts: APP_FONTS,
         families: (
-            ".SF NS, .AppleSystemUIFont, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, sans-serif",
+            "System Font, .SF NS, .AppleSystemUIFont, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, sans-serif",
             "ui-monospace",
         ),
         setup: Some(|s: &mut AppState, waker| {

@@ -856,6 +856,8 @@ pub fn page_card(key: &'static str, t: AwTheme) -> El {
         .radius(5.0)
         .fill(t.surface)
         .border(1.0, t.border)
+        // Bootstrap's border box reserves the border before applying p-3.
+        .border_layout()
 }
 
 pub fn page_title(title: impl Into<String>, t: AwTheme) -> El {

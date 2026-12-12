@@ -348,6 +348,8 @@ fn nudge_button(
         .py(4.0)
         .radius(4.0)
         .fill(fill)
+        .border(1.0, fill)
+        .border_layout()
         .on_press(move |s: &mut AppState, tx: &mut Tx| action(s, tx))
 }
 
@@ -361,31 +363,31 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
         .key("home-supporter-nudge")
         .w_full()
         .items_center()
-        .gap(8.0)
-        .mb(4.0)
-        .px(20.0)
+        .gap(0.0)
+        .pl(20.0)
         .py(12.0)
         .radius(4.0)
         .fill(rgb(212, 237, 218))
         .border(1.0, rgb(195, 230, 203))
+        .border_layout()
         .child(
             text(crate::i18n::tr(locale, "home.supporterNudge.message"))
                 .font(type_::BODY)
                 .color(rgb(21, 87, 36))
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
                 .wrap(),
         )
-        .child(nudge_button(
-            "home-nudge-support",
-            crate::i18n::tr(locale, "home.supporterNudge.support"),
-            rgb(13, 110, 253),
-            move |s, tx| {
-                snooze(&mut s.pages.home);
-                let _ = tx.open_url(url);
-            },
-        ))
+        .child(
+            nudge_button(
+                "home-nudge-support",
+                crate::i18n::tr(locale, "home.supporterNudge.support"),
+                rgb(13, 110, 253),
+                move |s, tx| {
+                    snooze(&mut s.pages.home);
+                    let _ = tx.open_url(url);
+                },
+            )
+            .ml(8.0),
+        )
         .child(
             text(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
                 .font(type_::LABEL)
@@ -397,14 +399,18 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
                 .focus_on_press()
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .px(6.0)
+                .px(8.0)
                 .py(4.0)
-                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home)),
+                .border(1.0, rune::Color::TRANSPARENT)
+                .border_layout()
+                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
+                .ml(4.0),
         )
+        .child(el().grow(1.0))
         .child(
-            text("×")
-                .font(type_::BODY)
-                .color(rgb(21, 87, 36))
+            el().w(55.7)
+                .h(31.0)
+                .center()
                 .key("home-nudge-close")
                 .role("button")
                 .label("Close supporter nudge")
@@ -412,8 +418,8 @@ fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
                 .focus_on_press()
                 .press_on_return()
                 .cursor(Cursor::Pointer)
-                .px(5.0)
-                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home)),
+                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
+                .child(text("×").font(type_::BODY).color(rgb(21, 87, 36))),
         )
 }
 
@@ -603,6 +609,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     for item in spread_items {
         spread_col = spread_col.child(item);
     }
+    // Bootstrap's `<ul>` contributes its 1rem bottom margin to the row.
+    spread_col = spread_col.pb(16.0);
 
     let mut support_col = col()
         .grow(1.0)
@@ -631,7 +639,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     for item in donate_items {
         support_col = support_col.child(item);
     }
-    support_col = support_col.child(
+    // Bootstrap's `<ul>` bottom margin separates the donation list from the
+    // final support paragraph.
+    support_col = support_col.pb(16.0).child(
         {
             let mut parts = words(crate::i18n::tr(&locale, "home.support2"));
             parts.push(Part::Word(" "));
@@ -655,6 +665,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     for item in resource_items {
         resources_col = resources_col.child(item);
     }
+    resources_col = resources_col.pb(16.0);
 
     let working_col = col()
         .grow(1.0)
@@ -681,7 +692,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             parts.push(Part::Word(" "));
             parts.extend(words(crate::i18n::tr(&locale, "home.workingOnSuffix")));
             flow(&parts, t)
-        });
+        })
+        .pb(16.0);
 
     let now = Utc::now();
     let nudge_source = s.core_ready().and_then(|core| {
@@ -697,11 +709,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
     });
 
-    let mut page = page_card("page-home", t).gap(12.0);
+    let mut page = page_card("page-home", t).gap(0.0);
     if let Some(source) = nudge_source {
-        page = page.child(supporter_nudge(source, &locale, t));
+        page = page.child(supporter_nudge(source, &locale, t).mb(16.0));
     }
-    page.child(page_title(crate::i18n::tr(&locale, "home.greeting"), t))
+    page.child(page_title(crate::i18n::tr(&locale, "home.greeting"), t).mb(8.0))
         .child({
             let android = if cfg!(target_os = "android") {
                 crate::i18n::tr(&locale, "home.introAndroid")
@@ -716,6 +728,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .color(t.text)
             .w_full()
             .wrap()
+            .mb(16.0)
         })
         .child(
             text(crate::i18n::tr(&locale, "home.intro3"))
@@ -723,7 +736,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .color(t.text)
                 .w_full()
                 .wrap()
-                .mt(6.0),
+                .mb(16.0),
         )
         // Upstream deliberately removes the bottom margin from the thanks
         // paragraph, so the survey line follows immediately as the next line.
@@ -735,12 +748,12 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .child(
                     text(crate::i18n::tr(&locale, "home.thanks"))
                         .font(type_::BODY)
-                        .color(t.text)
-                        .mt(6.0),
+                        .color(t.text),
                 )
-                .child(survey),
+                .child(survey)
+                .mb(16.0),
         )
-        .child(divider(t).mt(8.0).mb(4.0))
+        .child(divider(t).mb(16.0))
         .child(
             row()
                 .w_full()
@@ -748,9 +761,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .flex_wrap()
                 .gap(30.0)
                 .child(spread_col)
-                .child(support_col),
+                .child(support_col)
+                .mb(16.0),
         )
-        .child(divider(t).mt(8.0).mb(4.0))
+        .child(divider(t).mb(16.0))
         .child(
             row()
                 .w_full()
@@ -758,9 +772,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .flex_wrap()
                 .gap(30.0)
                 .child(resources_col)
-                .child(working_col),
+                .child(working_col)
+                .mb(16.0),
         )
-        .child(divider(t).mt(8.0).mb(4.0))
+        .child(divider(t).mb(16.0))
         .child(
             row()
                 .w_full()

@@ -3028,7 +3028,7 @@ fn visualization_card(
     if large {
         card = card.w_full();
     } else {
-        card = card.w(340.0).shrink().min_w(240.0);
+        card = card.w(341.33334).shrink().min_w(240.0);
     }
     card.child(title_row).child(visualization_body(
         element, view_id, index, data, state, t, kit, overlays,

@@ -90,7 +90,9 @@ static ANGLE_DOUBLE_UP_ICON: Icon = Icon::svg(
 
 const META: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
 const META_BOLD: TextStyle = TextStyle::new(14.4, 700.0).lh(21.6);
-const NAV_TAB: TextStyle = TextStyle::new(16.0, 500.0).lh(19.2);
+const NAV_TAB: TextStyle = TextStyle::new(16.0, 500.0)
+    .lh(19.2)
+    .family(type_::H5.family);
 const TICK: TextStyle = TextStyle::new(11.5, 400.0).lh(14.0);
 
 fn vis_title(title: impl Into<String>, t: AwTheme) -> El {
@@ -377,7 +379,7 @@ fn hourly_barchart(
     locale: &str,
     t: AwTheme,
 ) -> El {
-    const WIDTH: f32 = 340.0;
+    const WIDTH: f32 = 341.33334;
     const HEIGHT: f32 = 320.0;
     const LEFT: f32 = 38.0;
     const TOP: f32 = 8.0;
@@ -506,13 +508,7 @@ fn hourly_barchart(
     chart
 }
 
-fn tab_button(
-    view_id: String,
-    label: impl Into<String>,
-    selected: bool,
-    first: bool,
-    t: AwTheme,
-) -> El {
+fn tab_button(view_id: String, label: impl Into<String>, selected: bool, t: AwTheme) -> El {
     let label = label.into();
     let button = text(label.clone())
         .font(NAV_TAB)
@@ -527,13 +523,14 @@ fn tab_button(
         .px(16.0)
         .py(8.0)
         .border_sides(
-            [0.0, 0.0, 2.0, 0.0],
+            [0.0, 0.0, 3.0, 0.0],
             if selected {
                 t.primary
             } else {
                 Color::TRANSPARENT
             },
         )
+        .border_layout()
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             if let Route::Activity {
                 view_id: route_view,
@@ -548,10 +545,7 @@ fn tab_button(
             s.pages.activity.confirm_remove = false;
             s.pages.activity.custom_vis_open = false;
         });
-    // Bootstrap's `.row` negative left margin makes the first nav-link's text
-    // line up with the card content while its active underline starts 16px
-    // earlier. The row itself is shifted below; cancel the first padding.
-    if first { button.pl(0.0) } else { button }
+    button
 }
 
 fn checkbox_row(
@@ -1191,7 +1185,7 @@ fn summary_section<'a>(
     let colors = usage_colors(usage, key_categories, classes, t);
     col()
         .key(key)
-        .w(340.0)
+        .w(341.33334)
         .gap(8.0)
         .child(vis_title(title, t))
         .child(summary_bars(
@@ -1248,7 +1242,7 @@ fn category_period_barchart(
     locale: &str,
     t: AwTheme,
 ) -> El {
-    const WIDTH: f32 = 340.0;
+    const WIDTH: f32 = 341.33334;
     const HEIGHT: f32 = 320.0;
     const LEFT: f32 = 38.0;
     const TOP: f32 = 8.0;
@@ -1482,7 +1476,7 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
         .key("activity-periodusage")
         .w_full()
         .h(H)
-        .mt(16.0)
+        .mt(8.0)
         .radius(8.0)
         .clip_rounded(8.0)
         .border_sides([1.0, 1.0, 0.0, 1.0], t.border)
@@ -2572,7 +2566,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut controls = row()
         .w_full()
         .flex_wrap()
-        .mt(9.0)
+        // Upstream's metadata block already supplies the mb-3 separation;
+        // the toolbar itself has no additional top margin.
+        .mt(0.0)
         .center_y()
         .child(period_group.mr(4.0))
         .child(kebab.mr(8.0));
@@ -2900,19 +2896,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // spans the card padding while the first label still starts at the edge.
     let mut tabs = row()
         .w_full()
-        .mx(-16.0)
+        .mx(-15.0)
         .mt(24.0)
         .mb(15.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
-    for (index, view) in display_views.iter().enumerate() {
+    for view in display_views.iter() {
         let selected = current_view_id.as_deref() == Some(view.id.as_str());
-        tabs = tabs.child(tab_button(
-            view.id.clone(),
-            view.name.clone(),
-            selected,
-            index == 0,
-            t,
-        ));
+        tabs = tabs.child(tab_button(view.id.clone(), view.name.clone(), selected, t));
     }
     let new_view = row()
         .center_y()
@@ -3124,7 +3114,7 @@ fn summary_view(
                 ))
                 .child(
                     col()
-                        .w(340.0)
+                        .w(341.33334)
                         .gap(8.0)
                         .child(vis_title(
                             views::visualization_title(locale, "timeline_barchart"),
@@ -3148,7 +3138,7 @@ fn summary_view(
                 .child(
                     col()
                         .key("top-categories")
-                        .w(340.0)
+                        .w(341.33334)
                         .gap(8.0)
                         .child(vis_title(
                             views::visualization_title(locale, "top_categories"),
@@ -3170,7 +3160,7 @@ fn summary_view(
                 )
                 .child(
                     col()
-                        .w(340.0)
+                        .w(341.33334)
                         .gap(8.0)
                         .child(vis_title(
                             views::visualization_title(locale, "category_tree"),
@@ -3186,7 +3176,7 @@ fn summary_view(
                 )
                 .child(
                     col()
-                        .w(340.0)
+                        .w(341.33334)
                         .gap(8.0)
                         .child(vis_title(
                             views::visualization_title(locale, "category_sunburst"),
