@@ -789,16 +789,100 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    use std::io::Write;
+    use std::sync::OnceLock;
 
-    #[cfg(unix)]
-    fn executable(dir: &Path, name: &str, script: &str) -> PathBuf {
-        let path = dir.join(name);
-        let mut file = std::fs::File::create(&path).unwrap();
-        writeln!(file, "#!/bin/sh").unwrap();
-        writeln!(file, "{script}").unwrap();
-        drop(file);
+    const TEST_HELPER_SOURCE: &str = r#"
+use std::env;
+use std::fs;
+use std::process;
+use std::thread;
+use std::time::Duration;
+
+fn sidecar(extension: &str) -> std::path::PathBuf {
+    env::current_exe().unwrap().with_extension(extension)
+}
+
+fn write_args() {
+    let args = env::args().skip(1).collect::<Vec<_>>().join("\n");
+    fs::write(sidecar("args"), format!("{args}\n")).unwrap();
+}
+
+fn main() {
+    let mode = fs::read_to_string(sidecar("mode")).unwrap_or_else(|_| "exit0".to_string());
+    match mode.trim() {
+        "exit0" => {}
+        "exit3" => process::exit(3),
+        "sleep30" => thread::sleep(Duration::from_secs(30)),
+        "bigoutput" => {
+            println!("{}", "x".repeat(40000));
+            eprintln!("tail-marker");
+        }
+        "args" => write_args(),
+        "notify" => {
+            write_args();
+            println!("{{\"title\":\"Focus\",\"message\":\"Back to work\"}}");
+        }
+        "crashonce" => {
+            let count = sidecar("count");
+            if count.exists() {
+                process::exit(0);
+            }
+            fs::write(count, "1\n").unwrap();
+            process::exit(3);
+        }
+        other => {
+            eprintln!("unknown lifecycle test helper mode: {other}");
+            process::exit(2);
+        }
+    }
+}
+"#;
+
+    struct LifecycleTestHelper {
+        _dir: tempfile::TempDir,
+        binary: PathBuf,
+    }
+
+    static TEST_HELPER: OnceLock<LifecycleTestHelper> = OnceLock::new();
+
+    fn test_helper_binary() -> &'static Path {
+        &TEST_HELPER
+            .get_or_init(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let source = dir.path().join("lifecycle_test_helper.rs");
+                std::fs::write(&source, TEST_HELPER_SOURCE).unwrap();
+                let binary = dir.path().join(format!(
+                    "lifecycle-test-helper{}",
+                    std::env::consts::EXE_SUFFIX
+                ));
+                let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+                let output = Command::new(rustc)
+                    .arg("--edition=2021")
+                    .arg("-O")
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&binary)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "failed to compile lifecycle test helper: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                LifecycleTestHelper { _dir: dir, binary }
+            })
+            .binary
+            .as_path()
+    }
+
+    fn module_path(dir: &Path, name: &str) -> PathBuf {
+        dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    fn executable(dir: &Path, name: &str, mode: &str) -> PathBuf {
+        let path = module_path(dir, name);
+        std::fs::copy(test_helper_binary(), &path).unwrap();
+        std::fs::write(path.with_extension("mode"), mode).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -809,9 +893,8 @@ mod tests {
         path
     }
 
-    #[cfg(unix)]
-    fn manager_with(dir: &Path, script: &str) -> ModuleManager {
-        let path = executable(dir, "aw-watcher-test", script);
+    fn manager_with(dir: &Path, mode: &str) -> ModuleManager {
+        let path = executable(dir, "aw-watcher-test", mode);
         let mut modules = BTreeMap::new();
         modules.insert("aw-watcher-test".to_string(), path);
         let mut manager = ModuleManager::with_module_paths(5600, modules);
@@ -819,7 +902,6 @@ mod tests {
         manager
     }
 
-    #[cfg(unix)]
     fn wait_for(mut predicate: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
@@ -831,11 +913,10 @@ mod tests {
         panic!("condition not reached");
     }
 
-    #[cfg(unix)]
     #[test]
     fn start_and_clean_exit_update_snapshot() {
         let tempdir = tempfile::tempdir().unwrap();
-        let mut manager = manager_with(tempdir.path(), "exit 0");
+        let mut manager = manager_with(tempdir.path(), "exit0");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         wait_for(|| {
             manager.poll();
@@ -844,11 +925,10 @@ mod tests {
         assert_eq!(manager.snapshot()[0].restart_count, 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn crash_restarts_then_stops_at_retry_cap() {
         let tempdir = tempfile::tempdir().unwrap();
-        let mut manager = manager_with(tempdir.path(), "exit 3");
+        let mut manager = manager_with(tempdir.path(), "exit3");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         wait_for(|| {
             manager.poll();
@@ -861,11 +941,10 @@ mod tests {
         assert_eq!(manager.snapshot()[0].state, ModuleRunState::Stopped);
     }
 
-    #[cfg(unix)]
     #[test]
     fn manual_start_resets_crash_retry_count() {
         let tempdir = tempfile::tempdir().unwrap();
-        let mut manager = manager_with(tempdir.path(), "exit 3");
+        let mut manager = manager_with(tempdir.path(), "exit3");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         wait_for(|| {
             manager.poll();
@@ -877,11 +956,10 @@ mod tests {
         assert_eq!(snapshot[0].restart_count, 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn stop_suppresses_automatic_restart() {
         let tempdir = tempfile::tempdir().unwrap();
-        let mut manager = manager_with(tempdir.path(), "sleep 30");
+        let mut manager = manager_with(tempdir.path(), "sleep30");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         wait_for(|| {
             manager.poll();
@@ -919,12 +997,11 @@ mod tests {
         assert!(exited, "module process group did not terminate");
     }
 
-    #[cfg(unix)]
     #[test]
     fn discovery_finds_executables_and_excludes_shell_binaries() {
         let tempdir = tempfile::tempdir().unwrap();
-        executable(tempdir.path(), "aw-watcher-window", "exit 0");
-        executable(tempdir.path(), "aw-server", "exit 0");
+        executable(tempdir.path(), "aw-watcher-window", "exit0");
+        executable(tempdir.path(), "aw-server", "exit0");
         std::fs::write(tempdir.path().join("aw-not-executable"), "#!/bin/sh\n").unwrap();
         let found = discover_in(&[tempdir.path().to_path_buf()]);
         assert!(found.contains_key("aw-watcher-window"));
@@ -932,14 +1009,10 @@ mod tests {
         assert!(!found.contains_key("aw-not-executable"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn output_tail_is_bounded() {
         let tempdir = tempfile::tempdir().unwrap();
-        let mut manager = manager_with(
-            tempdir.path(),
-            "python3 -c 'print(\"x\" * 40000)'; echo tail-marker >&2",
-        );
+        let mut manager = manager_with(tempdir.path(), "bigoutput");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         wait_for(|| {
             manager.poll();
@@ -950,13 +1023,11 @@ mod tests {
         assert!(String::from_utf8_lossy(&stderr).contains("tail-marker"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn configured_default_args_are_used_for_start_and_restart() {
         let tempdir = tempfile::tempdir().unwrap();
-        let out = tempdir.path().join("args.txt");
-        let script = format!("printf '%s\n' \"$@\" > '{}'; exit 0", out.display());
-        let mut manager = manager_with(tempdir.path(), &script);
+        let out = module_path(tempdir.path(), "aw-watcher-test").with_extension("args");
+        let mut manager = manager_with(tempdir.path(), "args");
         assert!(manager.set_default_args(
             "aw-watcher-test",
             vec!["--custom".into(), "quoted value".into()]
@@ -972,16 +1043,11 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn notify_module_uses_output_only_and_streams_notifications() {
         let tempdir = tempfile::tempdir().unwrap();
-        let out = tempdir.path().join("notify-args.txt");
-        let script = format!(
-            "printf '%s\n' \"$@\" > '{}'; printf '%s\n' '{{\"title\":\"Focus\",\"message\":\"Back to work\"}}'; exit 0",
-            out.display()
-        );
-        let path = executable(tempdir.path(), "aw-notify", &script);
+        let out = module_path(tempdir.path(), "aw-notify").with_extension("args");
+        let path = executable(tempdir.path(), "aw-notify", "notify");
         let mut modules = BTreeMap::new();
         modules.insert("aw-notify".to_string(), path);
         let mut manager = ModuleManager::with_module_paths(5666, modules);
@@ -1004,17 +1070,11 @@ mod tests {
         assert_eq!(notifications[0].title, "Focus");
         assert_eq!(notifications[0].message, "Back to work");
     }
-    #[cfg(unix)]
+
     #[test]
     fn crash_restart_emits_warning_and_recovery_status_events() {
         let tempdir = tempfile::tempdir().unwrap();
-        let count = tempdir.path().join("count");
-        let script = format!(
-            "test -f '{}' && exit 0; touch '{}'; exit 3",
-            count.display(),
-            count.display()
-        );
-        let mut manager = manager_with(tempdir.path(), &script);
+        let mut manager = manager_with(tempdir.path(), "crashonce");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         let mut events = Vec::new();
         wait_for(|| {
@@ -1030,11 +1090,10 @@ mod tests {
         )));
     }
 
-    #[cfg(unix)]
     #[test]
     fn restart_limit_emits_stopped_status_event() {
         let tempdir = tempfile::tempdir().unwrap();
-        let mut manager = manager_with(tempdir.path(), "exit 3");
+        let mut manager = manager_with(tempdir.path(), "exit3");
         assert!(manager.start("aw-watcher-test", Some(vec![])));
         let mut events = Vec::new();
         wait_for(|| {
@@ -1048,6 +1107,7 @@ mod tests {
             })
         });
     }
+
     #[test]
     fn profile_env_exported_for_named_profiles_and_unset_for_default() {
         let mut named = Command::new("sh");
