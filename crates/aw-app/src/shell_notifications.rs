@@ -1,7 +1,21 @@
 //! Native shell notifications whose delivery depends on the installed app bundle.
 
+fn sibling_icon(executable: &std::path::Path) -> Option<std::path::PathBuf> {
+    let icon = executable
+        .parent()?
+        .join("assets")
+        .join("activitywatch.ico");
+    icon.exists().then_some(icon)
+}
+
 fn identity() -> rune_notify::Identity {
-    rune_notify::Identity::new("net.activitywatch.ActivityWatch", "Acta")
+    let identity = rune_notify::Identity::new("net.activitywatch.ActivityWatch", "Acta");
+    #[cfg(windows)]
+    let identity = std::env::current_exe()
+        .ok()
+        .and_then(|exe| sibling_icon(&exe))
+        .map_or(identity.clone(), |icon| identity.icon(icon));
+    identity
 }
 
 /// Register the process identity before any window opens. On Windows this is
@@ -39,4 +53,20 @@ pub fn post_module_notification(title: &str, message: &str) {
         rune_notify::Notification::new(format!("aw-notify-{:x}", hasher.finish()), title)
             .body(message);
     let _ = rune_notify::post(&notification);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_layout_icon_is_discovered_only_when_present() {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("aw-app.exe");
+        assert_eq!(sibling_icon(&exe), None);
+        std::fs::create_dir_all(temp.path().join("assets")).unwrap();
+        let icon = temp.path().join("assets").join("activitywatch.ico");
+        std::fs::write(&icon, b"icon").unwrap();
+        assert_eq!(sibling_icon(&exe), Some(icon));
+    }
 }
