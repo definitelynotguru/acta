@@ -43,7 +43,7 @@ const FIELD_TEXT: rune::tok::TextStyle = rune::tok::TextStyle::new(14.6667, 400.
 /// Bucket detail's `friendlytime` filter, including upstream's odd future
 /// fast path: a future timestamp is rendered as a negative second count rather
 /// than moment's "in ..." phrasing (visible in the oracle capture).
-fn upstream_friendly_time(ts: DateTime<Utc>) -> String {
+pub(crate) fn upstream_friendly_time(ts: DateTime<Utc>) -> String {
     let since_now = (ts - Utc::now()).num_milliseconds() as f64 / 1000.0;
     if -since_now <= 60.0 {
         format!("{}s ago", (-since_now).round() as i64)
@@ -1636,18 +1636,22 @@ fn shift_range_inputs(state: &mut State, days: i64) -> bool {
     else {
         return false;
     };
-    let end_date = if state.range_end_date.text.trim().is_empty() {
-        start_date
+    let end_text = state.range_end_date.text.trim();
+    let end_date = if end_text.is_empty() {
+        None
     } else {
-        match NaiveDate::parse_from_str(state.range_end_date.text.trim(), "%Y-%m-%d") {
-            Ok(date) => date,
+        match NaiveDate::parse_from_str(end_text, "%Y-%m-%d") {
+            Ok(date) => Some(date),
             Err(_) => return false,
         }
     };
     let shifted_start = start_date + Duration::days(days);
-    let shifted_end = end_date + Duration::days(days);
     state.range_start_date = TextEdit::new(shifted_start.format("%Y-%m-%d").to_string());
-    state.range_end_date = TextEdit::new(shifted_end.format("%Y-%m-%d").to_string());
+    state.range_end_date = TextEdit::new(
+        end_date
+            .map(|date| (date + Duration::days(days)).format("%Y-%m-%d").to_string())
+            .unwrap_or_default(),
+    );
     apply_range(state)
 }
 
@@ -2709,6 +2713,46 @@ mod tests {
     fn friendly_time_matches_upstream_future_fast_path() {
         let rendered = upstream_friendly_time(Utc::now() + Duration::seconds(120));
         assert_eq!(rendered, "-120s ago");
+    }
+
+    #[test]
+    fn shifting_a_single_day_range_preserves_its_empty_optional_end() {
+        let mut state = State::default();
+        state.last_duration_mode = false;
+        state.range_start_date.replace_text("2026-10-17");
+        state.range_end_date.replace_text("");
+
+        assert!(shift_range_inputs(&mut state, -7));
+
+        assert_eq!(state.range_start_date.text, "2026-10-10");
+        assert_eq!(state.range_end_date.text, "");
+        assert_eq!(
+            state.range_end.expect("end") - state.range_start.expect("start"),
+            Duration::hours(24)
+        );
+    }
+
+    #[test]
+    fn shift_controls_match_upstream_edge_cases() {
+        for days in [-7, -1, 1, 7] {
+            let mut empty = State::default();
+            assert!(!shift_range_inputs(&mut empty, days));
+            assert_eq!(empty.range_start_date.text, "");
+            assert_eq!(empty.range_end_date.text, "");
+        }
+
+        let mut end_only = State::default();
+        end_only.range_end_date.replace_text("2026-10-17");
+        assert!(!shift_range_inputs(&mut end_only, 1));
+        assert_eq!(end_only.range_start_date.text, "");
+        assert_eq!(end_only.range_end_date.text, "2026-10-17");
+
+        let mut both = State::default();
+        both.range_start_date.replace_text("2026-10-30");
+        both.range_end_date.replace_text("2026-10-31");
+        assert!(shift_range_inputs(&mut both, 7));
+        assert_eq!(both.range_start_date.text, "2026-11-06");
+        assert_eq!(both.range_end_date.text, "2026-11-07");
     }
 
     #[test]
