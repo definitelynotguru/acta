@@ -805,7 +805,7 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
     if st.creating_word.is_none() && st.append_open.is_none() {
         return None;
     }
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
     let mut any = false;
     let mut root =
@@ -990,7 +990,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         || st.words_loader.is_busy()
         || (st.requested_key.is_some() && st.requested_key != st.words_key);
     let core_error = matches!(s.core, crate::model::Load::Error(_));
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
     let host_options = hosts
         .iter()

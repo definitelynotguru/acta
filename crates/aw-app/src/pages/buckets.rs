@@ -2685,7 +2685,7 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let state = &s.pages.buckets;
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let Some(core) = s.core_ready() else {
         return page_card("page-buckets", t)
             .child(page_title(crate::i18n::tr(&locale, "buckets.title"), t).key("buckets-title"))

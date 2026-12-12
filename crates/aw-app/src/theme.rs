@@ -108,6 +108,17 @@ pub fn theme(dark: bool) -> AwTheme {
     }
 }
 
+/// Build the shared rune-kit control theme with ActivityWatch's app-local root
+/// text-scale applied. Rune scales its control metrics as well as text, which is
+/// the closest native analogue of Bootstrap's rem-derived control dimensions.
+pub(crate) fn control_kit_for_scale(scale: f32) -> rune_kit::Kit {
+    rune_kit::Kit::neutral(false).with_text_scale(scale)
+}
+
+pub(crate) fn control_kit() -> rune_kit::Kit {
+    control_kit_for_scale(awtype::root_text_scale())
+}
+
 /// Bootstrap 4 typography in device-independent pixels, plus ActivityWatch's
 /// Varela Round heading/nav face. Rune's stock 13px control tokens are tuned
 /// for dense native tools; upstream aw-webui uses a 16px document root.
@@ -122,8 +133,10 @@ pub mod awtype {
     static ROOT_TEXT_SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
     /// Set the app-local analogue of upstream's `documentElement.style.fontSize`
-    /// percentage. Unlike page zoom, this scales only font metrics; fixed layout
-    /// dimensions keep their reference-pixel sizes.
+    /// percentage. Unlike page zoom, this scales text metrics directly; Acta's
+    /// explicit fixed layout dimensions keep their reference-pixel sizes, while
+    /// shared rune-kit controls additionally scale their own rem-like metrics
+    /// through [`crate::theme::control_kit`].
     pub fn set_root_text_scale(scale: f32) {
         ROOT_TEXT_SCALE.store(sanitize_scale(scale).to_bits(), Ordering::Relaxed);
     }
@@ -270,5 +283,17 @@ pub mod awtype {
             assert_eq!(sanitize_scale(f32::NAN), 1.0);
             assert_eq!(sanitize_scale(0.0), 1.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod control_kit_tests {
+    #[test]
+    fn control_kit_scales_rune_kit_text_and_metrics() {
+        let base = super::control_kit_for_scale(1.0);
+        let scaled = super::control_kit_for_scale(1.5);
+
+        assert_eq!(scaled.text_scale(), 1.5);
+        assert!(scaled.ty.ui.size > base.ty.ui.size);
     }
 }

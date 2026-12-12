@@ -569,9 +569,8 @@ fn activity_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Ve
         .build(k, layer)
 }
 
-fn nav_kit() -> &'static Kit {
-    static KIT: std::sync::OnceLock<Kit> = std::sync::OnceLock::new();
-    KIT.get_or_init(|| Kit::neutral(false))
+fn nav_kit() -> Kit {
+    crate::theme::control_kit()
 }
 
 pub fn header(s: &AppState, t: AwTheme, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -857,7 +856,7 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .h_full()
         .fill(t.background)
-        .child(header(s, t, kit, &mut overlays))
+        .child(header(s, t, &kit, &mut overlays))
         .child(
             col()
                 .key("main-scroll")

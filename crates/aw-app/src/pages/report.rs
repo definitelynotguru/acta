@@ -2429,7 +2429,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     if state.generating {
-        let kit = Kit::neutral(false);
+        let kit = crate::theme::control_kit();
         page = page.child(
             row()
                 .center_y()

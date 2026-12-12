@@ -2280,7 +2280,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let selected_exists = selected.is_some();
     let saved_query_pending = state.saved_query_pending;
 
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
     let saved_select = Select::options("query-saved-select", options)
         .current(Some(state.selected_saved_query_id.as_str()))

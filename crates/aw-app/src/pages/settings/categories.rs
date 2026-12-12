@@ -1613,7 +1613,7 @@ pub fn settings_category_modal(s: &AppState, t: AwTheme) -> Option<El> {
     if editor.editing.is_none() || s.pages.category_builder.creating_word.is_some() {
         return None;
     }
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
     let modal = category_edit_modal(
         s,

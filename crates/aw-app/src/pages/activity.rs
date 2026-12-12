@@ -2722,7 +2722,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(menu);
     }
 
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
 
     // Filters panel.

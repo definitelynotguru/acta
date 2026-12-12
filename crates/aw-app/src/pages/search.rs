@@ -679,7 +679,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .iter()
         .map(|host| SelectOption::new(host.clone(), host.clone()))
         .collect::<Vec<_>>();
-    let kit = Kit::neutral(false);
+    let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
     let host_select = Select::options("search-host-select", host_options)
         .current(Some(hostname.as_str()))
