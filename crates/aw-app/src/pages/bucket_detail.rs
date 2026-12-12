@@ -129,8 +129,7 @@ pub struct State {
     pub edit: Option<EditDraft>,
     /// Owned datetime-picker popup state for the event editor. The picker is
     /// inline inside the modal rather than a shared component/overlay.
-    edit_datetime_open: Option<EditorDateTimeField>,
-    edit_calendar_month: Option<NaiveDate>,
+    pub(crate) edit_datetime_picker: Option<event_editor_datetime::EditorDateTimePickerState>,
     // input-timeinterval state: `last_duration` mode with quick durations is
     // the upstream default; `range` mode edits explicit start/end dates.
     pub duration_hours: f64,
@@ -168,8 +167,7 @@ impl Default for State {
             edit_busy: false,
             edit_busy_backup: None,
             edit: None,
-            edit_datetime_open: None,
-            edit_calendar_month: None,
+            edit_datetime_picker: None,
             duration_hours: 1.0,
             last_duration_mode: true,
             range_start_date: TextEdit::new(""),
@@ -203,8 +201,7 @@ impl State {
         self.loaded_for = Some(bucket_id.to_string());
         self.limit = PAGE_SIZE;
         self.edit = None;
-        self.edit_datetime_open = None;
-        self.edit_calendar_month = None;
+        self.edit_datetime_picker = None;
         self.edit_loading = false;
         self.edit_busy = false;
         self.edit_busy_backup = None;
@@ -818,8 +815,7 @@ fn event_row(
 
 fn load_event_draft(s: &mut AppState, bucket_id: &str, event_id: i64) {
     s.pages.bucket_detail.edit = None;
-    s.pages.bucket_detail.edit_datetime_open = None;
-    s.pages.bucket_detail.edit_calendar_month = None;
+    s.pages.bucket_detail.edit_datetime_picker = None;
     s.pages.bucket_detail.edit_loading = true;
     s.pages.bucket_detail.edit_load_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), event_id),
@@ -843,8 +839,7 @@ fn start_edit_mutation(
     is_save: bool,
 ) {
     s.pages.bucket_detail.edit_busy = true;
-    s.pages.bucket_detail.edit_datetime_open = None;
-    s.pages.bucket_detail.edit_calendar_month = None;
+    s.pages.bucket_detail.edit_datetime_picker = None;
     s.pages.bucket_detail.edit_busy_backup = Some(draft);
     s.pages.bucket_detail.edit_mutation_loader.request(
         (
@@ -903,8 +898,7 @@ fn editor_datetime_action(s: &mut AppState, action: event_editor_datetime::Edito
     let busy = state.edit_busy;
     event_editor_datetime::apply_action(
         state.edit.as_mut(),
-        &mut state.edit_datetime_open,
-        &mut state.edit_calendar_month,
+        &mut state.edit_datetime_picker,
         busy,
         action,
     );
@@ -1008,8 +1002,7 @@ fn editor_modal(
     bucket_id: &str,
     draft: &EditDraft,
     busy: bool,
-    picker_open: Option<EditorDateTimeField>,
-    picker_month: Option<NaiveDate>,
+    picker: Option<event_editor_datetime::EditorDateTimePickerState>,
     locale: &str,
     t: AwTheme,
 ) -> El {
@@ -1082,31 +1075,8 @@ fn editor_modal(
             &draft.start,
             busy,
             t,
-            |s: &mut AppState| {
-                &mut s
-                    .pages
-                    .bucket_detail
-                    .edit
-                    .as_mut()
-                    .expect("edit draft")
-                    .start
-            },
             editor_datetime_action,
         ));
-        if picker_open == Some(EditorDateTimeField::Start) {
-            rows = rows.child(event_editor_datetime::datetime_picker(
-                "edit",
-                EditorDateTimeField::Start,
-                event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::Start),
-                picker_month.unwrap_or_else(|| {
-                    event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::Start)
-                        .date_naive()
-                }),
-                busy,
-                t,
-                editor_datetime_action,
-            ));
-        }
         rows = rows.child(event_editor_datetime::datetime_input_row(
             "edit",
             crate::i18n::tr(locale, "ui.eventEditor.end"),
@@ -1114,23 +1084,8 @@ fn editor_modal(
             &draft.end,
             busy,
             t,
-            |s: &mut AppState| &mut s.pages.bucket_detail.edit.as_mut().expect("edit draft").end,
             editor_datetime_action,
         ));
-        if picker_open == Some(EditorDateTimeField::End) {
-            rows = rows.child(event_editor_datetime::datetime_picker(
-                "edit",
-                EditorDateTimeField::End,
-                event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::End),
-                picker_month.unwrap_or_else(|| {
-                    event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::End)
-                        .date_naive()
-                }),
-                busy,
-                t,
-                editor_datetime_action,
-            ));
-        }
 
         let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
             (Ok(start), Ok(end)) => {
@@ -1220,8 +1175,7 @@ fn editor_modal(
                 |s: &mut AppState, _tx: &mut Tx| {
                     let state = &mut s.pages.bucket_detail;
                     state.edit = None;
-                    state.edit_datetime_open = None;
-                    state.edit_calendar_month = None;
+                    state.edit_datetime_picker = None;
                 },
             );
         }
@@ -1303,8 +1257,7 @@ fn editor_modal(
                             if !s.pages.bucket_detail.edit_busy {
                                 let state = &mut s.pages.bucket_detail;
                                 state.edit = None;
-                                state.edit_datetime_open = None;
-                                state.edit_calendar_month = None;
+                                state.edit_datetime_picker = None;
                             }
                         },
                     ))
@@ -1362,14 +1315,14 @@ fn editor_modal(
             .child(buttons);
     }
 
-    el().key("editor-scrim")
+    let mut scrim = el()
+        .key("editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .modal(true, |s: &mut AppState| {
             if !s.pages.bucket_detail.edit_busy {
                 let state = &mut s.pages.bucket_detail;
                 state.edit = None;
-                state.edit_datetime_open = None;
-                state.edit_calendar_month = None;
+                state.edit_datetime_picker = None;
             }
         })
         .fill(Color {
@@ -1379,7 +1332,16 @@ fn editor_modal(
             a: 0.5,
         })
         .center()
-        .child(dialog)
+        .child(dialog);
+    if let Some(picker) = picker {
+        scrim = scrim.child(event_editor_datetime::datetime_popup(
+            "edit",
+            picker,
+            busy,
+            editor_datetime_action,
+        ));
+    }
+    scrim
 }
 
 /// JavaScript `parseFloat`, as used by Vue's `.number` input modifier: it
@@ -2297,8 +2259,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             &id,
             draft,
             state.edit_busy,
-            state.edit_datetime_open,
-            state.edit_calendar_month,
+            state.edit_datetime_picker,
             &locale,
             t,
         ));
@@ -2573,16 +2534,21 @@ mod tests {
             .expect("original")
             .with_timezone(&Local)
             .time();
-        event_editor_datetime::apply_action(
-            state.edit.as_mut(),
-            &mut state.edit_datetime_open,
-            &mut state.edit_calendar_month,
-            state.edit_busy,
+        for action in [
+            event_editor_datetime::EditorDateTimeAction::Open(EditorDateTimeField::Start),
             event_editor_datetime::EditorDateTimeAction::ChooseDate(
-                EditorDateTimeField::Start,
                 NaiveDate::from_ymd_opt(2024, 6, 20).expect("date"),
             ),
-        );
+            event_editor_datetime::EditorDateTimeAction::Confirm,
+            event_editor_datetime::EditorDateTimeAction::Confirm,
+        ] {
+            event_editor_datetime::apply_action(
+                state.edit.as_mut(),
+                &mut state.edit_datetime_picker,
+                state.edit_busy,
+                action,
+            );
+        }
         let draft = state.edit.as_ref().expect("draft");
         let changed = parse_dt(&draft.start.text)
             .expect("changed")

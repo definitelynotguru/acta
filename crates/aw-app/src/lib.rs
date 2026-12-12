@@ -359,6 +359,20 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
 
 pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    if let Some(picker) = s.pages.bucket_detail.edit_datetime_picker.as_mut() {
+        changed |= crate::pages::event_editor_datetime::apply_pending_scrolls("edit", picker, tx);
+    }
+    if let Some(picker) = s.pages.timeline.edit_datetime_picker.as_mut() {
+        changed |=
+            crate::pages::event_editor_datetime::apply_pending_scrolls("timeline-edit", picker, tx);
+    }
+    if let Some(picker) = s.pages.stopwatch.edit_datetime_picker.as_mut() {
+        changed |= crate::pages::event_editor_datetime::apply_pending_scrolls(
+            "stopwatch-edit",
+            picker,
+            tx,
+        );
+    }
     #[cfg(target_os = "linux")]
     {
         let (custom_vis_awake, custom_vis_changed) =

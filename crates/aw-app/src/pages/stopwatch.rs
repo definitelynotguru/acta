@@ -14,6 +14,7 @@ use crate::AppState;
 use crate::api::client_for;
 use crate::model::event_seconds;
 use crate::pages::buckets::util;
+use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
 use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
 
@@ -32,6 +33,22 @@ pub struct StopwatchEdit {
     pub end: TextEdit,
     pub data_fields: Vec<(String, TextEdit, serde_json::Value)>,
     pub error: Option<String>,
+}
+
+impl event_editor_datetime::EditorDateTimeDraft for StopwatchEdit {
+    fn datetime_text(&self, field: EditorDateTimeField) -> &TextEdit {
+        match field {
+            EditorDateTimeField::Start => &self.start,
+            EditorDateTimeField::End => &self.end,
+        }
+    }
+
+    fn datetime_text_mut(&mut self, field: EditorDateTimeField) -> &mut TextEdit {
+        match field {
+            EditorDateTimeField::Start => &mut self.start,
+            EditorDateTimeField::End => &mut self.end,
+        }
+    }
 }
 
 /// One row's ticking time text, upstream StopwatchEntry's `now` prop in
@@ -58,6 +75,7 @@ pub struct State {
     pub has_more_running: Cell<bool>,
     pub has_more_history: Cell<bool>,
     pub edit: Option<StopwatchEdit>,
+    pub(crate) edit_datetime_picker: Option<event_editor_datetime::EditorDateTimePickerState>,
     tick_entries: Arc<Mutex<BTreeMap<i64, TickEntry>>>,
     tick_thread_started: Cell<bool>,
 }
@@ -75,6 +93,7 @@ impl Default for State {
             has_more_running: Cell::new(false),
             has_more_history: Cell::new(false),
             edit: None,
+            edit_datetime_picker: None,
             tick_entries: Arc::new(Mutex::new(BTreeMap::new())),
             tick_thread_started: Cell::new(false),
         }
@@ -641,9 +660,23 @@ fn sw_editor_button(
         .on_press(on_press)
 }
 
+fn editor_datetime_action(s: &mut AppState, action: event_editor_datetime::EditorDateTimeAction) {
+    event_editor_datetime::apply_action(
+        s.pages.stopwatch.edit.as_mut(),
+        &mut s.pages.stopwatch.edit_datetime_picker,
+        false,
+        action,
+    );
+}
+
 /// Full EventEditor.vue equivalent for stopwatch entries: timestamps, computed
 /// duration, typed data fields, delete/cancel/save, and error persistence.
-fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
+fn editor_modal(
+    draft: &StopwatchEdit,
+    picker: Option<event_editor_datetime::EditorDateTimePickerState>,
+    locale: &str,
+    t: AwTheme,
+) -> El {
     let mut rows = col().px(16.0).py(12.0).gap(4.0);
     rows = rows.child(sw_meta_row(
         crate::i18n::tr(locale, "ui.eventEditor.bucket"),
@@ -655,68 +688,24 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
     if let Some(err) = &draft.error {
         rows = rows.child(text(err.clone()).font(type_::body()).color(t.danger).wrap());
     }
-    rows = rows.child(
-        row()
-            .w_full()
-            .center_y()
-            .py(2.0)
-            .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.start"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text)
-                    .w(110.0),
-            )
-            .child(
-                el().w(340.0)
-                    .border(1.0, t.border)
-                    .radius(3.0)
-                    .px(4.0)
-                    .child(
-                        text_input(&draft.start, type_::body())
-                            .key("stopwatch-edit-start")
-                            .on_edit(|s: &mut AppState| {
-                                &mut s
-                                    .pages
-                                    .stopwatch
-                                    .edit
-                                    .as_mut()
-                                    .expect("stopwatch edit draft")
-                                    .start
-                            }),
-                    ),
-            ),
-    );
-    rows = rows.child(
-        row()
-            .w_full()
-            .center_y()
-            .py(2.0)
-            .child(
-                text(crate::i18n::tr(locale, "ui.eventEditor.end"))
-                    .font(rune::tok::TextStyle::new(13.0, 700.0))
-                    .color(t.text)
-                    .w(110.0),
-            )
-            .child(
-                el().w(340.0)
-                    .border(1.0, t.border)
-                    .radius(3.0)
-                    .px(4.0)
-                    .child(
-                        text_input(&draft.end, type_::body())
-                            .key("stopwatch-edit-end")
-                            .on_edit(|s: &mut AppState| {
-                                &mut s
-                                    .pages
-                                    .stopwatch
-                                    .edit
-                                    .as_mut()
-                                    .expect("stopwatch edit draft")
-                                    .end
-                            }),
-                    ),
-            ),
-    );
+    rows = rows.child(event_editor_datetime::datetime_input_row(
+        "stopwatch-edit",
+        crate::i18n::tr(locale, "ui.eventEditor.start"),
+        EditorDateTimeField::Start,
+        &draft.start,
+        false,
+        t,
+        editor_datetime_action,
+    ));
+    rows = rows.child(event_editor_datetime::datetime_input_row(
+        "stopwatch-edit",
+        crate::i18n::tr(locale, "ui.eventEditor.end"),
+        EditorDateTimeField::End,
+        &draft.end,
+        false,
+        t,
+        editor_datetime_action,
+    ));
     let duration_text = match (parse_dt(&draft.start.text), parse_dt(&draft.end.text)) {
         (Ok(start), Ok(end)) => {
             util::friendly_duration((end - start).num_milliseconds() as f64 / 1000.0)
@@ -800,6 +789,7 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
                     t,
                     |s, _tx| {
                         s.pages.stopwatch.edit = None;
+                        s.pages.stopwatch.edit_datetime_picker = None;
                     },
                 ))
                 .child(sw_editor_button(
@@ -832,9 +822,37 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
                 )),
         );
 
-    el().key("stopwatch-editor-scrim")
+    let dialog = col()
+        .key("stopwatch-editor-dialog")
+        .role("dialog")
+        .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+        .w(560.0)
+        .radius(6.0)
+        .fill(t.surface)
+        .border(1.0, t.border_light)
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                        .font(type_::h5())
+                        .color(t.text),
+                ),
+        )
+        .child(rows)
+        .child(hairline(t.border_light).w_full())
+        .child(buttons);
+
+    let mut scrim = el()
+        .key("stopwatch-editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .modal(true, |s: &mut AppState| s.pages.stopwatch.edit = None)
+        .modal(true, |s: &mut AppState| {
+            s.pages.stopwatch.edit = None;
+            s.pages.stopwatch.edit_datetime_picker = None;
+        })
         .fill(Color {
             r: 0.0,
             g: 0.0,
@@ -842,31 +860,16 @@ fn editor_modal(draft: &StopwatchEdit, locale: &str, t: AwTheme) -> El {
             a: 0.45,
         })
         .center()
-        .child(
-            col()
-                .key("stopwatch-editor-dialog")
-                .role("dialog")
-                .label(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                .w(560.0)
-                .radius(6.0)
-                .fill(t.surface)
-                .border(1.0, t.border_light)
-                .child(
-                    row()
-                        .w_full()
-                        .px(16.0)
-                        .py(12.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                        .child(
-                            text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                                .font(type_::h5())
-                                .color(t.text),
-                        ),
-                )
-                .child(rows)
-                .child(hairline(t.border_light).w_full())
-                .child(buttons),
-        )
+        .child(dialog);
+    if let Some(picker) = picker {
+        scrim = scrim.child(event_editor_datetime::datetime_popup(
+            "stopwatch-edit",
+            picker,
+            false,
+            editor_datetime_action,
+        ));
+    }
+    scrim
 }
 
 fn live_for(state: &State, event_id: Option<i64>) -> Option<LiveText> {
@@ -1045,7 +1048,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     if let Some(draft) = &state.edit {
-        page = page.child(editor_modal(draft, &locale, t));
+        page = page.child(editor_modal(draft, state.edit_datetime_picker, &locale, t));
     }
 
     page
@@ -1054,6 +1057,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{TimeZone, Timelike};
 
     #[test]
     fn query_event_json_deserializes() {
@@ -1218,5 +1222,222 @@ mod tests {
         assert_eq!(event.data.get("running"), Some(&serde_json::json!(false)));
         assert_eq!(event.data.get("label"), Some(&serde_json::json!("changed")));
         assert_eq!(event.duration, chrono::Duration::seconds(5));
+    }
+    fn datetime_harness_runtime() -> rune::Runtime<AppState> {
+        let mut state = AppState::default();
+        let start = Local
+            .with_ymd_and_hms(2024, 6, 15, 13, 45, 30)
+            .single()
+            .expect("valid local datetime");
+        let end = Local
+            .with_ymd_and_hms(2024, 6, 15, 14, 45, 30)
+            .single()
+            .expect("valid local datetime");
+        state.pages.stopwatch.edit = Some(StopwatchEdit {
+            event_id: 12,
+            start: TextEdit::new(event_editor_datetime::format_editor_datetime(start)),
+            end: TextEdit::new(event_editor_datetime::format_editor_datetime(end)),
+            data_fields: Vec::new(),
+            error: None,
+        });
+        rune::Runtime::new(
+            state,
+            datetime_harness_view,
+            (500.0, 500.0),
+            rune::Env::new(true, 1.0),
+        )
+    }
+
+    fn datetime_harness_view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+        let state = &s.pages.stopwatch;
+        let draft = state.edit.as_ref().expect("datetime harness draft");
+        let mut root = col()
+            .size(500.0, 500.0)
+            .child(event_editor_datetime::datetime_input_row(
+                "stopwatch-edit",
+                "Start",
+                EditorDateTimeField::Start,
+                &draft.start,
+                false,
+                crate::theme::theme(false),
+                editor_datetime_action,
+            ));
+        if let Some(picker) = state.edit_datetime_picker {
+            root = root.child(event_editor_datetime::datetime_popup(
+                "stopwatch-edit",
+                picker,
+                false,
+                editor_datetime_action,
+            ));
+        }
+        root
+    }
+
+    fn key(key: rune::Key) -> rune::KeyEvent {
+        rune::KeyEvent {
+            key,
+            mods: rune::Mods::default(),
+        }
+    }
+
+    #[test]
+    fn datetime_popup_pointer_flow_commits_only_on_final_ok() {
+        let mut rt = datetime_harness_runtime();
+        rt.frame(0.0);
+        assert!(rt.find("stopwatch-edit-datetime-popup").is_none());
+
+        rt.click("stopwatch-edit-start-datetime-input");
+        assert!(rt.find("stopwatch-edit-datetime-popup").is_some());
+        let original = rt
+            .state
+            .pages
+            .stopwatch
+            .edit
+            .as_ref()
+            .expect("draft")
+            .start
+            .text
+            .clone();
+
+        rt.click("stopwatch-edit-day-2024-06-20");
+        assert_eq!(
+            rt.state
+                .pages
+                .stopwatch
+                .edit
+                .as_ref()
+                .expect("draft")
+                .start
+                .text,
+            original,
+            "date selection must stay ephemeral before the time step"
+        );
+
+        rt.click("stopwatch-edit-confirm");
+        assert_eq!(
+            rt.state
+                .pages
+                .stopwatch
+                .edit_datetime_picker
+                .expect("picker")
+                .step,
+            event_editor_datetime::EditorDateTimeStep::Time
+        );
+        rt.update(|s, tx| {
+            let picker = s
+                .pages
+                .stopwatch
+                .edit_datetime_picker
+                .as_mut()
+                .expect("picker");
+            assert!(event_editor_datetime::apply_pending_scrolls(
+                "stopwatch-edit",
+                picker,
+                tx
+            ));
+        });
+        for _ in 0..20 {
+            rt.frame(0.016);
+        }
+        rt.click("stopwatch-edit-hour-09");
+        rt.click("stopwatch-edit-minute-40");
+        rt.click("stopwatch-edit-confirm");
+
+        assert!(rt.state.pages.stopwatch.edit_datetime_picker.is_none());
+        let changed = parse_dt(
+            &rt.state
+                .pages
+                .stopwatch
+                .edit
+                .as_ref()
+                .expect("draft")
+                .start
+                .text,
+        )
+        .expect("committed datetime")
+        .with_timezone(&Local);
+        assert_eq!(changed.date_naive().to_string(), "2024-06-20");
+        assert_eq!(changed.hour(), 9);
+        assert_eq!(changed.minute(), 40);
+    }
+
+    #[test]
+    fn datetime_popup_enter_still_advances_when_popup_control_has_focus() {
+        let mut rt = datetime_harness_runtime();
+        rt.frame(0.0);
+        rt.click("stopwatch-edit-start-datetime-input");
+        rt.click("stopwatch-edit-day-2024-06-20");
+
+        rt.key(key(rune::Key::Enter));
+        rt.key_up(key(rune::Key::Enter));
+        rt.frame(0.016);
+        assert_eq!(
+            rt.state
+                .pages
+                .stopwatch
+                .edit_datetime_picker
+                .expect("picker")
+                .step,
+            event_editor_datetime::EditorDateTimeStep::Time
+        );
+
+        rt.key(key(rune::Key::Enter));
+        rt.key_up(key(rune::Key::Enter));
+        rt.frame(0.016);
+        assert!(rt.state.pages.stopwatch.edit_datetime_picker.is_none());
+        assert!(
+            rt.state
+                .pages
+                .stopwatch
+                .edit
+                .as_ref()
+                .expect("draft")
+                .start
+                .text
+                .starts_with("2024-06-20T")
+        );
+    }
+
+    #[test]
+    fn datetime_popup_escape_and_outside_click_cancel_without_closing_editor() {
+        let mut rt = datetime_harness_runtime();
+        rt.frame(0.0);
+        rt.click("stopwatch-edit-start-datetime-input");
+        assert!(rt.find("stopwatch-edit-datetime-popup").is_some());
+
+        rt.key(key(rune::Key::Escape));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.pages.stopwatch.edit_datetime_picker.is_none());
+        assert!(rt.state.pages.stopwatch.edit.is_some());
+
+        rt.click("stopwatch-edit-start-datetime-input");
+        assert!(rt.find("stopwatch-edit-datetime-popup").is_some());
+        rt.pointer_move(5.0, 5.0);
+        rt.pointer_down(5.0, 5.0);
+        rt.pointer_up(5.0, 5.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.pages.stopwatch.edit_datetime_picker.is_none());
+        assert!(rt.state.pages.stopwatch.edit.is_some());
+    }
+
+    #[test]
+    fn datetime_popup_enter_advances_date_then_commits_time() {
+        let mut rt = datetime_harness_runtime();
+        rt.frame(0.0);
+        rt.click("stopwatch-edit-start-datetime-input");
+        rt.key(key(rune::Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state
+                .pages
+                .stopwatch
+                .edit_datetime_picker
+                .expect("picker")
+                .step,
+            event_editor_datetime::EditorDateTimeStep::Time
+        );
+        rt.key(key(rune::Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.pages.stopwatch.edit_datetime_picker.is_none());
     }
 }

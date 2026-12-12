@@ -94,8 +94,7 @@ pub struct State {
     pub edit: Option<EditDraft>,
     /// Shared EventEditor datetime-picker state: which endpoint is open and
     /// the month its inline calendar is browsing.
-    edit_datetime_open: Option<EditorDateTimeField>,
-    edit_calendar_month: Option<NaiveDate>,
+    pub(crate) edit_datetime_picker: Option<event_editor_datetime::EditorDateTimePickerState>,
     pub edit_load_loader: Latest<(String, i64, Result<Option<Event>, String>)>,
     pub edit_mutation_loader: Latest<(String, bool, Result<(), String>)>,
     pub edit_loading: bool,
@@ -177,8 +176,7 @@ impl Default for State {
             list_key: String::new(),
             selected_event: None,
             edit: None,
-            edit_datetime_open: None,
-            edit_calendar_month: None,
+            edit_datetime_picker: None,
             edit_load_loader: Latest::default(),
             edit_mutation_loader: Latest::default(),
             edit_loading: false,
@@ -294,10 +292,7 @@ fn merge_similar(events: Vec<RowEvent>) -> Vec<RowEvent> {
 
 fn load_event_draft(s: &mut AppState, bucket_id: &str, event_id: i64) {
     s.pages.timeline.edit = None;
-    event_editor_datetime::close_picker(
-        &mut s.pages.timeline.edit_datetime_open,
-        &mut s.pages.timeline.edit_calendar_month,
-    );
+    s.pages.timeline.edit_datetime_picker = None;
     s.pages.timeline.edit_loading = true;
     s.pages.timeline.edit_load_loader.request(
         (s.server_url.clone(), bucket_id.to_string(), event_id),
@@ -326,10 +321,7 @@ fn start_edit_mutation(
     is_save: bool,
 ) {
     s.pages.timeline.edit_busy = true;
-    event_editor_datetime::close_picker(
-        &mut s.pages.timeline.edit_datetime_open,
-        &mut s.pages.timeline.edit_calendar_month,
-    );
+    s.pages.timeline.edit_datetime_picker = None;
     s.pages.timeline.edit_busy_backup = Some(draft);
     s.pages.timeline.edit_mutation_loader.request(
         (
@@ -356,8 +348,7 @@ fn editor_datetime_action(s: &mut AppState, action: event_editor_datetime::Edito
     let busy = state.edit_busy;
     event_editor_datetime::apply_action(
         state.edit.as_mut(),
-        &mut state.edit_datetime_open,
-        &mut state.edit_calendar_month,
+        &mut state.edit_datetime_picker,
         busy,
         action,
     );
@@ -496,8 +487,7 @@ fn editor_text_input(
 fn timeline_editor_modal(
     draft: &EditDraft,
     busy: bool,
-    picker_open: Option<EditorDateTimeField>,
-    picker_month: Option<NaiveDate>,
+    picker: Option<event_editor_datetime::EditorDateTimePickerState>,
     t: AwTheme,
     locale: &str,
 ) -> El {
@@ -582,31 +572,8 @@ fn timeline_editor_modal(
         &draft.start,
         busy,
         t,
-        |s: &mut AppState| {
-            &mut s
-                .pages
-                .timeline
-                .edit
-                .as_mut()
-                .expect("timeline edit draft")
-                .start
-        },
         editor_datetime_action,
     ));
-    if picker_open == Some(EditorDateTimeField::Start) {
-        rows = rows.child(event_editor_datetime::datetime_picker(
-            "timeline-edit",
-            EditorDateTimeField::Start,
-            event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::Start),
-            picker_month.unwrap_or_else(|| {
-                event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::Start)
-                    .date_naive()
-            }),
-            busy,
-            t,
-            editor_datetime_action,
-        ));
-    }
     rows = rows.child(event_editor_datetime::datetime_input_row(
         "timeline-edit",
         crate::i18n::tr(locale, "ui.eventEditor.end"),
@@ -614,31 +581,8 @@ fn timeline_editor_modal(
         &draft.end,
         busy,
         t,
-        |s: &mut AppState| {
-            &mut s
-                .pages
-                .timeline
-                .edit
-                .as_mut()
-                .expect("timeline edit draft")
-                .end
-        },
         editor_datetime_action,
     ));
-    if picker_open == Some(EditorDateTimeField::End) {
-        rows = rows.child(event_editor_datetime::datetime_picker(
-            "timeline-edit",
-            EditorDateTimeField::End,
-            event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::End),
-            picker_month.unwrap_or_else(|| {
-                event_editor_datetime::draft_local_datetime(draft, EditorDateTimeField::End)
-                    .date_naive()
-            }),
-            busy,
-            t,
-            editor_datetime_action,
-        ));
-    }
     if let (Ok(start), Ok(end)) = (
         parse_edit_datetime(&draft.start.text, invalid_datetime),
         parse_edit_datetime(&draft.end.text, invalid_datetime),
@@ -786,10 +730,7 @@ fn timeline_editor_modal(
                     |s, _tx| {
                         if !s.pages.timeline.edit_busy {
                             s.pages.timeline.edit = None;
-                            event_editor_datetime::close_picker(
-                                &mut s.pages.timeline.edit_datetime_open,
-                                &mut s.pages.timeline.edit_calendar_month,
-                            );
+                            s.pages.timeline.edit_datetime_picker = None;
                         }
                     },
                 ))
@@ -826,7 +767,30 @@ fn timeline_editor_modal(
                 )),
         );
 
-    el().key("timeline-editor-scrim")
+    let dialog = col()
+        .key("timeline-editor-dialog")
+        .w(560.0)
+        .radius(6.0)
+        .fill(t.surface)
+        .border(1.0, t.border_light)
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(
+                    text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
+                        .font(type_::h5())
+                        .color(t.text),
+                ),
+        )
+        .child(rows)
+        .child(el().h(1.0).w_full().fill(t.border_light))
+        .child(buttons);
+
+    let mut scrim = el()
+        .key("timeline-editor-scrim")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(Color {
             r: 0.0,
@@ -835,29 +799,16 @@ fn timeline_editor_modal(
             a: 0.45,
         })
         .center()
-        .child(
-            col()
-                .key("timeline-editor-dialog")
-                .w(560.0)
-                .radius(6.0)
-                .fill(t.surface)
-                .border(1.0, t.border_light)
-                .child(
-                    row()
-                        .w_full()
-                        .px(16.0)
-                        .py(12.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                        .child(
-                            text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
-                                .font(type_::h5())
-                                .color(t.text),
-                        ),
-                )
-                .child(rows)
-                .child(el().h(1.0).w_full().fill(t.border_light))
-                .child(buttons),
-        )
+        .child(dialog);
+    if let Some(picker) = picker {
+        scrim = scrim.child(event_editor_datetime::datetime_popup(
+            "timeline-edit",
+            picker,
+            busy,
+            editor_datetime_action,
+        ));
+    }
+    scrim
 }
 
 fn effective_event_map<'a>(
@@ -3410,8 +3361,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(timeline_editor_modal(
             draft,
             state.edit_busy,
-            state.edit_datetime_open,
-            state.edit_calendar_month,
+            state.edit_datetime_picker,
             t,
             locale,
         ));

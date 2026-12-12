@@ -3,9 +3,10 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use icu_calendar::{Date as IcuDate, Gregorian};
+use icu_datetime::input::{DateTime as IcuDateTime, Time as IcuTime};
 use icu_datetime::{FixedCalendarDateTimeFormatter, fieldsets};
 use icu_locale::{Locale, locale};
-use rune::{Color, Cursor, El, Icon, TextEdit, Tx, col, el, icon, row, spacer, text, text_input};
+use rune::{Color, Cursor, El, Icon, Key, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
 
 use crate::AppState;
 use crate::theme::{AwTheme, awtype as type_, rgb};
@@ -21,10 +22,16 @@ pub(crate) static CLOCK: Icon = Icon::svg(
 
 type MonthFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::M>;
 type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::E>;
+type MediumDateTimeFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDT>;
+type MonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
 
 thread_local! {
     static MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> = RefCell::new(HashMap::new());
     static WEEKDAY_FORMATTERS: RefCell<HashMap<String, WeekdayFormatter>> = RefCell::new(HashMap::new());
+    static MEDIUM_DATETIME_FORMATTERS: RefCell<HashMap<String, MediumDateTimeFormatter>> =
+        RefCell::new(HashMap::new());
+    static MONTH_DAY_FORMATTERS: RefCell<HashMap<String, MonthDayFormatter>> =
+        RefCell::new(HashMap::new());
 }
 
 fn picker_locale(locale_tag: &str) -> Locale {
@@ -60,6 +67,30 @@ pub(crate) fn localized_month_name(month: NaiveDate, locale_tag: &str) -> String
     })
 }
 
+/// Luxon `toLocaleString({ month: "long", day: "numeric" })` for the popup
+/// header. Unlike util.js's picker lists, this string is not capitalized by
+/// vue-datetime; locale ordering and casing come from CLDR.
+fn localized_month_day(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    MONTH_DAY_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) = MonthDayFormatter::try_new(locale.into(), fieldsets::MD::long())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%B %-d").to_string())
+    })
+}
+
 pub(crate) fn localized_weekday_names(locale_tag: &str) -> Vec<String> {
     let locale = picker_locale(locale_tag);
     let key = locale_tag.to_string();
@@ -90,6 +121,43 @@ pub(crate) fn localized_weekday_names(locale_tag: &str) -> Vec<String> {
                 .collect()
         }
     })
+}
+
+/// Luxon `DateTime.DATETIME_MED`: medium year/month/day plus hour and minute.
+/// vue-datetime does not inherit aw-webui's app locale, so this follows the
+/// operating-system browser locale just as upstream's unset Luxon locale does.
+pub(crate) fn localized_medium_datetime(dt: DateTime<Local>, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    MEDIUM_DATETIME_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) = MediumDateTimeFormatter::try_new(
+                locale.into(),
+                fieldsets::YMDT::medium()
+                    .with_time_precision(icu_datetime::options::TimePrecision::Minute),
+            )
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                let date =
+                    IcuDate::try_new_gregorian(dt.year(), dt.month() as u8, dt.day() as u8).ok()?;
+                let time =
+                    IcuTime::try_new(dt.hour() as u8, dt.minute() as u8, dt.second() as u8, 0)
+                        .ok()?;
+                Some(formatter.format(&IcuDateTime { date, time }).to_string())
+            })
+            .unwrap_or_else(|| dt.format("%b %-d, %Y, %-H:%M").to_string())
+    })
+}
+
+fn medium_datetime_display(text: &str) -> String {
+    parse_editor_datetime(text)
+        .map(|dt| localized_medium_datetime(dt.with_timezone(&Local), &system_picker_locale()))
+        .unwrap_or_else(|_| text.to_string())
 }
 
 fn system_picker_locale() -> String {
@@ -195,45 +263,8 @@ fn resolve_local_wall_with_offset(
     Some(final_instant.with_timezone(&Local))
 }
 
-/// Resolve a local wall-clock date/time using the current local offset as the
-/// provisional guess, matching Luxon's `fromObject` fallback path. Editor
-/// mutations use `resolve_local_wall_with_offset` with the mutated datetime's
-/// own offset instead.
-pub(crate) fn resolve_local_wall(date: NaiveDate, time: NaiveTime) -> Option<DateTime<Local>> {
-    let provisional_offset = Local::now().offset().local_minus_utc();
-    resolve_local_wall_with_offset(date, time, provisional_offset)
-}
-
 fn write_editor_datetime(edit: &mut TextEdit, dt: DateTime<Local>) {
     edit.replace_text(format_editor_datetime(dt));
-}
-
-pub(crate) fn set_editor_date<D: EditorDateTimeDraft>(
-    draft: &mut D,
-    field: EditorDateTimeField,
-    date: NaiveDate,
-) {
-    let current = draft_local_datetime(draft, field);
-    let time = current.time();
-    let offset = current.offset().local_minus_utc();
-    if let Some(instant) = resolve_local_wall_with_offset(date, time, offset) {
-        write_editor_datetime(draft.datetime_text_mut(field), instant);
-    }
-}
-
-pub(crate) fn shift_editor_datetime<D: EditorDateTimeDraft>(
-    draft: &mut D,
-    field: EditorDateTimeField,
-    minutes: i64,
-) {
-    let current = draft_local_datetime(draft, field);
-    let shifted_naive = current.naive_local() + Duration::minutes(minutes);
-    let offset = current.offset().local_minus_utc();
-    if let Some(instant) =
-        resolve_local_wall_with_offset(shifted_naive.date(), shifted_naive.time(), offset)
-    {
-        write_editor_datetime(draft.datetime_text_mut(field), instant);
-    }
 }
 
 pub(crate) fn shift_month(month: NaiveDate, delta: i32) -> NaiveDate {
@@ -257,25 +288,142 @@ fn calendar_week_count(month: NaiveDate) -> usize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditorDateTimeStep {
+    Year,
+    Month,
+    Date,
+    Time,
+}
+
+/// Ephemeral vue-datetime popup state. The draft endpoint is not mutated while
+/// the user navigates year/month/date/time; only the final time-step confirm
+/// writes it, matching `newDatetime` in DatetimePopup.vue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EditorDateTimePickerState {
+    pub field: EditorDateTimeField,
+    pub datetime: DateTime<Local>,
+    pub step: EditorDateTimeStep,
+    pub calendar_month: NaiveDate,
+    /// FlowManager's diversion back to date after the header year/month links.
+    pub diversion_date: bool,
+    /// Apply the mounted-hook list centring after layout, like vue-datetime.
+    pub pending_year_scroll: bool,
+    pub pending_month_scroll: bool,
+    pub pending_time_scroll: bool,
+}
+
+impl EditorDateTimePickerState {
+    fn new(field: EditorDateTimeField, datetime: DateTime<Local>) -> Self {
+        let month = datetime
+            .date_naive()
+            .with_day(1)
+            .unwrap_or_else(|| datetime.date_naive());
+        Self {
+            field,
+            datetime,
+            step: EditorDateTimeStep::Date,
+            calendar_month: month,
+            diversion_date: false,
+            pending_year_scroll: false,
+            pending_month_scroll: false,
+            pending_time_scroll: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EditorDateTimeAction {
-    Toggle(EditorDateTimeField),
+    Open(EditorDateTimeField),
+    ShowYear,
+    ShowMonth,
     ShiftMonth(i32),
-    ChooseDate(EditorDateTimeField, NaiveDate),
-    ShiftTime(EditorDateTimeField, i64),
+    ChooseYear(i32),
+    ChooseMonth(u32),
+    ChooseDate(NaiveDate),
+    ChooseHour(u32),
+    ChooseMinute(u32),
+    Confirm,
+    Cancel,
 }
 
-pub(crate) fn close_picker(
-    open: &mut Option<EditorDateTimeField>,
-    calendar_month: &mut Option<NaiveDate>,
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let Some(next) = NaiveDate::from_ymd_opt(next_year, next_month, 1) else {
+        return 28;
+    };
+    (next - Duration::days(1)).day()
+}
+
+fn resolve_like(
+    current: DateTime<Local>,
+    date: NaiveDate,
+    time: NaiveTime,
+) -> Option<DateTime<Local>> {
+    resolve_local_wall_with_offset(date, time, current.offset().local_minus_utc())
+}
+
+fn set_year(current: DateTime<Local>, year: i32) -> Option<DateTime<Local>> {
+    let date = current.date_naive();
+    let day = date.day().min(days_in_month(year, date.month()));
+    resolve_like(
+        current,
+        NaiveDate::from_ymd_opt(year, date.month(), day)?,
+        current.time(),
+    )
+}
+
+fn set_month(current: DateTime<Local>, month: u32) -> Option<DateTime<Local>> {
+    let date = current.date_naive();
+    let day = date.day().min(days_in_month(date.year(), month));
+    resolve_like(
+        current,
+        NaiveDate::from_ymd_opt(date.year(), month, day)?,
+        current.time(),
+    )
+}
+
+fn set_date_part(current: DateTime<Local>, date: NaiveDate) -> Option<DateTime<Local>> {
+    resolve_like(current, date, current.time())
+}
+
+fn set_time_part(
+    current: DateTime<Local>,
+    hour: Option<u32>,
+    minute: Option<u32>,
+) -> Option<DateTime<Local>> {
+    let time = NaiveTime::from_hms_opt(
+        hour.unwrap_or_else(|| current.hour()),
+        minute.unwrap_or_else(|| current.minute()),
+        current.second(),
+    )?;
+    resolve_like(current, current.date_naive(), time)
+}
+
+fn write_picker_datetime<D: EditorDateTimeDraft>(
+    draft: &mut D,
+    field: EditorDateTimeField,
+    datetime: DateTime<Local>,
 ) {
-    *open = None;
-    *calendar_month = None;
+    write_editor_datetime(draft.datetime_text_mut(field), datetime);
 }
 
+fn reset_calendar_to_datetime(picker: &mut EditorDateTimePickerState) {
+    let date = picker.datetime.date_naive();
+    picker.calendar_month = date.with_day(1).unwrap_or(date);
+}
+
+/// Apply one picker action. `Open` seeds a fresh ephemeral popup unless that
+/// field is already open; `Cancel`, Escape and Tab discard it. Confirmation
+/// advances date -> time ->
+/// commit, with header year/month diversions returning to date exactly like
+/// vue-datetime's FlowManager.
 pub(crate) fn apply_action<D: EditorDateTimeDraft>(
     draft: Option<&mut D>,
-    open: &mut Option<EditorDateTimeField>,
-    calendar_month: &mut Option<NaiveDate>,
+    picker: &mut Option<EditorDateTimePickerState>,
     busy: bool,
     action: EditorDateTimeAction,
 ) {
@@ -283,34 +431,114 @@ pub(crate) fn apply_action<D: EditorDateTimeDraft>(
         return;
     }
     match action {
-        EditorDateTimeAction::Toggle(field) => {
-            if *open == Some(field) {
-                close_picker(open, calendar_month);
+        EditorDateTimeAction::Open(field) => {
+            // vue-datetime's open handler is idempotent (`isOpen = true`): focus
+            // and click both fire when the input is pressed, without resetting
+            // the mounted popup or closing it on the second event.
+            if picker.as_ref().is_some_and(|state| state.field == field) {
                 return;
             }
-            let month = draft
+            let seed = draft
                 .as_ref()
-                .map(|draft| draft_local_datetime(*draft, field).date_naive())
-                .unwrap_or_else(|| Local::now().date_naive());
-            *calendar_month = month.with_day(1).or(Some(month));
-            *open = Some(field);
+                .map(|draft| draft_local_datetime(*draft, field))
+                .unwrap_or_else(new_popup_local_datetime);
+            *picker = Some(EditorDateTimePickerState::new(field, seed));
+        }
+        EditorDateTimeAction::Cancel => {
+            *picker = None;
+        }
+        EditorDateTimeAction::ShowYear => {
+            if let Some(state) = picker.as_mut() {
+                state.step = EditorDateTimeStep::Year;
+                state.diversion_date = true;
+                state.pending_year_scroll = true;
+            }
+        }
+        EditorDateTimeAction::ShowMonth => {
+            if let Some(state) = picker.as_mut() {
+                state.step = EditorDateTimeStep::Month;
+                state.diversion_date = true;
+                state.pending_month_scroll = true;
+            }
         }
         EditorDateTimeAction::ShiftMonth(delta) => {
-            if let Some(month) = *calendar_month {
-                *calendar_month = Some(shift_month(month, delta));
+            if let Some(state) = picker.as_mut() {
+                state.calendar_month = shift_month(state.calendar_month, delta);
             }
         }
-        EditorDateTimeAction::ChooseDate(field, date) => {
-            if let Some(draft) = draft {
-                set_editor_date(draft, field, date);
+        EditorDateTimeAction::ChooseYear(year) => {
+            if let Some(state) = picker.as_mut()
+                && let Some(datetime) = set_year(state.datetime, year)
+            {
+                state.datetime = datetime;
             }
         }
-        EditorDateTimeAction::ShiftTime(field, minutes) => {
-            if let Some(draft) = draft {
-                shift_editor_datetime(draft, field, minutes);
+        EditorDateTimeAction::ChooseMonth(month) => {
+            if let Some(state) = picker.as_mut()
+                && let Some(datetime) = set_month(state.datetime, month)
+            {
+                state.datetime = datetime;
+            }
+        }
+        EditorDateTimeAction::ChooseDate(date) => {
+            if let Some(state) = picker.as_mut()
+                && let Some(datetime) = set_date_part(state.datetime, date)
+            {
+                state.datetime = datetime;
+            }
+        }
+        EditorDateTimeAction::ChooseHour(hour) => {
+            if let Some(state) = picker.as_mut()
+                && let Some(datetime) = set_time_part(state.datetime, Some(hour), None)
+            {
+                state.datetime = datetime;
+            }
+        }
+        EditorDateTimeAction::ChooseMinute(minute) => {
+            if let Some(state) = picker.as_mut()
+                && let Some(datetime) = set_time_part(state.datetime, None, Some(minute))
+            {
+                state.datetime = datetime;
+            }
+        }
+        EditorDateTimeAction::Confirm => {
+            let Some(state) = picker.as_mut() else {
+                return;
+            };
+            if state.diversion_date
+                || matches!(
+                    state.step,
+                    EditorDateTimeStep::Year | EditorDateTimeStep::Month
+                )
+            {
+                state.step = EditorDateTimeStep::Date;
+                state.diversion_date = false;
+                reset_calendar_to_datetime(state);
+                return;
+            }
+            match state.step {
+                EditorDateTimeStep::Date => {
+                    state.step = EditorDateTimeStep::Time;
+                    state.pending_time_scroll = true;
+                }
+                EditorDateTimeStep::Time => {
+                    if let Some(draft) = draft {
+                        write_picker_datetime(draft, state.field, state.datetime);
+                    }
+                    *picker = None;
+                }
+                EditorDateTimeStep::Year | EditorDateTimeStep::Month => unreachable!(),
             }
         }
     }
+}
+
+fn popup_indigo() -> Color {
+    rgb(63, 81, 181)
+}
+
+fn popup_text() -> Color {
+    rgb(68, 68, 68)
 }
 
 fn picker_button(
@@ -318,7 +546,6 @@ fn picker_button(
     label: String,
     accessibility_label: Option<String>,
     enabled: bool,
-    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut button = el()
@@ -334,18 +561,12 @@ fn picker_button(
         .px(5.0)
         .py(1.0)
         .radius(3.0)
-        .fill(if enabled { t.surface } else { t.surface_muted })
-        .border(1.0, rgb(206, 212, 218))
-        .child(
-            text(label)
-                .font(type_::small())
-                .color(if enabled { t.text } else { t.text_muted }),
-        );
+        .child(text(label).font(type_::small()).color(popup_text()));
     if enabled {
         button = button
             .focus_on_press()
             .press_on_return()
-            .hover_fill(rgb(226, 230, 234))
+            .hover_fill(rgb(238, 238, 238))
             .on_press(on_press);
     }
     button
@@ -362,9 +583,10 @@ fn input_shell(child: El, width: f32, t: AwTheme) -> El {
         .child(child)
 }
 
-/// One labeled editor endpoint row. The text field remains the draft's raw
-/// local-offset RFC3339 value (the fallback for exact keyboard editing), while
-/// the adjacent calendar button opens the accessible date/time chooser.
+/// One labeled editor endpoint row. Upstream's visible input displays Luxon's
+/// medium datetime and opens the popup on click; it is not a raw RFC3339 edit
+/// field. The raw endpoint remains in the draft and is written atomically when
+/// the popup confirms.
 pub(crate) fn datetime_input_row(
     key_prefix: &str,
     label: &'static str,
@@ -372,34 +594,46 @@ pub(crate) fn datetime_input_row(
     edit: &TextEdit,
     busy: bool,
     t: AwTheme,
-    on_edit: impl Fn(&mut AppState) -> &mut TextEdit + 'static,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
     let field_name = field.name();
-    let mut calendar_button = el()
-        .key(format!("{key_prefix}-{field_name}-calendar"))
-        .role("button")
-        .label(format!("Choose {label} date"))
+    let display = if parse_editor_datetime(&edit.text).is_ok() {
+        medium_datetime_display(&edit.text)
+    } else {
+        String::new()
+    };
+    let mut input = el()
+        .key(format!("{key_prefix}-{field_name}-datetime-input"))
+        .role("textbox")
+        .label(label)
         .focusable(!busy)
         .cursor(if busy {
             Cursor::Default
         } else {
             Cursor::Pointer
         })
-        .w(31.0)
-        .h(31.0)
-        .center()
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218))
-        .child(icon(&CALENDAR, 13.0).color(if busy { t.text_muted } else { rgb(52, 58, 64) }));
+        .w_full()
+        .h(29.0)
+        .center_y()
+        .child(
+            text(display)
+                .font(type_::body())
+                .color(if busy { t.text_muted } else { t.text }),
+        );
     if !busy {
-        calendar_button = calendar_button
+        input = input
             .focus_on_press()
             .press_on_return()
-            .hover_fill(t.surface_muted)
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                action(s, EditorDateTimeAction::Toggle(field));
+            .on_focus_change(move |s: &mut AppState, focused, tx| {
+                if focused {
+                    action(s, EditorDateTimeAction::Open(field));
+                    // vue-datetime immediately blurs the input after opening.
+                    tx.blur();
+                }
+            })
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                action(s, EditorDateTimeAction::Open(field));
+                tx.blur();
             });
     }
 
@@ -416,66 +650,127 @@ pub(crate) fn datetime_input_row(
                 .color(t.text)
                 .w(130.0),
         )
-        .child(
-            row()
-                .center_y()
-                .gap(4.0)
-                .child(input_shell(
-                    text_input(edit, type_::body())
-                        .key(format!("{key_prefix}-{field_name}"))
-                        .label(label)
-                        .single_line()
-                        .color(t.text)
-                        .read_only(busy)
-                        .on_edit(on_edit),
-                    296.0,
-                    t,
-                ))
-                .child(calendar_button),
-        )
+        .child(input_shell(input, 296.0, t))
 }
 
-/// Inline approximation of vue-datetime's date step plus time step: a keyboard
-/// focusable calendar with month navigation, then explicit time adjustment
-/// controls. Rune's segmented `DateTimeField` and wheel pickers have different
-/// interaction and state ownership than upstream's two scrollable hour/minute
-/// lists, so this helper keeps the editors' existing raw-text validation seam.
-pub(crate) fn datetime_picker(
+fn list_item(
+    key: String,
+    label: String,
+    selected: bool,
+    enabled: bool,
+    width: f32,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let size = if selected { 32.0 } else { 20.0 };
+    let color = if selected {
+        popup_indigo()
+    } else if enabled {
+        popup_text()
+    } else {
+        Color {
+            a: 0.4,
+            ..popup_text()
+        }
+    };
+    let mut item = el()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .w(width)
+        .py(10.0)
+        .center()
+        .child(
+            text(label)
+                .font(rune::tok::TextStyle::new(size, 400.0))
+                .color(color),
+        );
+    if enabled {
+        item = item.focus_on_press().press_on_return().on_press(on_press);
+    }
+    item
+}
+
+fn year_picker(
     key_prefix: &str,
-    field: EditorDateTimeField,
-    current: DateTime<Local>,
-    month: NaiveDate,
+    picker: EditorDateTimePickerState,
     busy: bool,
-    t: AwTheme,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
-    let field_name = field.name();
-    let selected_date = current.date_naive();
-    let month = month.with_day(1).unwrap_or(month);
+    let current_year = picker.datetime.year();
+    let mut list = col().w(340.0);
+    for year in (current_year - 100)..=(current_year + 100) {
+        list = list.child(list_item(
+            format!("{key_prefix}-year-{year}"),
+            year.to_string(),
+            year == current_year,
+            !busy,
+            340.0,
+            move |s, _tx| action(s, EditorDateTimeAction::ChooseYear(year)),
+        ));
+    }
+    let list_key = format!("{key_prefix}-year-list");
+    list.key(list_key.clone())
+        .h(305.0)
+        .scroll(ScrollSpec::default())
+}
 
-    let mut panel = col()
-        .key(format!("{key_prefix}-{field_name}-picker"))
-        .w(331.0)
-        .ml(130.0)
-        .mt(2.0)
-        .mb(6.0)
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218));
+fn month_picker(
+    key_prefix: &str,
+    picker: EditorDateTimePickerState,
+    busy: bool,
+    action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
+) -> El {
+    let selected = picker.datetime.month();
+    let year = picker.datetime.year();
+    let locale = system_picker_locale();
+    let mut list = col().w(340.0);
+    for month in 1..=12u32 {
+        let date =
+            NaiveDate::from_ymd_opt(year, month, 1).unwrap_or_else(|| picker.datetime.date_naive());
+        list = list.child(list_item(
+            format!("{key_prefix}-month-{month}"),
+            localized_month_name(date, &locale),
+            month == selected,
+            !busy,
+            340.0,
+            move |s, _tx| action(s, EditorDateTimeAction::ChooseMonth(month)),
+        ));
+    }
+    let list_key = format!("{key_prefix}-month-list");
+    list.key(list_key.clone())
+        .h(305.0)
+        .scroll(ScrollSpec::default())
+}
 
+fn calendar_step(
+    key_prefix: &str,
+    picker: EditorDateTimePickerState,
+    busy: bool,
+    action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
+) -> El {
+    let month = picker
+        .calendar_month
+        .with_day(1)
+        .unwrap_or(picker.calendar_month);
+    let selected_date = picker.datetime.date_naive();
+    let mut panel = col().key(format!("{key_prefix}-calendar-step")).w(340.0);
     panel = panel.child(
         row()
             .w_full()
             .center_y()
-            .px(6.0)
-            .py(5.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+            .px(25.0)
+            .py(15.0)
             .child(picker_button(
-                format!("{key_prefix}-{field_name}-prev-month"),
+                format!("{key_prefix}-prev-month"),
                 "‹".into(),
                 Some("Previous month".into()),
                 !busy,
-                t,
                 move |s, _tx| action(s, EditorDateTimeAction::ShiftMonth(-1)),
             ))
             .child(spacer())
@@ -485,49 +780,50 @@ pub(crate) fn datetime_picker(
                     localized_month_name(month, &system_picker_locale()),
                     month.year()
                 ))
-                .font(rune::tok::TextStyle::new(14.0, 700.0))
-                .color(t.text),
+                .font(rune::tok::TextStyle::new(15.0, 400.0))
+                .color(popup_text()),
             )
             .child(spacer())
             .child(picker_button(
-                format!("{key_prefix}-{field_name}-next-month"),
+                format!("{key_prefix}-next-month"),
                 "›".into(),
                 Some("Next month".into()),
                 !busy,
-                t,
                 move |s, _tx| action(s, EditorDateTimeAction::ShiftMonth(1)),
             )),
     );
 
-    // Luxon's weekdays are Monday-first, and the unset default locale makes
-    // upstream's weekstart fallback Monday-first too. The browser Intl data is
-    // matched here with ICU4X's standalone weekday names.
-    let weekday_names = localized_weekday_names(&system_picker_locale());
-    let mut weekdays = row().w_full().px(6.0).pt(4.0);
-    for weekday in weekday_names {
+    let cell_w = 300.0 / 7.0;
+    let mut weekdays = row().w_full().px(20.0);
+    for weekday in localized_weekday_names(&system_picker_locale()) {
         weekdays = weekdays.child(
-            el().w(45.0)
-                .center()
-                .child(text(weekday).font(type_::small()).color(t.text_muted)),
+            el().w(cell_w).h(36.0).center().child(
+                text(weekday)
+                    .font(rune::tok::TextStyle::new(15.0, 700.0))
+                    .color(popup_text()),
+            ),
         );
     }
     panel = panel.child(weekdays);
 
     let first_cell = calendar_first_cell(month);
-    // vue-datetime pads only through the end of the current month: outside
-    // cells are blank and disabled, not clickable adjacent-month choices.
     let week_count = calendar_week_count(month);
     for week in 0..week_count {
-        let mut week_row = row().w_full().px(6.0).py(1.0);
+        let mut week_row = row()
+            .key(format!("{key_prefix}-week-{week}"))
+            .w_full()
+            .px(20.0);
         for weekday in 0..7 {
             let date = first_cell + Duration::days((week * 7 + weekday) as i64);
             let in_month = date.month() == month.month() && date.year() == month.year();
             let selected = in_month && date == selected_date;
             let enabled = !busy && in_month;
-            let mut day = el().key(format!(
-                "{key_prefix}-{field_name}-day-{}",
-                date.format("%Y-%m-%d")
-            ));
+            let label = if in_month {
+                date.day().to_string()
+            } else {
+                String::new()
+            };
+            let mut day = el().key(format!("{key_prefix}-day-{}", date.format("%Y-%m-%d")));
             if in_month {
                 day = day
                     .role("button")
@@ -540,64 +836,321 @@ pub(crate) fn datetime_picker(
                 } else {
                     Cursor::Default
                 })
-                .w(45.0)
-                .h(28.0)
+                .w(cell_w)
+                .h(cell_w)
                 .center()
-                .radius(3.0)
-                .fill(if selected { t.primary } else { t.surface })
                 .child(
-                    text(if in_month {
-                        date.day().to_string()
-                    } else {
-                        String::new()
-                    })
-                    .font(type_::small())
-                    .color(if selected { Color::WHITE } else { t.text }),
+                    el().size(cell_w, cell_w)
+                        .center()
+                        .radius(cell_w / 2.0)
+                        .fill(if selected {
+                            popup_indigo()
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .child(
+                            text(label)
+                                .font(rune::tok::TextStyle::new(15.0, 300.0))
+                                .color(if selected { Color::WHITE } else { popup_text() }),
+                        ),
                 );
             if enabled {
-                day = day
-                    .focus_on_press()
-                    .press_on_return()
-                    .hover_fill(if selected {
-                        t.primary
-                    } else {
-                        rgb(226, 230, 234)
-                    })
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        action(s, EditorDateTimeAction::ChooseDate(field, date));
-                    });
+                day = day.focus_on_press().press_on_return().on_press(
+                    move |s: &mut AppState, _tx: &mut Tx| {
+                        action(s, EditorDateTimeAction::ChooseDate(date));
+                    },
+                );
             }
             week_row = week_row.child(day);
         }
         panel = panel.child(week_row);
     }
+    panel
+}
 
-    let mut time_row = row()
-        .w_full()
-        .center_y()
-        .gap(4.0)
-        .px(8.0)
-        .py(6.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], rgb(222, 226, 230))
-        .child(icon(&CLOCK, 12.0).color(t.text_muted))
-        .child(
-            text(current.format("%H:%M:%S").to_string())
-                .font(type_::label().mono())
-                .color(t.text)
-                .w(74.0),
-        );
-    for (label, minutes) in [("-1h", -60), ("-15m", -15), ("+15m", 15), ("+1h", 60)] {
-        time_row = time_row.child(picker_button(
-            format!("{key_prefix}-{field_name}-time-{label}"),
-            label.to_string(),
-            None,
+fn time_list(
+    key_prefix: &str,
+    kind: &'static str,
+    values: impl Iterator<Item = u32> + Clone + 'static,
+    selected: u32,
+    busy: bool,
+    make_action: impl Fn(u32) -> EditorDateTimeAction + Copy + 'static,
+    action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
+) -> El {
+    let mut list = col().w(170.0);
+    for value in values {
+        list = list.child(list_item(
+            format!("{key_prefix}-{kind}-{value:02}"),
+            format!("{value:02}"),
+            value == selected,
             !busy,
-            t,
-            move |s, _tx| action(s, EditorDateTimeAction::ShiftTime(field, minutes)),
+            170.0,
+            move |s, _tx| action(s, make_action(value)),
         ));
     }
-    panel = panel.child(time_row);
-    panel
+    let list_key = format!("{key_prefix}-{kind}-list");
+    list.key(list_key.clone())
+        .h(305.0)
+        .scroll(ScrollSpec::default())
+}
+
+fn time_picker(
+    key_prefix: &str,
+    picker: EditorDateTimePickerState,
+    busy: bool,
+    action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
+) -> El {
+    row()
+        .key(format!("{key_prefix}-time-step"))
+        .w(340.0)
+        .h(305.0)
+        .child(time_list(
+            key_prefix,
+            "hour",
+            0..24,
+            picker.datetime.hour(),
+            busy,
+            EditorDateTimeAction::ChooseHour,
+            action,
+        ))
+        .child(time_list(
+            key_prefix,
+            "minute",
+            0..60,
+            picker.datetime.minute(),
+            busy,
+            EditorDateTimeAction::ChooseMinute,
+            action,
+        ))
+}
+
+fn action_text_button(
+    key: String,
+    label: &'static str,
+    busy: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let mut button = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(!busy)
+        .cursor(if busy {
+            Cursor::Default
+        } else {
+            Cursor::Pointer
+        })
+        .px(20.0)
+        .py(10.0)
+        .child(
+            text(label)
+                .font(rune::tok::TextStyle::new(16.0, 400.0))
+                .color(popup_indigo()),
+        );
+    if !busy {
+        button = button.focus_on_press().press_on_return().on_press(on_press);
+    }
+    button
+}
+
+/// Apply vue-datetime's mounted-hook list centring after the step has mounted.
+/// Rune layout observers run too early for a same-commit scroll request, so the
+/// app poll performs the exact `offsetTop - 250` jump on the following frame.
+pub(crate) fn apply_pending_scrolls(
+    key_prefix: &str,
+    picker: &mut EditorDateTimePickerState,
+    tx: &mut Tx,
+) -> bool {
+    let mut changed = false;
+    if picker.pending_year_scroll {
+        tx.scroll_to_instant_f64(format!("{key_prefix}-year-list"), 0.0, 4250.0);
+        picker.pending_year_scroll = false;
+        changed = true;
+    }
+    if picker.pending_month_scroll {
+        tx.scroll_to_instant_f64(
+            format!("{key_prefix}-month-list"),
+            0.0,
+            ((f64::from(picker.datetime.month()) - 1.0) * 45.0 - 250.0).max(0.0),
+        );
+        picker.pending_month_scroll = false;
+        changed = true;
+    }
+    if picker.pending_time_scroll {
+        tx.scroll_to_instant_f64(
+            format!("{key_prefix}-hour-list"),
+            0.0,
+            (f64::from(picker.datetime.hour()) * 45.0 - 250.0).max(0.0),
+        );
+        tx.scroll_to_instant_f64(
+            format!("{key_prefix}-minute-list"),
+            0.0,
+            (f64::from(picker.datetime.minute()) * 45.0 - 250.0).max(0.0),
+        );
+        picker.pending_time_scroll = false;
+        changed = true;
+    }
+    if changed {
+        // The pending bits are bookkeeping for this one-shot scroll, not visual
+        // state; rebuilding here would remount the list and discard the request.
+        tx.live_only();
+    }
+    changed
+}
+
+/// Full vue-datetime datetime popup: fixed translucent overlay, indigo header,
+/// year/month/date/time steps, Escape/Tab cancel and Enter advance. ActivityWatch
+/// always uses type="datetime" with 24-hour one-minute steps, no min/max and no
+/// auto-advance, so those unused vue-datetime options are intentionally absent.
+pub(crate) fn datetime_popup(
+    key_prefix: &str,
+    picker: EditorDateTimePickerState,
+    busy: bool,
+    action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
+) -> El {
+    let white = rgb(255, 255, 255);
+    let year = picker.datetime.year();
+    let date_label = localized_month_day(picker.datetime.date_naive(), &system_picker_locale());
+    let mut header = col()
+        .w_full()
+        .px(30.0)
+        .py(18.0)
+        .fill(popup_indigo())
+        .child(
+            el().key(format!("{key_prefix}-show-year"))
+                .role("button")
+                .label("Choose year")
+                .focusable(!busy)
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(year.to_string())
+                        .font(rune::tok::TextStyle::new(14.0, 300.0))
+                        .color(Color {
+                            a: 0.7,
+                            ..Color::WHITE
+                        }),
+                )
+                .focus_on_press()
+                .press_on_return()
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    action(s, EditorDateTimeAction::ShowYear);
+                }),
+        )
+        .child(
+            el().key(format!("{key_prefix}-show-month"))
+                .role("button")
+                .label("Choose month")
+                .focusable(!busy)
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(date_label)
+                        .font(rune::tok::TextStyle::new(32.0, 400.0))
+                        .color(Color::WHITE),
+                )
+                .focus_on_press()
+                .press_on_return()
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    action(s, EditorDateTimeAction::ShowMonth);
+                }),
+        );
+
+    if busy {
+        // Busy keeps the popup visible but inert, as the parent modal does.
+        header = header.inert();
+    }
+
+    let body = match picker.step {
+        EditorDateTimeStep::Year => year_picker(key_prefix, picker, busy, action),
+        EditorDateTimeStep::Month => month_picker(key_prefix, picker, busy, action),
+        EditorDateTimeStep::Date => calendar_step(key_prefix, picker, busy, action),
+        EditorDateTimeStep::Time => time_picker(key_prefix, picker, busy, action),
+    };
+
+    let panel = col()
+        .key(format!("{key_prefix}-datetime-popup"))
+        .role("dialog")
+        .label("Choose date and time")
+        .modal(true, move |s: &mut AppState| {
+            action(s, EditorDateTimeAction::Cancel);
+        })
+        .on_key_preview(
+            move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
+                Key::Escape | Key::Tab => {
+                    action(s, EditorDateTimeAction::Cancel);
+                    true
+                }
+                Key::Enter => {
+                    let _ = tx;
+                    action(s, EditorDateTimeAction::Confirm);
+                    true
+                }
+                _ => false,
+            },
+        )
+        .key_layer(
+            move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
+                Key::Escape | Key::Tab => {
+                    action(s, EditorDateTimeAction::Cancel);
+                    true
+                }
+                Key::Enter => {
+                    let _ = tx;
+                    action(s, EditorDateTimeAction::Confirm);
+                    true
+                }
+                _ => false,
+            },
+        )
+        .w(340.0)
+        .fill(white)
+        .box_shadow(rune::Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 3.0,
+            spread: 0.0,
+            color: Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.3,
+            },
+            inset: false,
+        })
+        .child(header)
+        .child(body)
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .pl(30.0)
+                .pr(20.0)
+                .pb(10.0)
+                .child(action_text_button(
+                    format!("{key_prefix}-cancel"),
+                    "Cancel",
+                    busy,
+                    move |s, _tx| action(s, EditorDateTimeAction::Cancel),
+                ))
+                .child(action_text_button(
+                    format!("{key_prefix}-confirm"),
+                    "Ok",
+                    busy,
+                    move |s, _tx| {
+                        action(s, EditorDateTimeAction::Confirm);
+                    },
+                )),
+        );
+
+    el().key(format!("{key_prefix}-datetime-overlay"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5,
+        })
+        .center()
+        .child(panel)
 }
 
 #[cfg(test)]
@@ -616,6 +1169,14 @@ mod localization_tests {
         );
         assert_eq!(localized_weekday_names("fr")[0], "Lun.");
         assert_eq!(localized_weekday_names("en-US")[0], "Mon");
+        assert_eq!(
+            localized_month_day(NaiveDate::from_ymd_opt(2024, 6, 15).unwrap(), "fr"),
+            "15 juin"
+        );
+        assert_eq!(
+            localized_month_day(NaiveDate::from_ymd_opt(2024, 6, 15).unwrap(), "en-US"),
+            "June 15"
+        );
     }
 }
 
@@ -665,15 +1226,79 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_date_preserves_wall_time_and_the_other_endpoint() {
+    fn picker_toggle_seeds_ephemeral_state_and_busy_actions_do_nothing() {
         let mut draft = draft();
-        let before_end = draft.end.text.clone();
-        let original_time = draft_local_datetime(&draft, EditorDateTimeField::Start).time();
-        set_editor_date(
-            &mut draft,
-            EditorDateTimeField::Start,
-            NaiveDate::from_ymd_opt(2024, 7, 20).unwrap(),
+        let mut picker = None;
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Open(EditorDateTimeField::End),
         );
+        let state = picker.expect("picker opens");
+        assert_eq!(state.field, EditorDateTimeField::End);
+        assert_eq!(state.step, EditorDateTimeStep::Date);
+        let expected = draft_local_datetime(&draft, EditorDateTimeField::End);
+        assert_eq!(state.datetime, expected);
+        assert_eq!(
+            state.calendar_month,
+            expected.date_naive().with_day(1).unwrap()
+        );
+
+        let before = picker;
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            true,
+            EditorDateTimeAction::ChooseHour(3),
+        );
+        assert_eq!(picker, before);
+    }
+
+    #[test]
+    fn popup_confirm_flow_writes_only_after_time_step() {
+        let mut draft = draft();
+        let mut picker = None;
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Open(EditorDateTimeField::Start),
+        );
+        let original = draft.start.text.clone();
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ChooseDate(NaiveDate::from_ymd_opt(2024, 7, 20).unwrap()),
+        );
+        assert_eq!(draft.start.text, original, "date choice is ephemeral");
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Confirm,
+        );
+        assert_eq!(picker.expect("time step").step, EditorDateTimeStep::Time);
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ChooseHour(9),
+        );
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ChooseMinute(5),
+        );
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Confirm,
+        );
+        assert!(picker.is_none());
         let changed = parse_editor_datetime(&draft.start.text)
             .expect("changed datetime")
             .with_timezone(&Local);
@@ -681,50 +1306,95 @@ mod tests {
             changed.date_naive(),
             NaiveDate::from_ymd_opt(2024, 7, 20).unwrap()
         );
-        assert_eq!(changed.time(), original_time);
-        assert_eq!(draft.end.text, before_end);
+        assert_eq!(changed.hour(), 9);
+        assert_eq!(changed.minute(), 5);
     }
 
     #[test]
-    fn time_adjustment_can_cross_a_day_boundary() {
-        let date = NaiveDate::from_ymd_opt(2024, 6, 15).unwrap();
-        let base = resolve_local_wall(date, NaiveTime::from_hms_opt(23, 50, 0).unwrap())
-            .expect("late-evening local time");
+    fn picker_cancel_discards_ephemeral_datetime() {
         let mut draft = draft();
-        draft.start.replace_text(format_editor_datetime(base));
-        shift_editor_datetime(&mut draft, EditorDateTimeField::Start, 15);
-        let changed = parse_editor_datetime(&draft.start.text)
-            .expect("changed datetime")
-            .with_timezone(&Local);
-        assert_eq!(changed.date_naive(), date + Duration::days(1));
-        assert_eq!(changed.time(), NaiveTime::from_hms_opt(0, 5, 0).unwrap());
-    }
-
-    #[test]
-    fn picker_toggle_uses_current_month_and_busy_actions_do_nothing() {
-        let mut draft = draft();
-        let mut open = None;
-        let mut month = None;
+        let mut picker = None;
+        let original = draft.start.text.clone();
         apply_action(
             Some(&mut draft),
-            &mut open,
-            &mut month,
+            &mut picker,
             false,
-            EditorDateTimeAction::Toggle(EditorDateTimeField::End),
+            EditorDateTimeAction::Open(EditorDateTimeField::Start),
         );
-        assert_eq!(open, Some(EditorDateTimeField::End));
-        let expected = draft_local_datetime(&draft, EditorDateTimeField::End).date_naive();
-        assert_eq!(month, expected.with_day(1));
-
-        let before = draft.start.text.clone();
         apply_action(
             Some(&mut draft),
-            &mut open,
-            &mut month,
-            true,
-            EditorDateTimeAction::ShiftTime(EditorDateTimeField::Start, 15),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ChooseDate(NaiveDate::from_ymd_opt(2024, 7, 20).unwrap()),
         );
-        assert_eq!(draft.start.text, before);
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Cancel,
+        );
+        assert!(picker.is_none());
+        assert_eq!(draft.start.text, original);
+    }
+
+    #[test]
+    fn year_header_diversion_returns_to_date_before_normal_flow() {
+        let mut draft = draft();
+        let mut picker = None;
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Open(EditorDateTimeField::Start),
+        );
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ShowYear,
+        );
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ChooseYear(2025),
+        );
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Confirm,
+        );
+        let state = picker.expect("date after diversion");
+        assert_eq!(state.step, EditorDateTimeStep::Date);
+        assert!(!state.diversion_date);
+        assert_eq!(state.datetime.year(), 2025);
+    }
+
+    #[test]
+    fn repeated_open_preserves_ephemeral_popup_edits() {
+        let mut draft = draft();
+        let mut picker = None;
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Open(EditorDateTimeField::Start),
+        );
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::ChooseHour(7),
+        );
+        let before = picker;
+        apply_action(
+            Some(&mut draft),
+            &mut picker,
+            false,
+            EditorDateTimeAction::Open(EditorDateTimeField::Start),
+        );
+        assert_eq!(picker, before);
     }
 
     #[test]
