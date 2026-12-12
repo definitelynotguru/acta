@@ -134,27 +134,40 @@ fn initialize(s: &AppState) {
     state.initialized.set(true);
 }
 
-fn categories(core: Option<&crate::model::CoreData>) -> Vec<Vec<String>> {
-    let mut result = vec![vec!["Work".to_string()], vec!["Media".to_string()]];
-    if let Some(core) = core {
-        if let Some(classes) = core.settings.get("classes").and_then(|v| v.as_array()) {
-            result = classes
-                .iter()
-                .filter_map(|class| {
-                    class.get("name")?.as_array().map(|parts| {
-                        parts
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .filter(|parts| !parts.is_empty())
-                .collect();
+fn category_paths(settings: &serde_json::Value) -> Vec<Vec<String>> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (parts, _) in crate::api::effective_categories_from_settings(settings) {
+        for len in 1..=parts.len() {
+            let path = parts[..len].to_vec();
+            let key = serde_json::to_string(&path).unwrap_or_default();
+            if seen.insert(key) {
+                paths.push(path);
+            }
         }
     }
-    if result.is_empty() {
-        result.push(vec!["Work".into()]);
-    }
+    paths.sort_by(|a, b| {
+        a.join(" > ")
+            .encode_utf16()
+            .collect::<Vec<_>>()
+            .cmp(&b.join(" > ").encode_utf16().collect::<Vec<_>>())
+    });
+    paths
+}
+
+fn category_paths_for_core(core: Option<&crate::model::CoreData>) -> Vec<Vec<String>> {
+    let settings = core
+        .map(|core| core.settings.clone())
+        .unwrap_or_else(|| serde_json::json!({}));
+    category_paths(&settings)
+}
+
+/// Upstream `categoryStore.category_select(true)`: the first `null` option is
+/// represented as an empty path here, which the same upstream validation
+/// rejects until a concrete category is chosen.
+fn categories(core: Option<&crate::model::CoreData>) -> Vec<Vec<String>> {
+    let mut result = vec![Vec::new(), vec!["Uncategorized".to_string()]];
+    result.extend(category_paths_for_core(core));
     result
 }
 
@@ -435,7 +448,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let cat_options: Vec<(String, String)> = cats
         .iter()
         .enumerate()
-        .map(|(index, category)| (index.to_string(), category.join(" > ")))
+        .map(|(index, category)| {
+            let label = if index == 0 {
+                crate::i18n::tr(&locale, "common.all").to_string()
+            } else if index == 1 {
+                crate::i18n::tr(&locale, "common.uncategorized").to_string()
+            } else {
+                category.join(" > ")
+            };
+            (index.to_string(), label)
+        })
         .collect();
     let hostnames = s.core_ready().map(supported_hostnames).unwrap_or_default();
 
@@ -705,6 +727,26 @@ mod tests {
         assert!(clean_alert_goal(&json!({"name":"Zero","category":["Work"],"goal":0})).is_some());
         assert!(
             clean_alert_goal(&json!({"name":"Negative","category":["Work"],"goal":-0.1})).is_none()
+        );
+    }
+
+    #[test]
+    fn category_select_uses_meta_entries_active_sets_and_parent_paths() {
+        let settings = json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [{"id":"primary","categories":[
+                {"name":["Work","Email"],"rule":{"type":"regex","regex":"mail"}},
+                {"name":["Media"],"rule":{"type":null}}
+            ]}],
+            "classes": []
+        });
+        assert_eq!(
+            super::category_paths(&settings),
+            vec![
+                vec!["Media".to_string()],
+                vec!["Work".to_string()],
+                vec!["Work".to_string(), "Email".to_string()],
+            ]
         );
     }
 

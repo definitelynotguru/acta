@@ -201,14 +201,9 @@ pub fn default_categories() -> Vec<CategoryDef> {
 }
 
 fn settings_categories(settings: &serde_json::Value) -> Vec<CategoryDef> {
-    let mut result = Vec::new();
-    let arrays = [
-        settings.get("classes").and_then(|v| v.as_array()),
-        settings.get("categories").and_then(|v| v.as_array()),
-        settings.get("categoryClasses").and_then(|v| v.as_array()),
-    ];
-    for array in arrays.into_iter().flatten() {
-        for value in array {
+    crate::pages::activity::categorize::effective_category_entries(settings)
+        .iter()
+        .filter_map(|value| {
             let path = value
                 .get("name")
                 .and_then(|v| v.as_array())
@@ -218,8 +213,7 @@ fn settings_categories(settings: &serde_json::Value) -> Vec<CategoryDef> {
                         .filter_map(|part| part.as_str().map(str::to_string))
                         .collect::<Vec<_>>()
                 })
-                .filter(|path: &Vec<String>| !path.is_empty());
-            let Some(path) = path else { continue };
+                .filter(|path: &Vec<String>| !path.is_empty())?;
             let rule = value.get("rule");
             let regex = rule
                 .and_then(|r| r.get("regex"))
@@ -233,22 +227,22 @@ fn settings_categories(settings: &serde_json::Value) -> Vec<CategoryDef> {
                 .get("data")
                 .and_then(|data| data.get("color"))
                 .and_then(|v| v.as_str())
+                .map(|color| {
+                    crate::pages::activity::categorize::migrated_default_color(&path, color)
+                })
                 .and_then(hex_color);
-            result.push(CategoryDef {
+            Some(CategoryDef {
                 path,
                 regex,
                 ignore_case,
                 color,
-            });
-        }
-    }
-    result
+            })
+        })
+        .collect()
 }
 
 pub fn categories(settings: &serde_json::Value) -> Vec<CategoryDef> {
-    let mut cats = default_categories();
-    cats.extend(settings_categories(settings));
-    cats
+    settings_categories(settings)
 }
 
 pub fn category_color(path: &[String], cats: &[CategoryDef]) -> Color {
@@ -1011,6 +1005,20 @@ mod tests {
             categorize_event("currentwindow", &ev, &settings).0,
             vec!["Uncategorized"]
         );
+    }
+
+    #[test]
+    fn categories_use_active_sets_instead_of_overlaying_install_defaults() {
+        let settings = serde_json::json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [{"id":"primary","categories":[
+                {"name":["Custom"],"rule":{"type":"regex","regex":"custom"},"data":{"color":"#123456"}}
+            ]}],
+            "classes": []
+        });
+        let cats = categories(&settings);
+        assert!(cats.iter().any(|cat| cat.path == vec!["Custom"]));
+        assert!(!cats.iter().any(|cat| cat.path == vec!["Work"]));
     }
 
     #[test]

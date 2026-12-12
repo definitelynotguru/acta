@@ -203,6 +203,15 @@ struct PreparedReport {
     end: DateTime<Utc>,
 }
 
+fn effective_report_classes(
+    settings: &serde_json::Value,
+) -> Vec<crate::pages::settings::categories::CatEdit> {
+    let entries = crate::pages::activity::categorize::effective_category_entries(settings);
+    let parsed =
+        crate::pages::settings::categories::parse_classes(&serde_json::Value::Array(entries));
+    crate::pages::settings::categories::create_missing_parents(&parsed)
+}
+
 fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
     let locale = crate::effective_locale(s);
     let state = &s.pages.report;
@@ -237,14 +246,7 @@ fn prepare_report(s: &AppState) -> Result<PreparedReport, String> {
             vec![vec!["searched".to_string()]],
         )
     } else {
-        let mut specs = crate::pages::settings::categories::parse_classes(
-            core.settings
-                .get("classes")
-                .unwrap_or(&serde_json::Value::Null),
-        );
-        if specs.is_empty() {
-            specs = crate::pages::settings::categories::default_classes();
-        }
+        let specs = effective_report_classes(&core.settings);
         let selected = specs
             .into_iter()
             .filter(|cat| {
@@ -2137,19 +2139,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let export_json = report_events_json(&events);
     let export_csv = report_csv(&events);
     let settings_json = s.core_ready().map(|core| core.settings.clone());
-    let mut category_specs = crate::pages::settings::categories::default_classes();
-    if let Some(core) = s.core_ready() {
-        let parsed = crate::pages::settings::categories::parse_classes(
-            &core
-                .settings
-                .get("classes")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        );
-        if !parsed.is_empty() {
-            category_specs = parsed;
-        }
-    }
+    let category_specs = s
+        .core_ready()
+        .map(|core| effective_report_classes(&core.settings))
+        .unwrap_or_else(crate::pages::settings::categories::default_classes);
     let category_paths: Vec<Vec<String>> = category_specs
         .iter()
         .map(|category| category.name.clone())
@@ -2883,6 +2876,45 @@ mod tests {
             ),
             original_window
         );
+    }
+
+    #[test]
+    fn prepare_category_query_uses_active_category_sets() {
+        let mut app = fixture_app();
+        if let crate::model::Load::Ready(core) = &mut app.core {
+            core.settings = json!({
+                "active_set_ids": ["primary"],
+                "category_sets": [{"id":"primary","categories":[
+                    {"name":["Deep","Work"],"rule":{"type":"regex","regex":"setwork"}}
+                ]}],
+                "classes": []
+            });
+        }
+        app.pages.report.selected_categories = vec![vec!["Deep".into()]];
+        let prepared = prepare_report(&app).unwrap();
+        assert!(prepared.query.contains("setwork"), "{}", prepared.query);
+        assert!(
+            prepared.query.contains(r#"["Deep","Work"]"#),
+            "{}",
+            prepared.query
+        );
+    }
+
+    #[test]
+    fn report_category_options_complete_missing_parents_from_active_sets() {
+        let settings = json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [{"id":"primary","categories":[
+                {"name":["Deep","Work"],"rule":{"type":"regex","regex":"setwork"}}
+            ]}],
+            "classes": []
+        });
+        let names: Vec<Vec<String>> = super::effective_report_classes(&settings)
+            .into_iter()
+            .map(|category| category.name)
+            .collect();
+        assert!(names.contains(&vec!["Deep".to_string()]));
+        assert!(names.contains(&vec!["Deep".to_string(), "Work".to_string()]));
     }
 
     #[test]

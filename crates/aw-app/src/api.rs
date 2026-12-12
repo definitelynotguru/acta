@@ -348,9 +348,8 @@ fn categories_from_value(value: &serde_json::Value) -> Categories {
 }
 
 fn default_categories() -> Categories {
-    // The effective rules in upstream `util/classes.ts` `defaultCategories`
-    // after `classes_for_query` filtering: null rules (Uncategorized) are
-    // absent, `none` parent rules remain, and blank regexes become `none`.
+    // Upstream `util/classes.ts` `defaultCategories` before query-only rule
+    // cleanup: ruleless parents and Uncategorized remain visible to selectors.
     let spec: &[(&[&str], Option<&str>, bool)] = &[
         (
             &["Work"],
@@ -399,10 +398,10 @@ fn default_categories() -> Categories {
             Some("Gmail|Thunderbird|mutt|alpine|Superhuman"),
             false,
         ),
-        // Upstream's Uncategorized entry has rule type null and
-        // `classes_for_query` drops null rules, so it is absent here.
+        // Uncategorized is appended below with upstream's legacy null rule.
     ];
-    spec.iter()
+    let mut categories: Categories = spec
+        .iter()
         .map(|(path, regex, ignore_case)| {
             let rule = if let Some(regex) = regex {
                 let mut rule = serde_json::json!({"type":"regex","regex":regex});
@@ -415,7 +414,12 @@ fn default_categories() -> Categories {
             };
             (path.iter().map(|part| part.to_string()).collect(), rule)
         })
-        .collect()
+        .collect();
+    categories.push((
+        vec!["Uncategorized".to_string()],
+        serde_json::json!({"type": null}),
+    ));
+    categories
 }
 
 fn clean_rule_for_query(rule: &serde_json::Value) -> Option<serde_json::Value> {
@@ -437,14 +441,23 @@ fn clean_rule_for_query(rule: &serde_json::Value) -> Option<serde_json::Value> {
 
 fn merged_category_sets(settings: &serde_json::Value) -> Option<Categories> {
     let sets = settings.get("category_sets")?.as_array()?;
-    let active_ids = settings
+    let first_id = sets.first()?.get("id")?.as_str()?.to_string();
+    let mut active_ids = settings
         .get("active_set_ids")
-        .and_then(serde_json::Value::as_array)?
-        .iter()
-        .filter_map(|id| id.as_str().map(str::to_string))
-        .collect::<Vec<_>>();
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    active_ids.retain(|id| {
+        sets.iter()
+            .any(|set| set.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str()))
+    });
     if active_ids.is_empty() {
-        return None;
+        active_ids.push(first_id);
     }
     let mut ordered = Vec::new();
     for id in active_ids {
@@ -454,9 +467,6 @@ fn merged_category_sets(settings: &serde_json::Value) -> Option<Categories> {
         {
             ordered.push(set);
         }
-    }
-    if ordered.is_empty() {
-        return None;
     }
     let hidden = ordered[0]
         .get("tombstones")
@@ -2144,6 +2154,38 @@ mod query_data_tests {
         assert_eq!(classes[0].1["regex"], json!("Primary"));
         assert_eq!(classes[0].1["select_keys"], json!(["app"]));
         assert_eq!(classes[1].0, vec!["Media"]);
+    }
+
+    #[test]
+    fn effective_default_categories_include_uncategorized_but_query_categories_drop_it() {
+        let effective = super::effective_categories_from_settings(&json!({}));
+        assert!(effective.iter().any(|(name, rule)| {
+            name == &vec!["Uncategorized".to_string()] && rule["type"].is_null()
+        }));
+        let query = super::classes_for_query_from_settings(&json!({}));
+        assert!(
+            !query
+                .iter()
+                .any(|(name, _)| name == &vec!["Uncategorized".to_string()])
+        );
+    }
+
+    #[test]
+    fn stored_category_sets_default_missing_or_dangling_selection_to_first_set() {
+        let settings = json!({
+            "category_sets": [
+                {"id":"first","categories":[{"name":["First"],"rule":{"type":"regex","regex":"first"}}]},
+                {"id":"second","categories":[{"name":["Second"],"rule":{"type":"regex","regex":"second"}}]}
+            ],
+            "classes": [{"name":["Legacy"],"rule":{"type":"regex","regex":"legacy"}}]
+        });
+        for active in [json!(null), json!([]), json!(["missing"])] {
+            let mut settings = settings.clone();
+            settings["active_set_ids"] = active;
+            let classes = super::classes_for_query_from_settings(&settings);
+            assert_eq!(classes.len(), 1);
+            assert_eq!(classes[0].0, vec!["First"]);
+        }
     }
 
     #[test]

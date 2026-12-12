@@ -54,7 +54,7 @@ fn default_classes_json() -> serde_json::Value {
     ])
 }
 
-fn migrated_default_color<'a>(name: &[String], color: &'a str) -> &'a str {
+pub(crate) fn migrated_default_color<'a>(name: &[String], color: &'a str) -> &'a str {
     let replacement = match (name.join(">").as_str(), color.to_ascii_uppercase().as_str()) {
         ("Work", "#0F0") => Some("#4ADE80"),
         ("Media", "#F33") => Some("#F87171"),
@@ -130,7 +130,7 @@ fn category_entry_name(value: &serde_json::Value) -> Option<Vec<String>> {
 /// primary, first occurrence wins by exact path, and primary tombstones hide
 /// secondary categories. Without sets, the legacy list is authoritative even
 /// when explicitly empty; only a missing list uses install defaults.
-fn effective_category_entries(settings: &serde_json::Value) -> Vec<serde_json::Value> {
+pub(crate) fn effective_category_entries(settings: &serde_json::Value) -> Vec<serde_json::Value> {
     if let Some(sets) = settings
         .get("category_sets")
         .and_then(serde_json::Value::as_array)

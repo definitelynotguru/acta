@@ -1005,23 +1005,15 @@ fn create_missing_color_parents(classes: &mut Vec<ColorClass>) {
 }
 
 /// Category matcher used by VisTimeline and SunburstClock. It keeps the
-/// priority/select-keys semantics from upstream `matchString`; when the server
-/// has no stored classes, the already-loaded install defaults are reused.
-fn color_classes(settings: &Value, loaded: &[ClassRule]) -> Vec<ColorClass> {
-    let mut classes = if let Some(entries) = settings.get("classes").and_then(Value::as_array) {
-        entries.iter().filter_map(parse_color_class).collect()
-    } else {
-        loaded
+/// priority/select-keys semantics from upstream `matchString` over the
+/// effective category sets, falling back to install defaults only when no
+/// legacy class list has ever been stored.
+fn color_classes(settings: &Value) -> Vec<ColorClass> {
+    let mut classes: Vec<ColorClass> =
+        crate::pages::activity::categorize::effective_category_entries(settings)
             .iter()
-            .map(|class| ColorClass {
-                rank: class.priority.unwrap_or(class.name.len() as i64 * 10),
-                regex: class.regex.clone(),
-                select_keys: Vec::new(),
-                name: class.name.clone(),
-                color: class.color,
-            })
-            .collect()
-    };
+            .filter_map(parse_color_class)
+            .collect();
     create_missing_color_parents(&mut classes);
     classes
 }
@@ -1597,7 +1589,7 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     let period_start = data.core.day_start.timestamp_millis();
     let period_end = data.core.day_end.timestamp_millis();
     let transitions = sunburst_offset_transitions(period_start, period_end);
-    let classes = color_classes(&data.core.settings, data.classes);
+    let classes = color_classes(&data.core.settings);
     let hierarchy = if has_data {
         sunburst_hierarchy(&afk_events, &window_events)
     } else {
@@ -2013,7 +2005,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         axis_line,
     );
 
-    let classes = color_classes(&data.core.settings, data.classes);
+    let classes = color_classes(&data.core.settings);
     for (row_index, lane) in lanes.iter().enumerate() {
         let y = row_tops[row_index] + 10.0;
         for event in &lane.events {
@@ -4442,7 +4434,7 @@ mod tests {
                 {"name":["Base","Specific"],"rule":{"type":"regex","regex":"main.rs","priority":2,"select_keys":["title"]},"data":{"color":"#224466"}}
             ]
         });
-        let classes = color_classes(&settings, &[]);
+        let classes = color_classes(&settings);
         let mut event = test_event(0, 10, "app", "Editor");
         event
             .data
@@ -4454,6 +4446,23 @@ mod tests {
         assert_eq!(
             timeline_event_color("currentwindow", &unmatched, &classes, &settings),
             rgb(204, 204, 204)
+        );
+    }
+
+    #[test]
+    fn timeline_category_color_uses_active_category_sets() {
+        let settings = json!({
+            "active_set_ids": ["primary"],
+            "category_sets": [{"id":"primary","categories":[
+                {"name":["Deep","Work"],"rule":{"type":"regex","regex":"Editor"},"data":{"color":"#123456"}}
+            ]}],
+            "classes": []
+        });
+        let classes = color_classes(&settings);
+        let event = test_event(0, 10, "app", "Editor");
+        assert_eq!(
+            timeline_event_color("currentwindow", &event, &classes, &settings),
+            rgb(18, 52, 86)
         );
     }
 
