@@ -185,11 +185,11 @@ pub struct State {
     /// editor's stable view/index element keys. Creation is lazy because Rune's
     /// platform container only exists on the UI thread.
     pub custom_vis_surfaces: RefCell<HashMap<String, vis::CustomVisSurface>>,
-    /// Briefly retired surfaces whose iframe element has been unmounted. Linux
-    /// WebKitGTK teardown must keep its owner alive while GTK consumes host
-    /// destruction events; dropping it immediately can race Rune's separate X11
-    /// connection and produce BadWindow errors.
-    pub custom_vis_retired: RefCell<Vec<(std::time::Instant, vis::CustomVisSurface)>>,
+    /// Briefly retired surface shells whose iframe element has been unmounted.
+    /// Their platform webviews are dropped before retirement, while the old
+    /// native host is still mapped; the shells only keep Rune's host handle
+    /// alive briefly across the frame transition.
+    pub custom_vis_retired: RefCell<Vec<(std::time::Instant, vis::CustomVisRetired)>>,
 }
 
 impl Default for State {

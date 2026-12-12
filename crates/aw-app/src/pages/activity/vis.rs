@@ -2529,6 +2529,19 @@ pub(crate) struct CustomVisSurface {
     webview_failed: bool,
 }
 
+/// Shell of a retired surface. Its platform webview is intentionally absent:
+/// WebKitGTK must be torn down while the X11 host is still mapped, before Rune
+/// hides or destroys that host on its separate X11 connection.
+pub(crate) struct CustomVisRetired {
+    #[allow(dead_code)]
+    native_view: NativeView,
+    #[allow(dead_code)]
+    loaded_url: String,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[allow(dead_code)]
+    webview_failed: bool,
+}
+
 impl CustomVisSurface {
     pub(crate) fn new() -> Self {
         Self {
@@ -2545,6 +2558,28 @@ impl CustomVisSurface {
 
     fn native_view(&self) -> NativeView {
         self.native_view.clone()
+    }
+
+    /// Drop the platform webview before its native host can be unmounted.
+    ///
+    /// wry's Linux child is a foreign GDK window beneath Rune's X11 container.
+    /// If Rune first unmaps or destroys the container, GDK can later operate on
+    /// a window that no longer exists, producing a fatal X11 BadWindow error.
+    /// Retirement therefore happens in the same view-build turn that removes
+    /// the element, while the previous frame's host is still mapped.
+    pub(crate) fn retire(mut self) -> CustomVisRetired {
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            self.webview = None;
+        }
+        #[cfg(target_os = "linux")]
+        pump_gtk_events_now();
+        CustomVisRetired {
+            native_view: self.native_view,
+            loaded_url: self.loaded_url,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            webview_failed: self.webview_failed,
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -2724,7 +2759,7 @@ impl CustomVisSurface {
 /// webview. GTK does not own Rune's event loop, so the app pumps it in short
 /// nonblocking slices while a custom visualization is mounted.
 #[cfg(target_os = "linux")]
-pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
+fn pump_gtk_events_now() -> bool {
     if !gtk::is_initialized() {
         return false;
     }
@@ -2737,10 +2772,16 @@ pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
         context.iteration(false);
         pumped = true;
     }
+    pumped
+}
 
-    // Keep retired owners alive for a few frames while GTK consumes destruction
-    // notifications from Rune's X11 host. Drop them only after that pump; the
-    // returned wake then processes any teardown their own drop generates.
+#[cfg(target_os = "linux")]
+pub(crate) fn pump_custom_visualization_events(s: &crate::AppState) -> bool {
+    let pumped = pump_gtk_events_now();
+
+    // Keep retired hosts alive for a few frames after their webviews have been
+    // dropped. Rune owns the remaining X11 containers, so their later teardown
+    // cannot race a live GDK foreign-window child.
     const RETIREMENT: std::time::Duration = std::time::Duration::from_millis(750);
     let mut expired = Vec::new();
     {
@@ -3269,7 +3310,7 @@ pub fn render_activity_view(
         let mut retired = state.custom_vis_retired.borrow_mut();
         for key in inactive_keys {
             if let Some(surface) = surfaces.remove(&key) {
-                retired.push((std::time::Instant::now(), surface));
+                retired.push((std::time::Instant::now(), surface.retire()));
             }
         }
     }

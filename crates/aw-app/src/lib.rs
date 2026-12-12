@@ -134,7 +134,7 @@ impl AppState {
             let mut surfaces = self.pages.activity.custom_vis_surfaces.borrow_mut();
             let mut retired = self.pages.activity.custom_vis_retired.borrow_mut();
             for (_, surface) in surfaces.drain() {
-                retired.push((std::time::Instant::now(), surface));
+                retired.push((std::time::Instant::now(), surface.retire()));
             }
         }
         let on_home = matches!(self.route, Route::Home);
