@@ -1747,31 +1747,75 @@ fn wall_datetime(date: NaiveDate, time: Option<NaiveTime>) -> Option<DateTime<Ut
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TimelineRangeStatus {
-    Empty,
-    Invalid,
-    TooLong,
-    Unresolvable,
-    Valid,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TimelineRangeAnalysis {
+    empty: bool,
+    invalid: bool,
+    too_long: bool,
+    unresolvable: bool,
+    range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// Analyze already-resolved range endpoints as independent browser warnings.
+/// InputTimeInterval can show several alerts together: exact wall times may be
+/// unresolvable while the date-only fallback range is still long enough to
+/// trigger maxDuration. Exact ordering is only invalid when both endpoints
+/// resolve; unresolvable endpoints suppress that separate warning upstream.
+fn analyze_resolved_timeline_range(
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    exact_start: Option<DateTime<Utc>>,
+    exact_end: Option<DateTime<Utc>>,
+    fallback_range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    has_time: bool,
+) -> TimelineRangeAnalysis {
+    let mut analysis = TimelineRangeAnalysis {
+        invalid: !has_time && end_date < start_date,
+        ..Default::default()
+    };
+    if let (Some(start), Some(end)) = (exact_start, exact_end) {
+        if end <= start {
+            analysis.invalid = true;
+        }
+    }
+    analysis.unresolvable = has_time && (exact_start.is_none() || exact_end.is_none());
+
+    let duration_range = match (exact_start, exact_end) {
+        (Some(start), Some(end)) => Some((start, end)),
+        _ => fallback_range,
+    };
+    if let Some((start, end)) = duration_range {
+        analysis.too_long = end - start > Duration::days(31);
+    }
+
+    if !analysis.invalid && !analysis.unresolvable && !analysis.too_long {
+        if let (Some(start), Some(end)) = (exact_start, exact_end) {
+            analysis.range = Some((start, end));
+        }
+    }
+    analysis
 }
 
 /// Analyze the editable interval with InputTimeInterval's separate validation
 /// states. Malformed text is invalid, an exact local wall time with no unique
 /// instant is unresolvable, and maxDuration compares elapsed seconds rather
 /// than calendar-day count.
-fn analyze_timeline_range(
-    state: &State,
-) -> (TimelineRangeStatus, Option<(DateTime<Utc>, DateTime<Utc>)>) {
+fn analyze_timeline_range(state: &State) -> TimelineRangeAnalysis {
     if state.range_start_date.is_invalid()
         || state.range_end_date.is_invalid()
         || state.range_start_time.is_invalid()
         || state.range_end_time.is_invalid()
     {
-        return (TimelineRangeStatus::Invalid, None);
+        return TimelineRangeAnalysis {
+            invalid: true,
+            ..Default::default()
+        };
     }
     let Some(start_date) = state.range_start_date.value().map(naive_date_from_value) else {
-        return (TimelineRangeStatus::Empty, None);
+        return TimelineRangeAnalysis {
+            empty: true,
+            ..Default::default()
+        };
     };
     let start_time = state.range_start_time.value().map(naive_time_from_value);
     let end_date = state
@@ -1782,31 +1826,31 @@ fn analyze_timeline_range(
     let end_time = state.range_end_time.value().map(naive_time_from_value);
 
     let has_time = start_time.is_some() || end_time.is_some();
-    if !has_time && end_date < start_date {
-        return (TimelineRangeStatus::Invalid, None);
-    }
-    let Some(start) = wall_datetime(start_date, start_time) else {
-        return (TimelineRangeStatus::Unresolvable, None);
-    };
-    let end = if end_time.is_none() {
+    let exact_start = wall_datetime(start_date, start_time);
+    let exact_end = if end_time.is_none() {
         wall_datetime(end_date + Duration::days(1), None)
     } else {
         wall_datetime(end_date, end_time)
     };
-    let Some(end) = end else {
-        return (TimelineRangeStatus::Unresolvable, None);
+    let fallback_range = match (
+        wall_datetime(start_date, None),
+        wall_datetime(end_date + Duration::days(1), None),
+    ) {
+        (Some(start), Some(end)) => Some((start, end)),
+        _ => None,
     };
-    if end <= start {
-        return (TimelineRangeStatus::Invalid, None);
-    }
-    if end - start > Duration::days(31) {
-        return (TimelineRangeStatus::TooLong, None);
-    }
-    (TimelineRangeStatus::Valid, Some((start, end)))
+    analyze_resolved_timeline_range(
+        start_date,
+        end_date,
+        exact_start,
+        exact_end,
+        fallback_range,
+        has_time,
+    )
 }
 
 fn parse_timeline_range(state: &State) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    analyze_timeline_range(state).1
+    analyze_timeline_range(state).range
 }
 
 /// Apply the edited range inputs only when they form a valid exact interval.
@@ -3036,7 +3080,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         filter_bits.join(", ")
     };
-    let (range_status, _) = analyze_timeline_range(state);
+    let range_analysis = analyze_timeline_range(state);
 
     let mut root = page_card("page-timeline", t).gap(0.0);
     root = root.child(page_title(crate::i18n::tr(locale, "timeline.title"), t));
@@ -3212,7 +3256,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .child(button_dark_enabled(
                 "timeline-apply-range",
                 crate::i18n::tr(locale, "ui.timeInterval.apply"),
-                range_status == TimelineRangeStatus::Valid,
+                range_analysis.range.is_some(),
                 t,
                 |s, _| {
                     if let Some((start, end)) = apply_timeline_range_inputs(&mut s.pages.timeline) {
@@ -3254,20 +3298,20 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         interval_rows = interval_rows.child(shifts);
     }
     if !state.last_duration_mode {
-        let warning = match range_status {
-            TimelineRangeStatus::Invalid => {
-                Some(crate::i18n::tr(locale, "ui.timeInterval.invalidRange").to_string())
-            }
-            TimelineRangeStatus::Unresolvable => {
-                Some(crate::i18n::tr(locale, "ui.timeInterval.unresolvableTime").to_string())
-            }
-            TimelineRangeStatus::TooLong => Some(crate::i18n::interpolate(
+        let mut warnings = Vec::new();
+        if range_analysis.invalid {
+            warnings.push(crate::i18n::tr(locale, "ui.timeInterval.invalidRange").to_string());
+        }
+        if range_analysis.unresolvable {
+            warnings.push(crate::i18n::tr(locale, "ui.timeInterval.unresolvableTime").to_string());
+        }
+        if range_analysis.too_long {
+            warnings.push(crate::i18n::interpolate(
                 crate::i18n::tr(locale, "ui.timeInterval.tooLong"),
                 &[("days", "31")],
-            )),
-            TimelineRangeStatus::Empty | TimelineRangeStatus::Valid => None,
-        };
-        if let Some(warning) = warning {
+            ));
+        }
+        for warning in warnings {
             root = root.child(warning_alert(warning, t).mt(8.0));
         }
     }
@@ -3583,33 +3627,44 @@ mod tests {
     #[test]
     fn range_input_status_distinguishes_empty_invalid_too_long_and_valid() {
         let mut state = State::default();
-        assert_eq!(analyze_timeline_range(&state).0, TimelineRangeStatus::Empty);
+        assert!(analyze_timeline_range(&state).empty);
 
         set_date(&mut state.range_start_date, "2026-10-17");
         set_date(&mut state.range_end_date, "2026-10-16");
-        assert_eq!(
-            analyze_timeline_range(&state).0,
-            TimelineRangeStatus::Invalid
-        );
+        assert!(analyze_timeline_range(&state).invalid);
 
         set_date(&mut state.range_end_date, "2026-11-18");
-        assert_eq!(
-            analyze_timeline_range(&state).0,
-            TimelineRangeStatus::TooLong
-        );
+        assert!(analyze_timeline_range(&state).too_long);
 
         set_date(&mut state.range_end_date, "2026-10-17");
         set_time(&mut state.range_start_time, "09:30");
         set_time(&mut state.range_end_time, "09:30");
-        assert_eq!(
-            analyze_timeline_range(&state).0,
-            TimelineRangeStatus::Invalid
-        );
+        assert!(analyze_timeline_range(&state).invalid);
 
         set_time(&mut state.range_end_time, "17:45");
-        let (status, range) = analyze_timeline_range(&state);
-        assert_eq!(status, TimelineRangeStatus::Valid);
-        assert!(range.is_some());
+        let analysis = analyze_timeline_range(&state);
+        assert!(analysis.range.is_some());
+    }
+
+    #[test]
+    fn independent_range_warnings_can_combine_unresolvable_and_too_long() {
+        let start_date = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let end_date = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+        let fallback_start = Utc.timestamp_opt(1_000_000, 0).single().unwrap();
+        let fallback_end = fallback_start + Duration::days(33);
+        let analysis = analyze_resolved_timeline_range(
+            start_date,
+            end_date,
+            None,
+            None,
+            Some((fallback_start, fallback_end)),
+            true,
+        );
+
+        assert!(analysis.unresolvable);
+        assert!(analysis.too_long);
+        assert!(!analysis.invalid);
+        assert_eq!(analysis.range, None);
     }
 
     #[test]
@@ -3623,7 +3678,7 @@ mod tests {
         let valid = apply_timeline_range_inputs(&mut state).expect("valid exact range");
         assert_eq!(state.range_start, Some(valid.0));
         assert_eq!(state.range_end, Some(valid.1));
-        assert_eq!(analyze_timeline_range(&state).0, TimelineRangeStatus::Valid);
+        assert!(analyze_timeline_range(&state).range.is_some());
         assert!(state.interval_last_update.is_some());
         assert_eq!(
             valid.1 - valid.0,
