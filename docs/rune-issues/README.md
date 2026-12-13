@@ -1,6 +1,6 @@
 # Rune framework findings index
 
-Acta now pins Rune revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`, which includes upstream fixes for the first four filed issues. Before filing upstream issues, each finding had been checked against current Rune `dev` because Rune was moving quickly.
+Acta now pins Rune revision `f0dd0ea046689de89c42e386ff693ea7ba16ffcb`, which includes upstream fixes for all five filed issues. Before filing upstream issues, each finding had been checked against current Rune `dev` because Rune was moving quickly.
 
 This directory separates verified framework limitations from Acta implementation gaps. Reproductions under `repros/` target the original pinned revision `76271df103869e47017b6a0a32879c745e18b0ff` and are historical evidence for the original findings.
 
@@ -50,7 +50,7 @@ Filed as [anomalyco/rune#6599](https://github.com/anomalyco/rune/issues/6599).
 
 Evidence: Windows runtime validation observed an intermittent `0xc0000005` crash inside rune-notify's `XmlDocument` activation path. Source inspection at current `dev` showed that `post()` scopes `RoInitialize`/`RoUninitialize` to the call while successful `ToastNotification` objects and `Activated` handlers remain in the long-lived `POSTED` tracker. On a worker thread that was not already initialized, the apartment can therefore close and later recreate underneath retained toast objects.
 
-Status: open upstream. Acta has a local candidate workaround in `e3fdf52`: worker threads that can post retain one process-lifetime WinRT reference before calling rune-notify, while the UI thread is deliberately excluded because retaining an MTA reference there before WebView2 setup prevented embedded WebView2 creation in Windows validation. Windows runtime validation is stress-testing that candidate; it is not yet counted as a proven upstream fix.
+Status: fixed upstream in `f0dd0ea046689de89c42e386ff693ea7ba16ffcb` and adopted in Acta. rune-notify now routes Windows WinRT toast operations through a dedicated process-lifetime MTA worker, so Acta no longer initializes or retains WinRT apartments on caller threads; the local `e3fdf52` workaround has been removed.
 
 ## Superseded original findings
 

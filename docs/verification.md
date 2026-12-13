@@ -113,14 +113,17 @@ cargo run -p aw-app -- --server http://127.0.0.1:15611 --scene activity --snap /
 
 ## Fixed Rune API adoption
 
-Acta now pins Rune `dev` revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`. The pin shape was checked with upstream's `scripts/check_rune_pins.py` (`Rune pins agree`). All four issues Acta filed are fixed at that revision and adopted here:
+Acta now pins Rune `dev` revision `f0dd0ea046689de89c42e386ff693ea7ba16ffcb`. The pin shape was checked with upstream's `scripts/check_rune_pins.py` (`Rune pins agree`). All five issues Acta filed are fixed at that revision and adopted here:
 
 - anomalyco/rune#6476: Activity period-ruler hit targets and its today marker use fractional absolute insets rather than fixed-width pixel estimates.
 - anomalyco/rune#6477: loading UI and `settle_ready` use `Latest::is_busy`.
 - anomalyco/rune#6478: Timespiral date labels use `TextPath` on the same SVG arc endpoints as upstream. A fresh focused Timespiral comparison improved to **4.03% changed pixels** and **3.22 mean channel error**.
 - anomalyco/rune#6479: Linux X11 custom visualizations use Rune `NativeView` plus wry/WebKitGTK at upstream's 300×150 size. Wayland still uses the external-link fallback because Rune upstream v1 explicitly cannot attach GTK/WebKitGTK to its Wayland subsurfaces when GTK owns a separate `wl_display`.
+- anomalyco/rune#6599: Windows toast delivery uses rune-notify's dedicated process-lifetime WinRT MTA worker. Acta removed its caller-thread apartment-retention workaround, leaving UI/WebView2 COM ownership entirely to upstream.
 
 Platform evidence for this update: on Ubuntu 22.04 X11, `cargo check -p aw-app --locked` passed, the X11-host guard test passed, the exact GLib-main-context pump implementation compiled, and `aw-app` started for over ten seconds with an X11 window and watcher modules. On Windows Server 2022 MSVC, `cargo check -p aw-app --locked` and the Timespiral arc endpoint test passed. The resulting Linux `NEEDED` entries were used to add exact deb/rpm WebKitGTK/GTK dependency metadata.
+
+The later #6599 adoption at `f0dd0ea046689de89c42e386ff693ea7ba16ffcb` was validated on this macOS VM with upstream's pin checker, `cargo check -p aw-app`, `cargo fmt --all -- --check`, and **797/797** `aw-app` library tests. Windows runtime behavior was not rerun after replacing Acta's workaround with upstream's dedicated MTA worker; the fix itself is upstream-tested and compile coverage remains through the Windows packaging CI.
 
 ## Data migration validation
 

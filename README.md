@@ -47,7 +47,7 @@ cargo check --workspace
 cargo test --workspace --lib --bins
 ```
 
-Rune is pinned to AnomalyCo's `dev` revision `7f249a58d598119ec15a6df28c124e6b2a9f012f`, including the crate patches required by Rune's README.
+Rune is pinned to AnomalyCo's `dev` revision `f0dd0ea046689de89c42e386ff693ea7ba16ffcb`, including the crate patches required by Rune's README.
 
 ## Run
 
