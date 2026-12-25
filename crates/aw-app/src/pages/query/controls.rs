@@ -1,4 +1,5 @@
 use crate::theme::awtype as type_;
+use crate::ui;
 use rune::tok::TextStyle;
 use rune::{Color, Cursor, El, Icon, Tx, el, hairline, row, text};
 
@@ -80,16 +81,12 @@ fn button_impl(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let (fill, hover, ink, border) = match kind {
-        ButtonKind::Primary => (t.primary, shade(t.primary, 0.88), Color::WHITE, t.primary),
-        ButtonKind::Success => (t.success, shade(t.success, 0.88), Color::WHITE, t.success),
-        ButtonKind::Secondary => (
-            rgb_custom(108, 117, 125),
-            rgb_custom(90, 98, 104),
-            Color::WHITE,
-            rgb_custom(108, 117, 125),
-        ),
-        ButtonKind::Danger => (t.danger, shade(t.danger, 0.88), Color::WHITE, t.danger),
-        ButtonKind::OutlineDark => (t.surface, t.surface_muted, t.text, t.border),
+        ButtonKind::Primary | ButtonKind::Success => {
+            (t.primary, t.primary.alpha(0.9), t.on_selection, t.primary)
+        }
+        ButtonKind::Secondary => (t.surface_muted, t.recess, t.text, t.border),
+        ButtonKind::Danger => (t.danger, t.danger.alpha(0.9), t.on_selection, t.danger),
+        ButtonKind::OutlineDark => (t.surface, t.surface_muted, t.text_muted, t.border),
     };
     let mut content = row().center_y().gap(6.0);
     if let Some((icon_def, size)) = leading_icon {
@@ -103,15 +100,16 @@ fn button_impl(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(38.0)
-        .px(12.0)
+        .h(32.0)
+        .px(11.0)
         .center()
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(fill)
         .hover_fill(hover)
         .border(1.0, border)
+        .focus_ring(2.0, 2.0, t.primary)
         .disabled(disabled)
-        .opacity(if disabled { 0.65 } else { 1.0 })
+        .opacity(if disabled { 0.5 } else { 1.0 })
         .child(content)
         .on_press(on_press)
 }
@@ -152,10 +150,12 @@ pub fn large_icon_button(
         kind,
         disabled,
         t,
-        Some((icon, 16.0)),
-        TextStyle::new(20.0, 400.0).lh(30.0),
+        Some((icon, 15.0)),
+        type_::control(),
         on_press,
     )
+    .h(40.0)
+    .px(14.0)
 }
 
 pub fn small_button(
@@ -171,11 +171,11 @@ pub fn small_button(
         false,
         t,
         None,
-        type_::label(),
+        type_::tab(),
         on_press,
     )
-    .h(31.0)
-    .px(8.0)
+    .h(30.0)
+    .px(9.0)
 }
 
 /// Small `b-button` without an explicit variant: Bootstrap's solid secondary
@@ -193,11 +193,11 @@ pub fn small_secondary_button(
         false,
         t,
         None,
-        type_::label(),
+        type_::tab(),
         on_press,
     )
-    .h(31.0)
-    .px(8.0)
+    .h(30.0)
+    .px(9.0)
 }
 
 pub fn alert(message: impl Into<String>, t: AwTheme) -> El {
@@ -209,50 +209,46 @@ pub fn alert(message: impl Into<String>, t: AwTheme) -> El {
     };
     row()
         .w_full()
-        .padding(10.0)
-        .radius(4.0)
+        .items_start()
+        .gap(8.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(ui::RADIUS_OVERLAY)
         .fill(bg)
-        .border(1.0, t.danger)
+        .border(1.0, t.danger.alpha(0.35))
+        .border_sides([0.0, 0.0, 0.0, 3.0], t.danger)
+        .child(rune::icon(&ui::icons::ERROR, 15.0).color(t.danger).mt(1.0))
         .child(
             text(message.into())
                 .font(type_::body())
                 .color(t.danger)
                 .wrap()
-                .w_full(),
+                .grow(1.0),
         )
 }
 
 pub fn form_label(label: impl Into<String>, t: AwTheme) -> El {
-    text(label.into()).font(type_::form_label()).color(t.text)
+    text(label.into()).font(type_::strong()).color(t.text)
 }
 
 pub fn icon_chip(icon: &'static Icon, label: impl Into<String>, t: AwTheme) -> El {
-    let (fill, border) = if t.surface.r < 0.5 {
-        (t.surface_muted, t.border)
-    } else {
-        (rgb_custom(221, 221, 221), rgb_custom(204, 204, 204))
-    };
     row()
         .center_y()
-        .gap(3.0)
-        .px(5.0)
-        .py(3.0)
-        .radius(2.0)
-        .fill(fill)
-        .border(1.0, border)
-        .child(rune::icon(icon, 12.0).color(t.text))
-        .child(text(label.into()).font(type_::label()).color(t.text))
+        .gap(5.0)
+        .child(rune::icon(icon, 12.0).color(t.quiet))
+        .child(text(label.into()).font(type_::label()).color(t.text_muted))
 }
 
 pub fn field_box(key: impl Into<String>, width: f32, height: f32, t: AwTheme, child: El) -> El {
     el().key(key.into())
         .w(width)
         .h(height)
-        .px(8.0)
+        .px(9.0)
         .center_y()
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(1.0, rgb_custom(206, 212, 218))
+        .border(1.0, t.border)
+        .focus_within_ring(2.0, 2.0, t.primary)
         .child(child)
 }
 
@@ -260,11 +256,12 @@ pub fn field_box_fill(key: impl Into<String>, height: f32, t: AwTheme, child: El
     el().key(key.into())
         .w_full()
         .h(height)
-        .px(8.0)
+        .px(9.0)
         .center_y()
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(1.0, rgb_custom(206, 212, 218))
+        .border(1.0, t.border)
+        .focus_within_ring(2.0, 2.0, t.primary)
         .child(child)
 }
 
@@ -272,10 +269,11 @@ pub fn editor_box(key: impl Into<String>, height: f32, t: AwTheme, child: El) ->
     el().key(key.into())
         .w_full()
         .h(height)
-        .padding(6.0)
-        .radius(4.0)
+        .padding(8.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(1.0, rgb_custom(206, 212, 218))
+        .border(1.0, t.border)
+        .focus_within_ring(2.0, 2.0, t.primary)
         .child(child)
 }
 
@@ -295,20 +293,24 @@ pub fn checkbox(
         .key(key.into())
         .role("checkbox")
         .label(label.clone())
+        .checked(checked)
         .focusable(true)
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
         .center_y()
-        .gap(7.0)
+        .gap(8.0)
+        .py(3.0)
+        .radius(ui::RADIUS_CONTROL)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
-            el().size(14.0, 14.0)
-                .radius(2.0)
+            el().size(16.0, 16.0)
+                .radius(ui::RADIUS_CONTROL)
                 .fill(if checked { t.primary } else { t.surface })
                 .border(1.0, if checked { t.primary } else { t.border })
                 .center()
                 .child(if checked {
-                    text("✓").font(type_::label()).color(Color::WHITE)
+                    rune::icon(&ui::icons::CHECK, 12.0).color(t.on_selection)
                 } else {
                     text("").font(type_::label())
                 }),
