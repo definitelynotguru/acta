@@ -276,6 +276,9 @@ struct TimelineRow {
     label: String,
     bucket_type: String,
     events: Vec<RowEvent>,
+    /// Unfiltered source intervals clipped to the queried range. Gap evidence
+    /// comes from these intervals, not from display filters or AFK intersection.
+    coverage: Vec<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
 const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
@@ -1349,10 +1352,19 @@ fn collect_rows(
         let server_failed = afk_server_matches
             && bucket._type == "currentwindow"
             && !s.afk_events_by_bucket.contains_key(&bucket.id);
+        let raw_events = events_from_map(events_by_bucket, &bucket.id);
+        let coverage = raw_events
+            .iter()
+            .filter_map(|event| {
+                let start_clipped = event.timestamp.max(start);
+                let end_clipped = event_end(event).min(end);
+                (end_clipped > start_clipped).then_some((start_clipped, end_clipped))
+            })
+            .collect::<Vec<_>>();
         let originals: &[Event] = if server_filtered {
             &s.afk_events_by_bucket[&bucket.id]
         } else {
-            events_from_map(events_by_bucket, &bucket.id)
+            raw_events
         };
         for original in originals {
             // Duration/category filters run before upstream's AFK filtering.
@@ -1432,6 +1444,7 @@ fn collect_rows(
                 label: short_bucket_label(&bucket.id),
                 bucket_type: bucket._type.clone(),
                 events,
+                coverage,
             });
         }
     }
@@ -1601,6 +1614,7 @@ fn collect_rows(
                 label: "Categorized".into(),
                 bucket_type: "categorized".into(),
                 events: merged_cat,
+                coverage: Vec::new(),
             },
         );
     }
@@ -1653,6 +1667,7 @@ fn collect_rows(
                     label: "Categorized".into(),
                     bucket_type: "categorized".into(),
                     events: server_events,
+                    coverage: Vec::new(),
                 },
             );
         }
@@ -2271,11 +2286,11 @@ fn timeline_canvas(
             continue;
         }
         let mut intervals: Vec<(i64, i64)> = row
-            .events
+            .coverage
             .iter()
-            .filter_map(|event| {
-                let s = event.event.timestamp.timestamp_millis().max(start_ms);
-                let e = event_end(&event.event).timestamp_millis().min(end_ms);
+            .filter_map(|(span_start, span_end)| {
+                let s = span_start.timestamp_millis().max(start_ms);
+                let e = span_end.timestamp_millis().min(end_ms);
                 (e > s).then_some((s, e))
             })
             .collect();
@@ -2545,6 +2560,7 @@ fn timeline_canvas(
                     .cursor(Cursor::Pointer)
                     .absolute(x, y)
                     .size(bar_width, lane_h)
+                    .help(detail)
                     .on_hover_change(move |s: &mut AppState, inside, _tx: &mut Tx| {
                         s.pages.timeline.hover_event = inside.then(|| hover_detail.clone());
                     })
@@ -3822,6 +3838,25 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             });
         // vis-timeline still renders its axis/grid when the query is empty.
         root = root.child(visual_frame.mt(10.0));
+        if let Some(hover) = &state.hover_event
+            && state.selected_event.as_deref() != Some(hover.as_str())
+        {
+            root = root.child(
+                el().key("timeline-hover-details")
+                    .role("status")
+                    .w_full()
+                    .mt(8.0)
+                    .pt(8.0)
+                    .pb(8.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+                    .child(
+                        text(hover.clone())
+                            .font(type_::mono_small())
+                            .color(t.text_muted)
+                            .wrap(),
+                    ),
+            );
+        }
         if let Some(selected) = &state.selected_event {
             root = root.child(
                 el().key("timeline-inspector")
@@ -4388,6 +4423,67 @@ mod tests {
             .expect("window row");
         assert_eq!(window_row.events.len(), 1);
         assert_eq!(window_row.events[0].event.duration.num_seconds(), 1);
+    }
+
+    #[test]
+    fn gap_coverage_uses_unfiltered_source_intervals() {
+        let mut core = crate::fixtures::core_fixture();
+        let window_id = "aw-watcher-window_oracle-host";
+        let afk_id = "aw-watcher-afk_oracle-host";
+        let start = "2026-12-10T10:00:00Z"
+            .parse::<chrono::DateTime<Utc>>()
+            .unwrap();
+        let range_end = start + chrono::Duration::seconds(60);
+        let long_event = aw_models::Event::new(
+            start,
+            chrono::Duration::seconds(30),
+            serde_json::json!({"app": "Code", "title": "main.rs"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let short_event = aw_models::Event::new(
+            start + chrono::Duration::seconds(50),
+            chrono::Duration::seconds(3),
+            serde_json::json!({"app": "Code", "title": "short.rs"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let afk_event = aw_models::Event::new(
+            start,
+            chrono::Duration::seconds(10),
+            serde_json::json!({"status": "not-afk"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let mut state = State::default();
+        state.duration_index = 2; // minimum 5 s hides the 3 s event
+        state.filter_afk = true; // display clips the long event to 10 s
+        state.range_events_start = Some(start);
+        state.range_events_end = Some(range_end);
+        state
+            .range_events_by_bucket
+            .insert(window_id.into(), vec![long_event, short_event]);
+        state
+            .range_events_by_bucket
+            .insert(afk_id.into(), vec![afk_event]);
+
+        let (rows, _, _, _) = collect_rows(&core, &state, start, range_end);
+        let window_row = rows.iter().find(|row| row.id == window_id).unwrap();
+        assert_eq!(window_row.events.len(), 1);
+        assert_eq!(window_row.events[0].event.duration.num_seconds(), 10);
+        assert_eq!(
+            window_row.coverage,
+            vec![
+                (start, start + chrono::Duration::seconds(30)),
+                (
+                    start + chrono::Duration::seconds(50),
+                    start + chrono::Duration::seconds(53)
+                )
+            ]
+        );
     }
 
     #[test]

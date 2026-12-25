@@ -2435,7 +2435,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         state.selected_saved_query_id.clone(),
                         t,
                         |s: &mut AppState, id, _tx| {
-                            let id = id.unwrap_or("");
+                            let Some(id) = id else {
+                                return;
+                            };
                             s.pages.query.selected_saved_query_id = id.to_string();
                             if !id.is_empty() {
                                 load_selected_query(s);

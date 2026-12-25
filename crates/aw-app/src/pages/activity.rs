@@ -3039,9 +3039,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let share_note = |seconds: f64| -> Option<String> {
         if active_seconds > 0.0 && seconds > 0.0 {
-            Some(format!(
-                "{:.0}% active",
-                (seconds / active_seconds * 100.0).min(100.0)
+            let percent = format!("{:.0}", (seconds / active_seconds * 100.0).min(100.0));
+            Some(crate::i18n::interpolate(
+                crate::i18n::tr(&locale, "activity.shareActive"),
+                &[("percent", &percent)],
             ))
         } else {
             None

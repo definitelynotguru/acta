@@ -559,10 +559,8 @@ fn sidebar_nav(
         .gap(15.0)
         .px(10.0)
         .pt(13.0)
-        .pb(8.0);
-    if drawer {
-        nav = nav.scroll(ScrollSpec::default());
-    }
+        .pb(8.0)
+        .scroll(ScrollSpec::default());
     for group in sidebar_groups(s, locale, t, k, layer, drawer) {
         nav = nav.child(group);
     }
@@ -790,6 +788,24 @@ fn push_modal_overlays(s: &AppState, t: AwTheme, overlays: &mut Vec<El>) {
     }
 }
 
+fn push_popup_menu_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El>) {
+    let Some(request) = s.popup_menu_request.as_ref() else {
+        return;
+    };
+    if !request.is_open() {
+        return;
+    }
+    let _ = Menu::from_popup_menu(
+        "app-popup-menu",
+        request.clone(),
+        |s: &mut AppState, picked, tx: &mut Tx| {
+            s.popup_menu_request = None;
+            tx.resolve_popup_menu(picked);
+        },
+    )
+    .build(k, overlays);
+}
+
 pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = shell_locale(s);
     let content = ui::instant_motion(crate::pages::view(s, cx, t));
@@ -856,6 +872,7 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     frame = frame.child(main_col);
     push_modal_overlays(s, t, &mut overlays);
+    push_popup_menu_overlay(s, &kit, &mut overlays);
     let root = rune_kit::root(frame, overlays);
     if crate::theme::active_reduced_motion() {
         root.instant_changes().instant_entrances()

@@ -78,7 +78,12 @@ pub struct AppState {
     /// deliberately one-shot so later manual navigation back to Home is not
     /// overridden by a saved preference.
     pub landing_applied: bool,
+    pub popup_menu_request: Option<rune::PopupMenuRequest>,
     pub updater: updater_ui::UpdaterState,
+}
+
+pub fn set_popup_menu_request(s: &mut AppState, request: rune::PopupMenuRequest, _tx: &mut Tx) {
+    s.popup_menu_request = Some(request);
 }
 
 pub(crate) fn category_navigation_guard_needed(from: &Route, to: &Route, dirty: bool) -> bool {
@@ -142,6 +147,7 @@ impl AppState {
             embedded_server: None,
             visible_clock_slot: -1,
             landing_applied: false,
+            popup_menu_request: None,
             updater: updater_ui::UpdaterState::default(),
         }
     }

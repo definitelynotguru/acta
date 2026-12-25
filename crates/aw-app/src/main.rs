@@ -928,6 +928,7 @@ fn main() {
         .on_quit_request(aw_app::category_quit_request)
         .on_focus(aw_app::window_focus_changed)
         .on_visibility(aw_app::window_visibility_changed)
+        .on_popup_menu(aw_app::set_popup_menu_request)
         .settle_ready(std::time::Duration::from_secs(5), |s| {
             !aw_app::async_work_busy(s)
         });
