@@ -23,6 +23,7 @@ pub mod shell_logging;
 pub mod shell_notifications;
 pub mod sync_integration;
 pub mod theme;
+pub mod ui;
 pub mod updater;
 pub mod updater_install;
 pub mod updater_runtime;
@@ -38,8 +39,18 @@ use crate::theme::theme;
 
 pub const REFRESH_SECONDS: f64 = 10.0;
 
-static VARELA_ROUND: &[u8] = include_bytes!("../assets/varela-round-latin-400.woff2");
-static APP_FONTS: &[&[u8]] = &[VARELA_ROUND];
+static NEWSREADER_400: &[u8] = include_bytes!("../assets/fonts/newsreader-400.woff2");
+static NEWSREADER_500: &[u8] = include_bytes!("../assets/fonts/newsreader-500.woff2");
+static PLEX_SANS_400: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-400.woff2");
+static PLEX_SANS_500: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-500.woff2");
+static PLEX_SANS_600: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-600.woff2");
+static APP_FONTS: &[&[u8]] = &[
+    NEWSREADER_400,
+    NEWSREADER_500,
+    PLEX_SANS_400,
+    PLEX_SANS_500,
+    PLEX_SANS_600,
+];
 
 pub struct AppState {
     pub server_url: String,
@@ -1191,11 +1202,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let text_size = crate::pages::settings::categories::effective_f64(s, "textSize", 100.0);
     crate::theme::awtype::set_root_text_scale(text_size_scale(text_size));
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
-    let shell = shell::shell(
-        s,
-        cx,
-        theme(resolved_theme_dark(&setting, cx.system_dark())),
-    );
+    let resolved_dark = resolved_theme_dark(&setting, cx.system_dark());
+    crate::theme::set_active_dark(resolved_dark);
+    let shell = shell::shell(s, cx, theme(resolved_dark));
     let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
     let locale = resolve_locale(&configured, crate::i18n::detect_system_locale());
     if crate::i18n::is_rtl_locale(&locale) {
@@ -1335,7 +1344,7 @@ pub fn spec() -> AppSpec<AppState> {
         ],
         fonts: APP_FONTS,
         families: (
-            "System Font, .SF NS, .AppleSystemUIFont, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, sans-serif",
+            "IBM Plex Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, Noto Sans, Noto Color Emoji, sans-serif",
             "ui-monospace",
         ),
         setup: Some(|s: &mut AppState, waker| {
