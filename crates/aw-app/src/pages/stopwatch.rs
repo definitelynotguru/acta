@@ -16,7 +16,8 @@ use crate::api::client_for;
 use crate::model::event_seconds;
 use crate::pages::buckets::util;
 use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
-use crate::shell::{page_card, page_title, section_title};
+use crate::shell::{page_card, section_title};
+use crate::ui;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
@@ -855,7 +856,7 @@ fn start_edit_mutation(
 }
 
 fn large_label_input(edit: &TextEdit, placeholder: &'static str, t: AwTheme) -> El {
-    text_input(edit, rune::tok::TextStyle::new(20.0, 400.0).lh(30.0))
+    text_input(edit, rune::tok::TextStyle::new(16.0, 400.0).lh(24.0))
         .color(t.text)
         .key("stopwatch-label-input")
         .role("textbox")
@@ -865,39 +866,43 @@ fn large_label_input(edit: &TextEdit, placeholder: &'static str, t: AwTheme) -> 
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .h(48.0)
-        .px(16.0)
+        .h(44.0)
+        .px(12.0)
         .py(8.0)
         .fill(t.surface)
         .border(1.0, t.border)
-        .radius(4.8)
+        .radius(ui::RADIUS_CONTROL)
+        .focus_ring(2.0, 2.0, t.primary)
         .on_edit(|s: &mut AppState| &mut s.pages.stopwatch.label)
 }
 
-fn large_start_button(label: impl Into<String>, fill: Color) -> El {
+fn large_start_button(label: impl Into<String>, fill: Color, t: AwTheme) -> El {
     let label = label.into();
+    let _ = fill;
     el().key("stopwatch-start")
         .role("button")
         .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(48.0)
-        .px(16.0)
+        .h(44.0)
+        .px(14.0)
         .center()
-        .radius(4.8)
-        .fill(fill)
-        .hover_fill(rgb(33, 136, 56))
-        .border(1.0, fill)
+        .radius(ui::RADIUS_CONTROL)
+        .fill(t.primary)
+        .hover_fill(t.primary.alpha(0.9))
+        .press_fill(t.primary.alpha(0.82))
+        .border(1.0, t.primary)
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
         .child(
             row()
                 .center_y()
-                .child(icon(&PLAY_ICON, 16.0).color(Color::WHITE))
-                .child(el().w(10.0))
+                .gap(8.0)
+                .child(icon(&PLAY_ICON, 13.0).color(t.on_selection))
                 .child(
                     text(label)
-                        .font(rune::tok::TextStyle::new(20.0, 400.0).lh(30.0))
-                        .color(Color::WHITE),
+                        .font(type_::control())
+                        .color(t.on_selection),
                 ),
         )
         .focus_on_press()
@@ -918,19 +923,22 @@ fn small_outline_icon_button(
         .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(31.0)
+        .h(28.0)
         .px(8.0)
         .center()
-        .radius(3.2)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(1.0, color)
+        .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
+        .border(1.0, t.border)
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
         .child(
             row()
                 .center_y()
-                .child(icon(glyph, 16.0).color(color))
-                .child(el().w(4.0))
-                .child(text(label).font(type_::label()).color(color)),
+                .gap(5.0)
+                .child(icon(glyph, 12.0).color(t.text_muted))
+                .child(text(label).font(type_::tab()).color(t.text_muted)),
         )
         .focus_on_press()
         .press_on_return()
@@ -998,9 +1006,9 @@ fn timer_row(
         .w_full()
         .center_y()
         .py(8.0)
-        .px(12.0)
+        .px(8.0)
         .hover_fill(t.surface_muted)
-        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(238, 238, 238))
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
         .child(
             row()
                 .grow(1.0)
@@ -1010,16 +1018,13 @@ fn timer_row(
                 .mr(8.0)
                 .child(
                     text(label)
-                        .font(rune::tok::TextStyle {
-                            weight: 700.0,
-                            ..type_::body()
-                        })
+                        .font(type_::strong())
                         .color(t.text)
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(text(" | ").font(type_::body()).color(t.text_muted))
+                .child(text(" | ").font(type_::body()).color(t.quiet))
                 .child(time_el.shrink().min_w(0.0).truncate()),
         )
         .child(
@@ -1535,32 +1540,36 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     )
     .on_submit(|s: &mut AppState, _tx: &mut Tx| start_from_input(s));
 
+    let about = icon(&ui::icons::INFO, 16.0)
+        .color(t.quiet)
+        .role("button")
+        .label(crate::i18n::tr(&locale, "stopwatch.aboutTitle"))
+        .help(crate::i18n::tr(&locale, "stopwatch.aboutBody"))
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .focus_ring(2.0, 2.0, t.primary);
     let mut page = page_card("page-stopwatch", t)
-        .child(
-            row()
-                .center_y()
-                .gap(7.0)
-                .child(page_title(crate::i18n::tr(&locale, "stopwatch.title"), t))
-                .child(
-                    icon(&QUESTION_CIRCLE_ICON, 16.0)
-                        .color(t.text_muted)
-                        .role("button")
-                        .label(crate::i18n::tr(&locale, "stopwatch.aboutTitle"))
-                        .help(crate::i18n::tr(&locale, "stopwatch.aboutBody")),
-                ),
-        )
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "stopwatch.title"),
+            None,
+            about,
+            t,
+        ))
         .child(
             row()
                 .w_full()
-                .mt(16.0)
+                .mt(14.0)
                 .center_y()
+                .gap(8.0)
                 .child(label_input)
                 .child(large_start_button(
                     crate::i18n::tr(&locale, "stopwatch.start"),
-                    t.success,
+                    t.primary,
+                    t,
                 )),
-        )
-        .child(crate::shell::divider(t).mt(16.0).mb(16.0));
+        );
 
     if !error.is_empty() {
         page = page.child(alert("danger", error, t)).child(outline_button(
@@ -1580,7 +1589,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .color(t.text_muted),
         );
     } else {
-        page = page.child(section_title(crate::i18n::tr(&locale, "stopwatch.running"), t).mt(6.0));
+        page = page.child(section_title(crate::i18n::tr(&locale, "stopwatch.running"), t).mt(20.0));
         if running.is_empty() {
             page = page.child(
                 text(crate::i18n::tr(&locale, "stopwatch.noRunning"))
@@ -1630,7 +1639,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .push(event);
             }
             for (date, day_events) in grouped.iter().rev() {
-                page = page.child(text(date).font(type_::h5()).color(t.text).mt(12.0).mb(4.0));
+                page = page.child(text(date).font(type_::label()).color(t.quiet).mt(12.0).mb(4.0));
                 for event in day_events {
                     let live = live_for(state, event.id);
                     page = page.child(timer_row(event.clone(), now, live, &locale, t));

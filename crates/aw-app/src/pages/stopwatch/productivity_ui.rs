@@ -8,6 +8,7 @@ use rune::{
 };
 
 use crate::AppState;
+use crate::ui;
 use crate::theme::AwTheme;
 
 /// Font Awesome's sync glyph used by upstream report-generation buttons.
@@ -184,18 +185,20 @@ pub fn outline_button(
         } else {
             Cursor::Default
         })
-        .h(30.0)
+        .h(32.0)
         .px(10.0)
         .center()
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
         .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
         .border(1.0, if enabled { t.border } else { t.border_light })
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
         .child(
             text(label)
-                .font(type_::label())
-                .color(if enabled { t.text } else { t.text_muted }),
+                .font(type_::tab())
+                .color(if enabled { t.text_muted } else { t.quiet }),
         );
     if enabled {
         e = e.focus_on_press().press_on_return().on_press(on_press);
@@ -342,22 +345,26 @@ pub fn save_text_file_localized(
     });
 }
 
-pub fn alert(kind: &str, message: impl Into<String>, _t: AwTheme) -> El {
-    let (bg, border, fg) = match kind {
-        "danger" => (rgb(248, 215, 218), rgb(245, 198, 203), rgb(114, 28, 36)),
-        "info" => (rgb(209, 236, 241), rgb(190, 229, 235), rgb(12, 84, 96)),
-        _ => (rgb(255, 243, 205), rgb(255, 238, 186), rgb(133, 100, 4)),
+pub fn alert(kind: &str, message: impl Into<String>, t: AwTheme) -> El {
+    let (fg, glyph) = match kind {
+        "danger" => (t.danger, &ui::icons::ERROR),
+        "info" => (t.primary, &ui::icons::INFO),
+        _ => (t.warning, &ui::icons::WARNING),
     };
     let message = message.into();
-    el().key(format!("alert-{message}"))
+    row()
+        .key(format!("alert-{message}"))
         .w_full()
-        .px(20.0)
-        .py(12.0)
-        .radius(4.0)
-        .fill(bg)
-        .border(1.0, border)
-        .border_layout()
-        .child(text(message).font(type_::body()).color(fg).w_full().wrap())
+        .items_start()
+        .gap(8.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(ui::RADIUS_OVERLAY)
+        .fill(fg.alpha(0.10))
+        .border(1.0, fg.alpha(0.35))
+        .border_sides([0.0, 0.0, 0.0, 3.0], fg)
+        .child(icon(glyph, 15.0).color(fg).mt(1.0))
+        .child(text(message).font(type_::body()).color(fg).wrap().grow(1.0))
         .mb(16.0)
 }
 
