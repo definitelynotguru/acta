@@ -368,7 +368,7 @@ pub mod awtype {
 
     use rune::tok::{Family, TextStyle};
 
-    const SERIF: Family = Family::Named("Newsreader, Georgia, Times New Roman, serif");
+    const SERIF: Family = Family::Named("Newsreader 16pt 16pt, Newsreader, Georgia, Times New Roman, serif");
     const SANS: Family = Family::Named(
         "IBM Plex Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, Noto Sans, sans-serif",
     );

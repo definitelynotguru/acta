@@ -41,12 +41,14 @@ pub const REFRESH_SECONDS: f64 = 10.0;
 
 static NEWSREADER_400: &[u8] = include_bytes!("../assets/fonts/newsreader-400.woff2");
 static NEWSREADER_500: &[u8] = include_bytes!("../assets/fonts/newsreader-500.woff2");
+static NEWSREADER_400_ITALIC: &[u8] = include_bytes!("../assets/fonts/newsreader-400-italic.woff2");
 static PLEX_SANS_400: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-400.woff2");
 static PLEX_SANS_500: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-500.woff2");
 static PLEX_SANS_600: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-600.woff2");
 static APP_FONTS: &[&[u8]] = &[
     NEWSREADER_400,
     NEWSREADER_500,
+    NEWSREADER_400_ITALIC,
     PLEX_SANS_400,
     PLEX_SANS_500,
     PLEX_SANS_600,
