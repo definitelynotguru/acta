@@ -18,11 +18,13 @@ fi
 
 # The app resolves its palette and locale from server settings; sync the server
 # before each shot so dark captures cannot inherit the previous light setting.
-set_theme() {
-  curl -fsS -X POST -H 'Content-Type: application/json' -d "\"$1\"" \
-    "$server/api/0/settings/theme" >/dev/null
+set_setting() {
+  curl -fsS -X POST -H 'Content-Type: application/json' -d "\"$2\"" \
+    "$server/api/0/settings/$1" >/dev/null
 }
-trap 'set_theme light || true' EXIT
+set_theme() { set_setting theme "$1"; }
+set_locale() { set_setting locale "$1"; }
+trap 'set_theme light || true; set_locale en || true' EXIT
 
 capture() {
   local name="$1" scene="$2" theme="$3" size="$4" extra="${5:-}"
@@ -47,6 +49,12 @@ capture sizes/timeline-24h-900x650 timeline light 900x650 "--script tools/ledger
 capture sizes/trends-900x650 trends light 900x650
 capture sizes/activity-1600x1000 activity light 1600x1000
 capture sizes/trends-1600x1000 trends light 1600x1000
+set_locale de
+capture locale/activity-de activity light 1280x900
+capture locale/activity-de-900x650 activity light 900x650
+capture locale/trends-de trends light 1280x900
+set_locale en
+LEDGER_REDUCED_MOTION=1 capture motion/activity-reduced-motion activity light 1280x900
 for scene in home buckets bucket-detail report query alerts timespiral settings settings-builder category-builder stopwatch work-report billing ai-summary search graph dev not-found loading error; do
   capture "scenes/$scene" "$scene" light 1280x900
 done
