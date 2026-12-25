@@ -501,6 +501,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .unwrap_or_default();
     let rows = state.rows.borrow().clone();
     let error = state.error.borrow().clone();
+    let has_error = !error.is_empty();
     let loading = *state.loading.borrow();
     let total_duration = *state.total_duration.borrow();
     let period_label = state
@@ -788,6 +789,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     if !error.is_empty() {
         page = page.child(row().w_full().mt(12.0).child(alert("danger", error, t)));
+    }
+    if rows.is_empty() && !loading && !has_error {
+        page = page.child(ui::empty_state(
+            "billing-empty",
+            crate::i18n::tr(&locale, "ui.billing.empty"),
+            None,
+            t,
+        ));
     }
     if !rows.is_empty() && !loading {
         page = page.child(col().w_full().mt(14.0).gap(0.0).child(ui::stat_strip(

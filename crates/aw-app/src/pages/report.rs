@@ -2172,6 +2172,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let events = state.result.borrow().clone();
     let event_values = report_event_values(&events);
     let error = state.error.borrow().clone();
+    let has_error = !error.is_empty();
     let query_ms = *state.query_ms.borrow();
     let export_json = report_events_json(&events);
     let export_csv = report_csv(&events);
@@ -2513,6 +2514,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .color(t.text_muted),
                 ),
         );
+    } else if query_ms.is_none() && !has_error {
+        page = page.child(ui::empty_state(
+            "report-empty",
+            crate::i18n::tr(&locale, "report.empty"),
+            None,
+            t,
+        ));
     }
 
     // Vue uses `v-if="events != null"`: a successful empty array is still a

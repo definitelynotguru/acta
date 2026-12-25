@@ -415,6 +415,10 @@ fn upstream_date_label(date: DateTime<Utc>) -> String {
     )
 }
 
+fn afk_arc_color(t: AwTheme) -> rune::Color {
+    t.quiet.alpha(0.45)
+}
+
 fn timespiral_shape(
     events: &[Event],
     width: f32,
@@ -478,7 +482,7 @@ fn timespiral_shape(
         let color = if data_string(event, "status") == Some("not-afk") {
             t.primary.alpha(0.82)
         } else {
-            t.border.alpha(0.9)
+            afk_arc_color(t)
         };
         let path = ring_segment(
             cx,
@@ -856,7 +860,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .w_full()
                         .center_y()
                         .gap(8.0)
-                        .child(ui::stipple_swatch(10.0, t))
+                        .child(el().size(9.0, 9.0).fill(afk_arc_color(t)))
                         .child(
                             text(crate::i18n::tr(&locale, "timespiral.afk"))
                                 .font(type_::label())

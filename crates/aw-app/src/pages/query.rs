@@ -901,12 +901,23 @@ fn event_list(
     // Upstream's collapsed list is 25em high; expanding it removes the fixed
     // height and lets the page, not the list viewport, scroll.
     let mut list_viewport = col().key("query-event-list-scroll").w_full();
-    if state.event_list_expanded {
+    if total == 0 {
+        list_viewport = list_viewport.child(ui::empty_state(
+            "query-events-empty",
+            crate::i18n::tr(locale, "ui.query.noEvents"),
+            None,
+            t,
+        ));
+    } else if state.event_list_expanded {
         list_viewport = list_viewport.scroll_x();
     } else {
         list_viewport = list_viewport.h(400.0).scroll_xy();
     }
-    let mut body = col().w_full().child(list_viewport.child(list));
+    let mut body = if total == 0 {
+        col().w_full().child(list_viewport)
+    } else {
+        col().w_full().child(list_viewport.child(list))
+    };
     if total > shown {
         let count = (total - shown).min(100).to_string();
         let show_more = crate::i18n::interpolate(

@@ -323,7 +323,7 @@ pub fn page_header(
     controls: El,
     t: AwTheme,
 ) -> El {
-    let mut heading = col().gap(4.0).child(
+    let mut heading = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(
         text(title.into())
             .font(type_::display())
             .color(t.text)

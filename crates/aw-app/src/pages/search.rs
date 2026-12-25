@@ -908,6 +908,18 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
 
+    if state.events.is_none()
+        && state.browser_events.is_none()
+        && !state.searching
+        && state.error.is_empty()
+    {
+        root = root.child(ui::empty_state(
+            "search-initial",
+            crate::i18n::tr(&locale, "search.initialHint"),
+            None,
+            t,
+        ));
+    }
     if state.searching {
         root = root.child(
             row()
