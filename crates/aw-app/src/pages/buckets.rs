@@ -12,9 +12,9 @@ use rune_kit::Spinner;
 
 use crate::AppState;
 use crate::routes::Route;
-use crate::shell::{page_card, page_title, section_title};
-use crate::ui;
+use crate::shell::{page_card, section_title};
 use crate::theme::AwTheme;
+use crate::ui;
 
 use util::{compact_relative_time, friendly_time, is_recent, sorted_buckets};
 
@@ -1015,13 +1015,11 @@ fn device_card(
                     .color(t.text),
             )
             .children(if is_current {
-                vec![
-                    ui::badge(
-                        crate::i18n::tr(&locale, "buckets.thisDevice"),
-                        ui::NoticeTone::Info,
-                        t,
-                    ),
-                ]
+                vec![ui::badge(
+                    crate::i18n::tr(&locale, "buckets.thisDevice"),
+                    ui::NoticeTone::Info,
+                    t,
+                )]
             } else {
                 vec![]
             }),
@@ -1246,11 +1244,7 @@ fn device_card(
                 .border(1.0, t.warning.alpha(0.35))
                 .border_layout()
                 .child(icon(&ui::icons::WARNING, 13.0).color(t.warning))
-                .child(
-                    text(msg)
-                        .font(type_::label())
-                        .color(t.warning),
-                ),
+                .child(text(msg).font(type_::label()).color(t.warning)),
         );
     }
 
@@ -1266,11 +1260,7 @@ fn bucket_row(s: &AppState, bucket: &Bucket, compact: bool, t: AwTheme) -> El {
     let (updated_text, updated_color) = match bucket_last_updated(bucket) {
         Some(ts) => (
             compact_relative_time(ts, &locale, compact),
-            if is_recent(ts) {
-                t.success
-            } else {
-                t.quiet
-            },
+            if is_recent(ts) { t.success } else { t.quiet },
         ),
         None => (
             crate::i18n::tr(&locale, "buckets.noEvents").to_string(),
@@ -1763,50 +1753,54 @@ fn alert(
 }
 
 fn modal_frame(title: String, t: AwTheme, body: El, buttons: El) -> El {
-    el().key("modal-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(t.scrim)
-        .center()
-        .child(
+    ui::modal_scrim_motion(
+        el().key("modal-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+    )
+    .fill(t.scrim)
+    .center()
+    .child(
+        ui::modal_motion(
             col()
                 .key("modal-dialog")
-                .modal(true, |s: &mut AppState| close_delete_modals(s))
-                .role("dialog")
-                .label(title.clone())
-                .w(500.0)
-                .radius(ui::RADIUS_OVERLAY)
-                .fill(t.surface)
-                .border(1.0, t.border)
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .px(16.0)
-                        .py(12.0)
-                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                        .child(text(title).font(type_::section()).color(t.text))
-                        .child(
-                            el().key("modal-close")
-                                .role("button")
-                                .label("Close")
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .cursor(Cursor::Pointer)
-                                .size(28.0, 28.0)
-                                .center()
-                                .radius(ui::RADIUS_CONTROL)
-                                .hover_fill(t.surface_muted)
-                                .focus_ring(2.0, 2.0, t.primary)
-                                .child(icon(&ui::icons::CLOSE, 14.0).color(t.text_muted))
-                                .on_press(|s: &mut AppState, _tx: &mut Tx| close_delete_modals(s)),
-                        ),
-                )
-                .child(body)
-                .child(hairline(t.border_light).w_full())
-                .child(buttons),
+                .modal(true, |s: &mut AppState| close_delete_modals(s)),
         )
+        .role("dialog")
+        .label(title.clone())
+        .w(500.0)
+        .radius(ui::RADIUS_OVERLAY)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .px(16.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(text(title).font(type_::section()).color(t.text))
+                .child(
+                    el().key("modal-close")
+                        .role("button")
+                        .label("Close")
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .cursor(Cursor::Pointer)
+                        .size(28.0, 28.0)
+                        .center()
+                        .radius(ui::RADIUS_CONTROL)
+                        .hover_fill(t.surface_muted)
+                        .focus_ring(2.0, 2.0, t.primary)
+                        .child(icon(&ui::icons::CLOSE, 14.0).color(t.text_muted))
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| close_delete_modals(s)),
+                ),
+        )
+        .child(body)
+        .child(hairline(t.border_light).w_full())
+        .child(buttons),
+    )
 }
 
 fn modal_button(
@@ -1832,7 +1826,14 @@ fn modal_button(
         .center_y()
         .radius(ui::RADIUS_CONTROL)
         .fill(fill.unwrap_or(t.surface))
-        .border(1.0, if fill.is_some() { fill.unwrap() } else { t.border })
+        .border(
+            1.0,
+            if fill.is_some() {
+                fill.unwrap()
+            } else {
+                t.border
+            },
+        )
         .opacity(if enabled { 1.0 } else { 0.5 })
         .child(text(label).font(type_::control()).color(if !enabled {
             t.text_muted
@@ -2932,11 +2933,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .center_y()
                                 .fill(t.surface_muted)
                                 .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
-                                .child(
-                                    text("Browse")
-                                        .font(type_::control())
-                                        .color(t.text_muted),
-                                ),
+                                .child(text("Browse").font(type_::control()).color(t.text_muted)),
                         ),
                 )
                 .on_press(move |_s: &mut AppState, tx: &mut Tx| {

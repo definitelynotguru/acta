@@ -1,6 +1,4 @@
-use rune::{
-    Cursor, Cx, El, Icon, ScrollSpec, Tx, col, el, hairline, icon, row, spacer, text,
-};
+use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, hairline, icon, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 use crate::routes::{Route, SettingsGroup};
@@ -136,16 +134,18 @@ fn nav_row(
         } else {
             rune::Color::TRANSPARENT
         })
-        .hover_fill(if active { t.primary.alpha(0.9) } else { t.recess })
-        .press_fill(if active { t.primary.alpha(0.82) } else { t.recess })
+        .hover_fill(if active {
+            t.primary.alpha(0.9)
+        } else {
+            t.recess
+        })
+        .press_fill(if active {
+            t.primary.alpha(0.82)
+        } else {
+            t.recess
+        })
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            icon(glyph, 16.0).color(if active {
-                t.on_selection
-            } else {
-                t.text_muted
-            }),
-        )
+        .child(icon(glyph, 16.0).color(if active { t.on_selection } else { t.text_muted }))
         .child(
             text(label)
                 .font(type_::nav())
@@ -214,28 +214,28 @@ fn activity_menu(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Ve
         } else {
             rune::Color::TRANSPARENT
         })
-        .hover_fill(if active { t.primary.alpha(0.9) } else { t.recess })
+        .hover_fill(if active {
+            t.primary.alpha(0.9)
+        } else {
+            t.recess
+        })
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            icon(&icons::ACTIVITY, 16.0).color(if active {
-                t.on_selection
-            } else {
-                t.text_muted
-            }),
-        )
+        .child(icon(&icons::ACTIVITY, 16.0).color(if active {
+            t.on_selection
+        } else {
+            t.text_muted
+        }))
         .child(
             text(label.clone())
                 .font(type_::nav())
                 .color(if active { t.on_selection } else { t.text_muted })
                 .grow(1.0),
         )
-        .child(
-            icon(&icons::CHEVRON_DOWN, 12.0).color(if active {
-                t.on_selection
-            } else {
-                t.quiet
-            }),
-        )
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(if active {
+            t.on_selection
+        } else {
+            t.quiet
+        }))
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.open_nav_menu = if open { None } else { Some(KEY.to_string()) };
         });
@@ -282,11 +282,7 @@ fn sidebar_groups(
     let devmode = crate::pages::settings::categories::effective_bool(s, "devmode", false);
     let gated = dev_tools_visible(devmode);
     let item_key = |base: &'static str, drawer_key: &'static str| {
-        if drawer {
-            drawer_key
-        } else {
-            base
-        }
+        if drawer { drawer_key } else { base }
     };
     let route = &s.route;
 
@@ -450,11 +446,7 @@ fn brand_button(t: AwTheme) -> El {
         .pb(10.0)
         .focus_ring(2.0, -2.0, t.primary)
         .child(ui::acta_mark(t, 24.0))
-        .child(
-            text("Acta")
-                .font(type_::brand())
-                .color(t.brand_text),
-        )
+        .child(text("Acta").font(type_::brand()).color(t.brand_text))
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             // Brand navigation re-reads the cached landing preference.
             s.set_route(crate::cached_landing_route());
@@ -474,7 +466,10 @@ fn status_lines(s: &AppState, locale: &str, t: AwTheme) -> Vec<El> {
                 core.server_version
             ),
         ),
-        crate::model::Load::Loading => (t.quiet, localized_shell_label(locale, "nav.loading").to_string()),
+        crate::model::Load::Loading => (
+            t.quiet,
+            localized_shell_label(locale, "nav.loading").to_string(),
+        ),
         crate::model::Load::Error(error) => (t.danger, format!("Error: {error}")),
     };
     out.push(
@@ -543,9 +538,20 @@ fn scope_line(s: &AppState, t: AwTheme) -> El {
         )
 }
 
-fn sidebar_nav(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut Vec<El>, drawer: bool) -> El {
+fn sidebar_nav(
+    s: &AppState,
+    locale: &str,
+    t: AwTheme,
+    k: &Kit,
+    layer: &mut Vec<El>,
+    drawer: bool,
+) -> El {
     let mut nav = col()
-        .key(if drawer { "nav-drawer-items" } else { "sidebar-nav" })
+        .key(if drawer {
+            "nav-drawer-items"
+        } else {
+            "sidebar-nav"
+        })
         .w_full()
         .grow(1.0)
         .shrink()
@@ -598,10 +604,16 @@ fn desktop_sidebar(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut 
 }
 
 fn mobile_nav_toggle(t: AwTheme) -> El {
-    icon_button_styled(t, "nav-drawer-toggle", &icons::MENU, "Toggle navigation", |s, _| {
-        s.nav_drawer_open = !s.nav_drawer_open;
-        s.open_nav_menu = None;
-    })
+    icon_button_styled(
+        t,
+        "nav-drawer-toggle",
+        &icons::MENU,
+        "Toggle navigation",
+        |s, _| {
+            s.nav_drawer_open = !s.nav_drawer_open;
+            s.open_nav_menu = None;
+        },
+    )
 }
 
 fn icon_button_styled(
@@ -690,10 +702,16 @@ fn nav_drawer_overlay(
             .center_y()
             .child(brand_button(t))
             .child(
-                icon_button_styled(t, "nav-drawer-close", &icons::CLOSE, "Close navigation", |s, _| {
-                    s.nav_drawer_open = false;
-                    s.open_nav_menu = None;
-                })
+                icon_button_styled(
+                    t,
+                    "nav-drawer-close",
+                    &icons::CLOSE,
+                    "Close navigation",
+                    |s, _| {
+                        s.nav_drawer_open = false;
+                        s.open_nav_menu = None;
+                    },
+                )
                 .mr(12.0),
             ),
     );
@@ -702,15 +720,17 @@ fn nav_drawer_overlay(
     panel = panel.child(sidebar_foot(s, locale, t));
 
     Some(
-        row()
-            .key("nav-drawer-backdrop")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .w_full()
-            .h_full()
-            .fill(t.scrim)
-            .child(panel)
-            // Keep presses inside the panel from falling through to the backdrop.
-            .on_press(|_s: &mut AppState, _tx: &mut Tx| {}),
+        ui::drawer_scrim_motion(
+            row()
+                .key("nav-drawer-backdrop")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .w_full()
+                .h_full()
+                .fill(t.scrim)
+                .child(ui::drawer_motion(panel)),
+        )
+        // Keep presses inside the panel from falling through to the backdrop.
+        .on_press(|_s: &mut AppState, _tx: &mut Tx| {}),
     )
 }
 
@@ -772,7 +792,7 @@ fn push_modal_overlays(s: &AppState, t: AwTheme, overlays: &mut Vec<El>) {
 
 pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = shell_locale(s);
-    let content = crate::pages::view(s, cx, t);
+    let content = ui::instant_motion(crate::pages::view(s, cx, t));
     let mut overlays = Vec::new();
     let kit = nav_kit(t);
     let window_width = cx.window_size().0;
@@ -820,11 +840,7 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     main_col = main_col.child(main_scroll);
 
-    let mut frame = row()
-        .key("app-shell")
-        .w_full()
-        .h_full()
-        .fill(t.background);
+    let mut frame = row().key("app-shell").w_full().h_full().fill(t.background);
     if narrow {
         if s.nav_drawer_open {
             let mut menu_layer = Vec::new();

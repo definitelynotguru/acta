@@ -5,10 +5,9 @@ use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
 use rune::tok::TextStyle;
-use rune::{Align, Color, Cursor, El, Icon, Shape, Tx, canvas, col, el, hairline, icon, row, text};
+use rune::{Align, Color, Cursor, El, Icon, Shape, Tx, canvas, col, el, icon, row, text};
 
 use crate::AppState;
-use crate::model::format_duration;
 use crate::theme::AwTheme;
 use crate::ui;
 
@@ -124,33 +123,32 @@ pub fn category_tree(
     for node in nodes {
         list = render_node(list, node, 0, total, show_percent, expanded, locale, t);
     }
-    list.child(ui::soft_rule(t).mt(12.0))
-        .child(
-            row()
-                .key("cat-tree-show-percent")
-                .role("checkbox")
-                .label(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
-                .checked(show_percent)
-                .gap(8.0)
-                .mt(12.0)
-                .py(4.0)
-                .center_y()
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .focus_ring(2.0, 2.0, t.primary)
-                .radius(2.0)
-                .child(checkbox(show_percent, t))
-                .child(
-                    text(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
-                        .font(type_::body())
-                        .color(t.text),
-                )
-                .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                    s.pages.activity.show_percent = !s.pages.activity.show_percent;
-                }),
-        )
+    list.child(ui::soft_rule(t).mt(12.0)).child(
+        row()
+            .key("cat-tree-show-percent")
+            .role("checkbox")
+            .label(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
+            .checked(show_percent)
+            .gap(8.0)
+            .mt(12.0)
+            .py(4.0)
+            .center_y()
+            .focusable(true)
+            .focus_on_press()
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .focus_ring(2.0, 2.0, t.primary)
+            .radius(2.0)
+            .child(checkbox(show_percent, t))
+            .child(
+                text(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
+                    .font(type_::body())
+                    .color(t.text),
+            )
+            .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                s.pages.activity.show_percent = !s.pages.activity.show_percent;
+            }),
+    )
 }
 
 fn render_node(
@@ -173,12 +171,7 @@ fn render_node(
     };
     let key = format!("cat-tree-{path_key}");
     let display_name = super::categorize::category_segment_label(locale, &node.name);
-    let mut label = row()
-        .items_start()
-        .gap(6.0)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
+    let mut label = row().items_start().gap(6.0).grow(1.0).shrink().min_w(0.0);
     if has_children {
         label = label.child(
             icon(
@@ -194,9 +187,8 @@ fn render_node(
         );
     } else {
         label = label.child(
-            el().w(12.0).child(
-                el().size(4.0, 4.0).fill(t.quiet).mt(7.0).ml(4.0),
-            ),
+            el().w(12.0)
+                .child(el().size(4.0, 4.0).fill(t.quiet).mt(7.0).ml(4.0)),
         );
     }
     label = label.child(
@@ -527,7 +519,11 @@ pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwThe
                 .absolute(label.x, label.y),
         );
     }
-    col().key("cat-sunburst").w_full().items_center().child(chart)
+    col()
+        .key("cat-sunburst")
+        .w_full()
+        .items_center()
+        .child(chart)
 }
 
 #[cfg(test)]
@@ -562,7 +558,16 @@ mod tests {
             }],
         }];
         let mut labels = Vec::new();
-        collect_sunburst_labels(&nodes, 60.0, 1, 3, -90.0, &[], crate::theme::rgb(204, 204, 204), &mut labels);
+        collect_sunburst_labels(
+            &nodes,
+            60.0,
+            1,
+            3,
+            -90.0,
+            &[],
+            crate::theme::rgb(204, 204, 204),
+            &mut labels,
+        );
         assert_eq!(labels.len(), 2);
         assert_eq!(labels[0].font_px, 11.0);
         assert_eq!(labels[1].font_px, 10.0);

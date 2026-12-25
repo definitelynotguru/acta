@@ -228,7 +228,7 @@ pub fn alert(message: impl Into<String>, t: AwTheme) -> El {
 }
 
 pub fn form_label(label: impl Into<String>, t: AwTheme) -> El {
-    text(label.into()).font(type_::strong()).color(t.text)
+    text(label.into()).font(type_::label()).color(t.text_muted)
 }
 
 pub fn icon_chip(icon: &'static Icon, label: impl Into<String>, t: AwTheme) -> El {

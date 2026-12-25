@@ -17,14 +17,14 @@ use crate::model::{data_string, event_seconds};
 use crate::pages::query::controls::{
     AW_CALENDAR, AW_CLOCK, AW_TAGS, icon_chip, small_button, small_secondary_button,
 };
-use crate::shell::{page_card, page_title, section_title};
 use crate::theme::AwTheme;
+use crate::ui;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, button, choice_row, field_label, hairline_el, input, outline_button, save_text_file,
-    select_menu,
+    alert, button, choice_row, field_label, input, input_fill, outline_button, save_text_file,
+    select_menu, select_menu_fill_md,
 };
 
 pub(crate) type ReportLoad = (
@@ -1025,7 +1025,7 @@ fn report_summary_chart(
     no_data_label: &str,
     width: f32,
     locale: &str,
-    _t: AwTheme,
+    t: AwTheme,
 ) -> El {
     let rows = entries
         .into_iter()
@@ -1035,13 +1035,13 @@ fn report_summary_chart(
     let out = col()
         .key("report-summary-chart")
         .w_full()
-        .radius(8.0)
-        .border(1.0, crate::theme::rgb(153, 153, 153));
+        .radius(2.0)
+        .border(1.0, t.border_light);
     let Some(longest) = rows.first().map(|(_, duration, _)| *duration) else {
         return out.h(100.0).child(
             text(no_data_label.to_string())
                 .font(TextStyle::new(20.0, 400.0))
-                .color(crate::theme::rgb(153, 153, 153))
+                .color(t.text_muted)
                 .absolute(0.0, 10.0),
         );
     };
@@ -1085,13 +1085,13 @@ fn report_summary_chart(
                     .child(
                         text(display_label.clone())
                             .font(TextStyle::new(14.0, 400.0).lh(21.0))
-                            .color(crate::theme::rgb(51, 51, 51))
+                            .color(t.text)
                             .absolute(5.0 - bar_w, 4.0),
                     )
                     .child(
                         text(duration_text.clone())
                             .font(TextStyle::new(11.0, 400.0).lh(13.0))
-                            .color(crate::theme::rgb(68, 68, 68))
+                            .color(t.text_muted)
                             .absolute(5.0 - bar_w, 26.0),
                     ),
             );
@@ -1219,9 +1219,9 @@ fn report_timeline_canvas(
     let x_for =
         |ms: i64| plot_x + plot_w * ((ms - view_start.timestamp_millis()) as f64 / range_ms) as f32;
 
-    let axis_line = crate::theme::rgb(191, 191, 191);
-    let minor_grid = crate::theme::rgb(229, 229, 229);
-    let axis_text = crate::theme::rgb(77, 77, 77);
+    let axis_line = t.border;
+    let minor_grid = t.border_light;
+    let axis_text = t.text_muted;
     let mut shape = Shape::new().rounded_rect([0.0, 0.0, width, height - 1.0], 3.0, t.surface);
     shape = shape.stroke_with(
         vec![
@@ -1290,13 +1290,9 @@ fn report_timeline_canvas(
         let selected = selected_key.as_deref() == Some(key.as_str());
         // vis-timeline's `.vis-selected` class replaces both the fill and the
         // border rather than merely outlining the existing colour.
-        let fill = if selected {
-            crate::theme::rgb(255, 247, 133)
-        } else {
-            color
-        };
+        let fill = if selected { t.primary_soft } else { color };
         let border = if selected {
-            crate::theme::rgb(255, 194, 0)
+            t.primary
         } else {
             upstream_darken(color, 0.3)
         };
@@ -1344,9 +1340,7 @@ fn report_timeline_canvas(
         let bar_w = (x2 - x).max(2.0);
         let y = 10.0 + item.lane as f32 * (lane_h + lane_gap);
         let label = report_title_attr(&item.event);
-        // `.vis-item` has a fixed dark foreground upstream; it does not choose
-        // a contrasting colour per bar.
-        let ink = crate::theme::rgb(26, 26, 26);
+        let ink = crate::theme::ink_on(report_event_color(&item.event));
         if bar_w > 44.0 && !label.is_empty() {
             overlay = overlay.child(
                 text(label.clone())
@@ -1745,8 +1739,8 @@ fn report_barchart(
     } else {
         data_max.max(0.001)
     };
-    let axis_line = crate::theme::rgb(191, 191, 191);
-    let grid = crate::theme::rgb(232, 232, 232);
+    let axis_line = t.border;
+    let grid = t.border_light;
     let mut shape = Shape::new();
     let y_ticks: Vec<f64> = if hourly {
         vec![0.0, 0.25, 0.5, 0.75, 1.0]
@@ -2194,19 +2188,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .collect();
     let category_paths_for_pick = category_paths.clone();
     let filter_control: El = if state.mode_index == 1 {
-        input(
+        input_fill(
             "report-pattern",
             &state.pattern,
             crate::i18n::tr(&locale, "ui.search.regexPlaceholder"),
-            948.172,
             t,
             |s: &mut AppState| &mut s.pages.report.pattern,
         )
     } else {
-        select_menu(
+        select_menu_fill_md(
             "report-category-select",
             crate::i18n::tr(&locale, "ui.selectCategories.chooseTag"),
-            948.172,
             category_menu,
             "",
             t,
@@ -2220,105 +2212,124 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 }
             },
         )
-        .h(38.0)
-        .px(12.0)
     };
     let can_generate = can_generate(state, &category_specs);
 
-    let mut page = page_card("page-report", t)
-        .child(page_title(crate::i18n::tr(&locale, "report.title"), t))
-        .child(
-            text(crate::i18n::tr(&locale, "report.description"))
-                .font(type_::body())
-                .color(t.text)
-                .mt(8.0),
-        )
-        .child(alert("warning", crate::i18n::tr(&locale, "report.earlyDev"), t).mt(8.0));
-
+    let mut page = crate::shell::page_card("page-report", t)
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "report.title"),
+            Some(crate::i18n::tr(&locale, "report.description").to_string()),
+            rune::spacer(),
+            t,
+        ))
+        .child(row().w_full().mt(12.0).child(ui::notice(
+            "report-early-dev",
+            ui::NoticeTone::Warning,
+            crate::i18n::tr(&locale, "report.earlyDev").to_string(),
+            t,
+        )));
     if !error.is_empty() {
-        page = page.child(alert("danger", error, t));
+        page = page.child(row().w_full().mt(10.0).child(alert("danger", error, t)));
     }
 
-    page = page
-        .child(
-            select_menu(
-                "report-category-mode",
-                if state.mode_index == 1 {
-                    crate::i18n::tr(&locale, "ui.selectCategories.customRegex")
-                } else {
-                    crate::i18n::tr(&locale, "ui.selectCategories.useExisting")
-                },
-                1090.0,
-                vec![
-                    (
-                        "categories".into(),
-                        crate::i18n::tr(&locale, "ui.selectCategories.useExisting").into(),
-                    ),
-                    (
-                        "regex".into(),
-                        crate::i18n::tr(&locale, "ui.selectCategories.customRegex").into(),
-                    ),
-                ],
-                if state.mode_index == 1 {
-                    "regex"
-                } else {
-                    "categories"
-                },
-                t,
-                |s: &mut AppState, picked, _tx| {
-                    s.pages.report.mode_index = if picked == Some("regex") { 1 } else { 0 };
-                },
-            )
-            .h(38.0)
-            .px(12.0),
-        )
-        .child(
+    let mode_select = select_menu(
+        "report-category-mode",
+        if state.mode_index == 1 {
+            crate::i18n::tr(&locale, "ui.selectCategories.customRegex")
+        } else {
+            crate::i18n::tr(&locale, "ui.selectCategories.useExisting")
+        },
+        240.0,
+        vec![
+            (
+                "categories".into(),
+                crate::i18n::tr(&locale, "ui.selectCategories.useExisting").into(),
+            ),
+            (
+                "regex".into(),
+                crate::i18n::tr(&locale, "ui.selectCategories.customRegex").into(),
+            ),
+        ],
+        if state.mode_index == 1 {
+            "regex"
+        } else {
+            "categories"
+        },
+        t,
+        |s: &mut AppState, picked, _tx| {
+            s.pages.report.mode_index = if picked == Some("regex") { 1 } else { 0 };
+        },
+    );
+
+    page = page.child(
+        col().w_full().mt(14.0).gap(8.0).child(
             row()
                 .w_full()
-                .center_y()
-                .gap(12.0)
-                .mt(16.0)
-                .child(el().ml(13.0).child(filter_control))
+                .items_end()
+                .flex_wrap()
+                .gap(10.0)
                 .child(
-                    button(
-                        "report-generate",
-                        format!("⌕ {}", crate::i18n::tr(&locale, "report.generate")),
-                        t.success,
-                        can_generate,
-                        t,
-                        |s: &mut AppState, _tx| generate_report(s),
-                    )
-                    .w(116.828)
-                    .h(52.0),
-                ),
-        );
+                    col()
+                        .w(240.0)
+                        .shrink()
+                        .gap(0.0)
+                        .child(field_label(
+                            crate::i18n::tr(&locale, "report.mode"),
+                            None,
+                            t,
+                        ))
+                        .child(mode_select),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(240.0)
+                        .gap(0.0)
+                        .child(field_label(
+                            crate::i18n::tr(&locale, "report.filter"),
+                            None,
+                            t,
+                        ))
+                        .child(filter_control),
+                )
+                .child(button(
+                    "report-generate",
+                    crate::i18n::tr(&locale, "report.generate"),
+                    t.primary,
+                    can_generate,
+                    t,
+                    |s: &mut AppState, _tx| generate_report(s),
+                )),
+        ),
+    );
 
     if state.mode_index == 0 && !state.selected_categories.is_empty() {
-        let mut badges = row().gap(5.0).center_y().mt(6.0);
+        let mut badges = row().w_full().gap(4.0).center_y().flex_wrap().mt(8.0);
         for (index, path) in state.selected_categories.iter().enumerate() {
             let label = category_path_label(&locale, path);
             badges = badges.child(
-                el().key(format!("report-category-tag-{index}"))
-                    .role("button")
-                    .label(format!("Remove {label}"))
-                    .focusable(true)
-                    .focus_on_press()
-                    .press_on_return()
-                    .cursor(rune::Cursor::Pointer)
-                    .px(7.0)
-                    .py(4.0)
-                    .radius(3.0)
-                    .fill(crate::theme::rgb(23, 162, 184))
-                    .child(
-                        text(format!("{label} ×"))
-                            .font(type_::label())
-                            .color(rune::Color::WHITE),
-                    )
-                    .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                        if index < s.pages.report.selected_categories.len() {
-                            s.pages.report.selected_categories.remove(index);
-                        }
-                    }),
+                ui::pressable(
+                    format!("report-category-tag-{index}"),
+                    format!("Remove {label}"),
+                )
+                .h(22.0)
+                .px(6.0)
+                .center_y()
+                .radius(ui::RADIUS_CONTROL)
+                .fill(t.primary_soft)
+                .border(1.0, t.primary.alpha(0.35))
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(
+                    text(format!("{label} ×"))
+                        .font(type_::small())
+                        .color(t.text),
+                )
+                .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                    if index < s.pages.report.selected_categories.len() {
+                        s.pages.report.selected_categories.remove(index);
+                    }
+                }),
             );
         }
         page = page.child(badges);
@@ -2332,35 +2343,53 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     page = page.child(
         row()
             .w_full()
-            .mt(4.0)
+            .mt(10.0)
             .center_y()
+            .gap(8.0)
             .child(
-                text(format!(
-                    "{}: {hostname}",
-                    crate::i18n::tr(&locale, "ui.search.hostname")
-                ))
-                .font(type_::label())
-                .color(t.text_muted),
+                row()
+                    .center_y()
+                    .gap(5.0)
+                    .child(rune::icon(&ui::icons::HOST, 13.0).color(t.quiet))
+                    .child(
+                        text(format!(
+                            "{}: {hostname}",
+                            crate::i18n::tr(&locale, "ui.search.hostname")
+                        ))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                    ),
             )
-            .child(spacer())
+            .child(rune::spacer())
             .child(
-                text(if state.show_options {
-                    format!("▴ {}", crate::i18n::tr(&locale, "ui.search.hideOptions"))
-                } else {
-                    format!("▾ {}", crate::i18n::tr(&locale, "ui.search.showOptions"))
-                })
-                .font(type_::label())
-                .color(t.text)
-                .key("report-toggle-options")
-                .role("button")
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(rune::Cursor::Pointer)
+                ui::pressable(
+                    "report-toggle-options",
+                    if state.show_options {
+                        crate::i18n::tr(&locale, "ui.search.hideOptions")
+                    } else {
+                        crate::i18n::tr(&locale, "ui.search.showOptions")
+                    },
+                )
+                .h(28.0)
                 .px(8.0)
-                .py(4.0)
-                .w(125.063)
-                .h(29.0)
+                .center_y()
+                .radius(ui::RADIUS_CONTROL)
+                .fill(rune::Color::TRANSPARENT)
+                .hover_fill(t.surface_muted)
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(
+                    text(format!(
+                        "{} {}",
+                        if state.show_options { "▴" } else { "▾" },
+                        if state.show_options {
+                            crate::i18n::tr(&locale, "ui.search.hideOptions")
+                        } else {
+                            crate::i18n::tr(&locale, "ui.search.showOptions")
+                        }
+                    ))
+                    .font(type_::label())
+                    .color(t.text_muted),
+                )
                 .on_press(|s: &mut AppState, _tx: &mut rune::Tx| {
                     s.pages.report.show_options = !s.pages.report.show_options
                 }),
@@ -2380,94 +2409,94 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         } else {
             leaked
         };
-        page = page
-            .child(section_title(crate::i18n::tr(&locale, "report.options"), t).mt(10.0))
-            .child(
-                row()
-                    .w_full()
-                    .items_start()
-                    .gap(24.0)
-                    .mt(8.0)
-                    .child(
-                        col()
-                            .gap(6.0)
-                            .child(field_label(
-                                crate::i18n::tr(&locale, "ui.queryOptions.hostname"),
-                                None,
-                                t,
-                            ))
-                            .child(choice_row(
-                                "report-host",
-                                &options,
-                                hosts
-                                    .iter()
-                                    .position(|host| *host == effective_host(&hosts, state))
-                                    .unwrap_or(0),
-                                t,
-                                |index, s, _tx| {
-                                    let hosts = s
-                                        .core_ready()
-                                        .map(|core| core.hostnames())
-                                        .unwrap_or_default();
-                                    if let Some(host) = hosts.get(index) {
-                                        s.pages.report.hostname = host.clone();
-                                    }
-                                },
-                            )),
-                    )
-                    .child(
-                        col()
-                            .gap(6.0)
-                            .child(field_label(
-                                crate::i18n::tr(&locale, "query.start"),
-                                None,
-                                t,
-                            ))
-                            .child(input(
-                                "report-start",
-                                &state.start,
-                                "YYYY-MM-DD",
-                                140.0,
-                                t,
-                                |s: &mut AppState| &mut s.pages.report.start,
-                            )),
-                    )
-                    .child(
-                        col()
-                            .gap(6.0)
-                            .child(field_label(crate::i18n::tr(&locale, "query.end"), None, t))
-                            .child(input(
-                                "report-end",
-                                &state.end,
-                                "YYYY-MM-DD",
-                                140.0,
-                                t,
-                                |s: &mut AppState| &mut s.pages.report.end,
-                            )),
-                    )
-                    .child(
-                        col()
-                            .gap(6.0)
-                            .child(field_label(
-                                crate::i18n::tr(&locale, "ui.queryOptions.toggles"),
-                                None,
-                                t,
-                            ))
-                            .child(outline_button(
-                                "report-filter-afk",
-                                format!(
-                                    "{} {}",
-                                    if state.filter_afk { "☑" } else { "☐" },
-                                    crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp")
-                                ),
-                                true,
-                                t,
-                                |s: &mut AppState, _tx| {
-                                    s.pages.report.filter_afk = !s.pages.report.filter_afk
-                                },
-                            )),
-                    ),
-            );
+        page = page.child(
+            col()
+                .w_full()
+                .items_start()
+                .flex_wrap()
+                .gap(14.0)
+                .mt(10.0)
+                .px(12.0)
+                .py(12.0)
+                .fill(t.surface_muted)
+                .border(1.0, t.border_light)
+                .radius(ui::RADIUS_CONTROL)
+                .child(
+                    col()
+                        .gap(5.0)
+                        .child(field_label(
+                            crate::i18n::tr(&locale, "ui.queryOptions.hostname"),
+                            None,
+                            t,
+                        ))
+                        .child(choice_row(
+                            "report-host",
+                            &options,
+                            hosts
+                                .iter()
+                                .position(|host| *host == effective_host(&hosts, state))
+                                .unwrap_or(0),
+                            t,
+                            |index, s, _tx| {
+                                let hosts = s
+                                    .core_ready()
+                                    .map(|core| core.hostnames())
+                                    .unwrap_or_default();
+                                if let Some(host) = hosts.get(index) {
+                                    s.pages.report.hostname = host.clone();
+                                }
+                            },
+                        )),
+                )
+                .child(
+                    col()
+                        .gap(5.0)
+                        .child(field_label(
+                            crate::i18n::tr(&locale, "query.start"),
+                            None,
+                            t,
+                        ))
+                        .child(input(
+                            "report-start",
+                            &state.start,
+                            "YYYY-MM-DD",
+                            140.0,
+                            t,
+                            |s: &mut AppState| &mut s.pages.report.start,
+                        )),
+                )
+                .child(
+                    col()
+                        .gap(5.0)
+                        .child(field_label(crate::i18n::tr(&locale, "query.end"), None, t))
+                        .child(input(
+                            "report-end",
+                            &state.end,
+                            "YYYY-MM-DD",
+                            140.0,
+                            t,
+                            |s: &mut AppState| &mut s.pages.report.end,
+                        )),
+                )
+                .child(
+                    col()
+                        .gap(5.0)
+                        .child(field_label(
+                            crate::i18n::tr(&locale, "ui.queryOptions.toggles"),
+                            None,
+                            t,
+                        ))
+                        .child(ui::chip_button(
+                            "report-filter-afk",
+                            crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp"),
+                            state.filter_afk,
+                            t,
+                            |s: &mut AppState, _tx| {
+                                s.pages.report.filter_afk = !s.pages.report.filter_afk
+                            },
+                        )),
+                ),
+        );
     }
 
     if state.generating {
@@ -2475,13 +2504,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         page = page.child(
             row()
                 .center_y()
-                .gap(6.0)
-                .mt(8.0)
-                .child(Spinner::new().size(16.0).color(t.text).build(&kit))
+                .gap(8.0)
+                .mt(12.0)
+                .child(Spinner::new().size(16.0).color(t.primary).build(&kit))
                 .child(
                     text(crate::i18n::tr(&locale, "ui.search.searching"))
-                        .font(type_::body())
-                        .color(t.text),
+                        .font(type_::label())
+                        .color(t.text_muted),
                 ),
         );
     }
@@ -2494,33 +2523,38 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let seconds = query_ms
             .map(|ms| format!("{:.2}", ms as f64 / 1000.0))
             .unwrap_or_else(|| "0.00".into());
+        let export_csv_for_button = export_csv.clone();
+        let export_json_for_button = export_json.clone();
         page = page
-            .child(hairline_el(t))
+            .child(ui::rule(t).mt(18.0).mb(8.0))
             .child(
                 row()
                     .w_full()
                     .center_y()
-                    .child({
-                        let count = events.len().to_string();
+                    .gap(8.0)
+                    .flex_wrap()
+                    .child(
                         text(crate::i18n::interpolate(
                             crate::i18n::tr(&locale, "report.foundEvents"),
-                            &[("count", &count), ("seconds", &seconds)],
+                            &[("count", &events.len().to_string()), ("seconds", &seconds)],
                         ))
-                        .font(type_::body())
-                        .color(t.text)
-                    })
-                    .child(spacer())
+                        .font(type_::label())
+                        .color(t.text_muted)
+                        .grow(1.0),
+                    )
                     .child(
                         text(crate::i18n::tr(&locale, "ui.report.exportAs"))
                             .font(type_::label())
-                            .color(t.text_muted),
+                            .color(t.quiet),
                     )
                     .child(outline_button(
                         "report-export-csv",
                         crate::i18n::tr(&locale, "report.csv"),
                         true,
                         t,
-                        move |_s, tx| save_text_file(tx, "events.csv", "csv", export_csv.clone()),
+                        move |_s, tx| {
+                            save_text_file(tx, "events.csv", "csv", export_csv_for_button.clone())
+                        },
                     ))
                     .child(outline_button(
                         "report-export-json",
@@ -2528,11 +2562,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         true,
                         t,
                         move |_s, tx| {
-                            save_text_file(tx, "events.json", "json", export_json.clone())
+                            save_text_file(
+                                tx,
+                                "events.json",
+                                "json",
+                                export_json_for_button.clone(),
+                            )
                         },
                     )),
             )
-            .child(hairline_el(t));
+            .child(ui::rule(t).mt(8.0));
 
         // Report.vue always shows the vis-timeline and the category-by-period
         // barchart above SelectableEventView. They use the exact period carried
@@ -2548,25 +2587,35 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             let timeline_frame = el()
                 .key("report-timeline-frame")
                 .w_full()
-                .child(report_timeline_canvas(
-                    ReportTimelineInstance::Primary,
-                    &events,
-                    period_start,
-                    period_end,
-                    view_start,
-                    view_end,
-                    &state.timeline_selected_key,
-                    &state.timeline_selected_event,
-                    visual_width,
-                    &locale,
-                    t,
-                ))
+                .child(
+                    col()
+                        .w_full()
+                        .gap(6.0)
+                        .child(ui::section_head(
+                            crate::i18n::tr(&locale, "report.timeline"),
+                            None,
+                            t,
+                        ))
+                        .child(report_timeline_canvas(
+                            ReportTimelineInstance::Primary,
+                            &events,
+                            period_start,
+                            period_end,
+                            view_start,
+                            view_end,
+                            &state.timeline_selected_key,
+                            &state.timeline_selected_event,
+                            visual_width,
+                            &locale,
+                            t,
+                        )),
+                )
                 .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
                     if (s.pages.report.visual_width - w).abs() > 0.5 {
                         s.pages.report.visual_width = w;
                     }
                 });
-            page = page.child(timeline_frame.mt(6.0));
+            page = page.child(timeline_frame.mt(8.0));
             if events.len() > 500 {
                 page = page.child(
                     text({
@@ -2576,69 +2625,67 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             &[("shown", "500"), ("total", &total)],
                         )
                     })
-                    .font(type_::small())
-                    .color(t.text_muted)
+                    .font(type_::label())
+                    .color(t.quiet)
                     .mt(4.0),
                 );
             }
             if !report_chart_datasets(&events, period_start, period_end).is_empty() {
-                page = page.child(hairline_el(t)).child(
-                    el().key("report-barchart-frame")
+                page = page.child(ui::rule(t).mt(14.0).mb(8.0)).child(
+                    col()
                         .w_full()
-                        .child(report_barchart(
-                            &events,
-                            period_start,
-                            period_end,
-                            &category_specs,
-                            visual_width,
+                        .gap(6.0)
+                        .child(ui::section_head(
+                            crate::i18n::tr(&locale, "report.barchart"),
+                            None,
                             t,
                         ))
-                        .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
-                            if (s.pages.report.visual_width - w).abs() > 0.5 {
-                                s.pages.report.visual_width = w;
-                            }
-                        })
-                        .mt(4.0),
+                        .child(
+                            el().key("report-barchart-frame")
+                                .w_full()
+                                .child(report_barchart(
+                                    &events,
+                                    period_start,
+                                    period_end,
+                                    &category_specs,
+                                    visual_width,
+                                    t,
+                                ))
+                                .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
+                                    if (s.pages.report.visual_width - w).abs() > 0.5 {
+                                        s.pages.report.visual_width = w;
+                                    }
+                                }),
+                        ),
                 );
             }
-            page = page.child(hairline_el(t));
+            page = page.child(ui::rule(t).mt(14.0).mb(8.0));
         }
 
-        page = page.child(select_menu(
-            "report-vis-method",
-            [
-                crate::i18n::tr(&locale, "ui.eventView.eventList"),
-                crate::i18n::tr(&locale, "ui.eventView.timeline"),
-                crate::i18n::tr(&locale, "ui.eventView.summary"),
-                crate::i18n::tr(&locale, "ui.eventView.rawJson"),
-            ][state.vis_method.min(3)],
-            300.0,
-            vec![
-                (
-                    "0".into(),
-                    crate::i18n::tr(&locale, "ui.eventView.eventList").into(),
-                ),
-                (
-                    "1".into(),
-                    crate::i18n::tr(&locale, "ui.eventView.timeline").into(),
-                ),
-                (
-                    "2".into(),
-                    crate::i18n::tr(&locale, "ui.eventView.summary").into(),
-                ),
-                (
-                    "3".into(),
-                    crate::i18n::tr(&locale, "ui.eventView.rawJson").into(),
-                ),
-            ],
-            state.vis_method.min(3).to_string(),
-            t,
-            |s: &mut AppState, picked, _tx| {
-                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
-                    s.pages.report.vis_method = index.min(3);
-                }
-            },
-        ));
+        let view_labels = [
+            crate::i18n::tr(&locale, "ui.eventView.eventList"),
+            crate::i18n::tr(&locale, "ui.eventView.timeline"),
+            crate::i18n::tr(&locale, "ui.eventView.summary"),
+            crate::i18n::tr(&locale, "ui.eventView.rawJson"),
+        ];
+        let mut view_tabs = row()
+            .key("report-vis-method")
+            .role("tablist")
+            .gap(16.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
+        for (index, label) in view_labels.iter().enumerate() {
+            view_tabs = view_tabs.child(ui::tab_button(
+                format!("report-vis-method-{index}"),
+                *label,
+                state.vis_method.min(3) == index,
+                t,
+                move |s: &mut AppState, _tx| {
+                    s.pages.report.vis_method = index;
+                },
+            ));
+        }
+        page = page.child(view_tabs);
+
         match state.vis_method.min(3) {
             1 => {
                 // SelectableEventView's timeline method is a second,
@@ -2661,19 +2708,30 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             &locale,
                             t,
                         )
-                        .mt(8.0),
+                        .mt(10.0),
                     );
                 }
             }
             2 => {
-                page = page.child(row().center_y().mt(8.0).mb(16.0).child(input(
-                    "report-summary-key",
-                    &state.summary_key,
-                    crate::i18n::tr(&locale, "ui.eventView.dataKey"),
-                    (visual_width - 16.0).max(260.0),
-                    t,
-                    |s: &mut AppState| &mut s.pages.report.summary_key,
-                )));
+                page = page.child(
+                    row().w_full().items_end().mt(10.0).mb(10.0).child(
+                        col()
+                            .w_full()
+                            .gap(0.0)
+                            .child(field_label(
+                                crate::i18n::tr(&locale, "ui.eventView.dataKey"),
+                                None,
+                                t,
+                            ))
+                            .child(input_fill(
+                                "report-summary-key",
+                                &state.summary_key,
+                                crate::i18n::tr(&locale, "ui.eventView.dataKey"),
+                                t,
+                                |s: &mut AppState| &mut s.pages.report.summary_key,
+                            )),
+                    ),
+                );
                 let key = state.summary_key.text.trim().to_string();
                 let entries = event_values
                     .iter()
@@ -2711,61 +2769,55 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             3 => {
                 page = page.child(
                     el().w_full()
-                        .mt(8.0)
-                        .padding(10.0)
+                        .mt(10.0)
+                        .px(12.0)
+                        .py(10.0)
                         .fill(t.surface_muted)
-                        .radius(4.0)
+                        .border(1.0, t.border_light)
+                        .radius(ui::RADIUS_CONTROL)
                         .child(
                             text(report_events_json(&events))
-                                .font(type_::mono_caption())
-                                .color(t.text)
-                                .w_full(),
+                                .font(type_::mono_small())
+                                .color(t.text_muted)
+                                .w_full()
+                                .wrap(),
                         ),
                 );
             }
             _ => {
-                page = page.child(report_event_list(&event_values, state, &locale, t).mt(8.0));
+                page = page.child(report_event_list(&event_values, state, &locale, t).mt(10.0));
             }
         }
-        page = page.child(hairline_el(t)).child(
-            col()
-                .gap(2.0)
+        page = page.child(ui::rule(t).mt(14.0).mb(10.0)).child(
+            row()
+                .w_full()
+                .center_y()
+                .flex_wrap()
+                .gap(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "search.notFound"))
-                        .font(type_::body())
-                        .color(t.text),
+                        .font(type_::label())
+                        .color(t.text_muted),
                 )
-                .child(
-                    row()
-                        .gap(5.0)
-                        .center_y()
-                        .child(
-                            text(crate::i18n::tr(&locale, "search.addWeek"))
-                                .font(type_::body())
-                                .color(t.text),
-                        )
-                        .child(outline_button(
-                            "report-add-week",
-                            crate::i18n::tr(&locale, "search.addWeekBtn"),
-                            true,
-                            t,
-                            |s: &mut AppState, _tx| {
-                                if let Some(date) = NaiveDate::parse_from_str(
-                                    s.pages.report.start.text.trim(),
-                                    "%Y-%m-%d",
-                                )
+                .child(outline_button(
+                    "report-add-week",
+                    crate::i18n::tr(&locale, "search.addWeekBtn"),
+                    true,
+                    t,
+                    |s: &mut AppState, _tx| {
+                        if let Some(date) =
+                            NaiveDate::parse_from_str(s.pages.report.start.text.trim(), "%Y-%m-%d")
                                 .ok()
-                                {
-                                    s.pages.report.start.replace_text(
-                                        (date - chrono::Duration::days(7))
-                                            .format("%Y-%m-%d")
-                                            .to_string(),
-                                    );
-                                    generate_report(s);
-                                }
-                            },
-                        )),
-                ),
+                        {
+                            s.pages.report.start.replace_text(
+                                (date - chrono::Duration::days(7))
+                                    .format("%Y-%m-%d")
+                                    .to_string(),
+                            );
+                            generate_report(s);
+                        }
+                    },
+                )),
         );
     }
 

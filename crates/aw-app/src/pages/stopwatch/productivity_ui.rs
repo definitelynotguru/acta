@@ -8,8 +8,8 @@ use rune::{
 };
 
 use crate::AppState;
-use crate::ui;
 use crate::theme::AwTheme;
+use crate::ui;
 
 /// Font Awesome's sync glyph used by upstream report-generation buttons.
 pub static SYNC_ICON: Icon = Icon::svg(
@@ -32,57 +32,6 @@ fn opacity(color: Color, alpha: f32) -> Color {
     }
 }
 
-fn icon_button_impl(
-    key: impl Into<String>,
-    label: impl Into<String>,
-    glyph: &'static Icon,
-    fill: Option<Color>,
-    foreground: Color,
-    border: Color,
-    enabled: bool,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let key = key.into();
-    let label = label.into();
-    let alpha = if enabled { 1.0 } else { 0.65 };
-    let mut content = row()
-        .center_y()
-        .gap(6.0)
-        .child(icon(glyph, 16.0).color(opacity(foreground, alpha)))
-        .child(
-            text(label.clone())
-                .font(type_::body())
-                .color(opacity(foreground, alpha)),
-        );
-    content = content.center();
-    let mut e = el()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(enabled)
-        .cursor(if enabled {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
-        .h(38.0)
-        .px(12.0)
-        .center()
-        .radius(4.0)
-        .border(1.0, opacity(border, alpha))
-        .border_layout()
-        .child(content);
-    if let Some(fill) = fill {
-        e = e.fill(opacity(fill, alpha));
-    }
-    if enabled {
-        e = e.focus_on_press().press_on_return().on_press(on_press);
-    }
-    e
-}
-
-/// Primary report-generation button: upstream `b-button variant="primary"`
-/// containing vue-awesome's sync icon.
 pub fn sync_button(
     key: impl Into<String>,
     label: impl Into<String>,
@@ -90,78 +39,123 @@ pub fn sync_button(
     enabled: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    icon_button_impl(
-        key,
-        label,
-        &SYNC_ICON,
-        Some(t.primary),
-        Color::WHITE,
-        t.primary,
-        enabled,
-        on_press,
-    )
+    let key = key.into();
+    let label = label.into();
+    let fg = if enabled {
+        t.on_selection
+    } else {
+        t.on_selection.alpha(0.7)
+    };
+    let mut e = ui::pressable(key, label.clone())
+        .h(ui::CONTROL_HEIGHT)
+        .px(12.0)
+        .center_y()
+        .justify_center()
+        .radius(ui::RADIUS_CONTROL)
+        .fill(if enabled {
+            t.primary
+        } else {
+            t.primary.alpha(0.38)
+        })
+        .border(1.0, Color::TRANSPARENT)
+        .focus_ring(2.0, 2.0, t.primary)
+        .border_layout()
+        .child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(icon(&SYNC_ICON, 13.0).color(fg))
+                .child(text(label).font(type_::control()).color(fg)),
+        );
+    if enabled {
+        e = e
+            .hover_fill(t.primary.alpha(0.9))
+            .press_fill(t.primary.alpha(0.82))
+            .cursor(Cursor::Pointer)
+            .focus_on_press()
+            .press_on_return()
+            .on_press(on_press);
+    }
+    e
 }
 
 /// Outline-secondary export button containing vue-awesome's download icon.
 pub fn download_button(
     key: impl Into<String>,
     label: impl Into<String>,
+    t: AwTheme,
     enabled: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    let secondary = rgb(108, 117, 125);
-    icon_button_impl(
-        key,
-        label,
-        &DOWNLOAD_ICON,
-        None,
-        secondary,
-        secondary,
-        enabled,
-        on_press,
-    )
+    let key = key.into();
+    let label = label.into();
+    let fg = if enabled { t.text_muted } else { t.quiet };
+    let mut e = ui::pressable(key, label.clone())
+        .h(ui::CONTROL_HEIGHT)
+        .px(10.0)
+        .center_y()
+        .justify_center()
+        .radius(ui::RADIUS_CONTROL)
+        .fill(t.surface)
+        .border(1.0, if enabled { t.border } else { t.border_light })
+        .focus_ring(2.0, 2.0, t.primary)
+        .border_layout()
+        .child(
+            row()
+                .center_y()
+                .gap(6.0)
+                .child(icon(&DOWNLOAD_ICON, 12.0).color(fg))
+                .child(text(label).font(type_::tab()).color(fg)),
+        );
+    if enabled {
+        e = e
+            .hover_fill(t.surface_muted)
+            .press_fill(t.recess)
+            .cursor(Cursor::Pointer)
+            .focus_on_press()
+            .press_on_return()
+            .on_press(on_press);
+    }
+    e
 }
 
 pub fn button(
     key: impl Into<String>,
     label: impl Into<String>,
-    fill: Color,
+    _fill: Color,
     enabled: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let key = key.into();
     let label = label.into();
-    let mut e = el()
-        .key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(enabled)
-        .cursor(if enabled {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
-        .h(34.0)
-        .px(14.0)
+    let fg = if enabled {
+        t.on_selection
+    } else {
+        t.on_selection.alpha(0.7)
+    };
+    let mut e = ui::pressable(key, label.clone())
+        .h(ui::CONTROL_HEIGHT)
+        .px(12.0)
         .center()
-        .radius(4.0)
-        .border(1.0, fill)
-        .border_layout()
+        .radius(ui::RADIUS_CONTROL)
         .fill(if enabled {
-            fill
+            t.primary
         } else {
-            // Bootstrap keeps a disabled primary button blue and lowers its opacity.
-            Color {
-                r: fill.r,
-                g: fill.g,
-                b: fill.b,
-                a: fill.a * 0.65,
-            }
+            t.primary.alpha(0.38)
         })
-        .child(text(label).font(type_::body()).color(Color::WHITE));
+        .border(1.0, Color::TRANSPARENT)
+        .focus_ring(2.0, 2.0, t.primary)
+        .border_layout()
+        .child(text(label).font(type_::control()).color(fg));
     if enabled {
-        e = e.focus_on_press().press_on_return().on_press(on_press);
+        e = e
+            .hover_fill(t.primary.alpha(0.9))
+            .press_fill(t.primary.alpha(0.82))
+            .cursor(Cursor::Pointer)
+            .focus_on_press()
+            .press_on_return()
+            .on_press(on_press);
     }
     e
 }
@@ -221,7 +215,7 @@ pub fn input(
     } else {
         placeholder.clone()
     };
-    text_input(edit, type_::body())
+    text_input(edit, type_::control())
         .color(t.text)
         .key(key)
         .role("textbox")
@@ -229,12 +223,13 @@ pub fn input(
         .placeholder(placeholder, t.text_muted)
         .single_line()
         .w(width)
-        .h(38.0)
-        .px(12.0)
-        .py(7.0)
+        .h(ui::CONTROL_HEIGHT)
+        .px(8.0)
+        .py(6.0)
         .fill(t.surface)
         .border(1.0, t.border)
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
+        .focus_ring(2.0, 2.0, t.primary)
         .on_edit(access)
 }
 
@@ -271,7 +266,7 @@ pub fn input_fill(
     } else {
         placeholder.clone()
     };
-    text_input(edit, type_::body())
+    text_input(edit, type_::control())
         .color(t.text)
         .key(key)
         .role("textbox")
@@ -281,12 +276,13 @@ pub fn input_fill(
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .h(38.0)
-        .px(12.0)
-        .py(7.0)
+        .h(ui::CONTROL_HEIGHT)
+        .px(8.0)
+        .py(6.0)
         .fill(t.surface)
         .border(1.0, t.border)
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
+        .focus_ring(2.0, 2.0, t.primary)
         .on_edit(access)
 }
 
@@ -396,20 +392,19 @@ pub fn choice_row(
     for (index, option) in options.iter().enumerate() {
         let active = index == selected;
         r = r.child(
-            text(*option)
-                .font(type_::label())
-                .color(if active { Color::WHITE } else { t.text })
-                .key(format!("{key}-{index}"))
-                .role("button")
-                .label(*option)
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .px(9.0)
-                .py(5.0)
-                .radius(4.0)
-                .fill(if active { t.primary } else { t.surface_muted })
+            ui::pressable(format!("{key}-{index}"), *option)
+                .px(10.0)
+                .h(28.0)
+                .center_y()
+                .radius(ui::RADIUS_CONTROL)
+                .fill(if active { t.primary } else { t.surface })
+                .border(1.0, if active { t.primary } else { t.border })
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(text(*option).font(type_::tab()).color(if active {
+                    t.on_selection
+                } else {
+                    t.text_muted
+                }))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| on_select(index, s, tx)),
         );
     }
@@ -421,9 +416,9 @@ pub fn select_box(key: impl Into<String>, value: impl Into<String>, width: f32, 
     let value = value.into();
     el().key(key)
         .w(width)
-        .h(31.0)
+        .h(ui::CONTROL_HEIGHT)
         .px(8.0)
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
         .border(1.0, t.border)
         .center_y()
@@ -439,7 +434,7 @@ pub fn select_box(key: impl Into<String>, value: impl Into<String>, width: f32, 
                         .shrink()
                         .min_w(0.0),
                 )
-                .child(text("⌄").font(type_::label()).color(t.text)),
+                .child(icon(&ui::icons::CHEVRON_DOWN, 12.0).color(t.quiet)),
         )
 }
 
@@ -463,6 +458,9 @@ pub fn select_menu(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
+        .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
+        .focus_ring(2.0, 2.0, t.primary)
         .on_press(move |_s: &mut AppState, tx: &mut Tx| {
             let menu = PopupMenu::picker(options.clone(), selected.as_str());
             let on_pick = on_pick.clone();
@@ -486,9 +484,9 @@ fn select_menu_fill_sized(
     let on_pick = Rc::new(on_pick);
     el().key(key)
         .w_full()
-        .h(height)
+        .h(height.min(ui::CONTROL_HEIGHT))
         .px(8.0)
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
         .border(1.0, t.border)
         .center_y()
@@ -497,19 +495,22 @@ fn select_menu_fill_sized(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
+        .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
             row()
                 .w_full()
                 .center_y()
                 .child(
                     text(value)
-                        .font(type_::body())
+                        .font(type_::control())
                         .color(t.text)
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0),
                 )
-                .child(text("⌄").font(type_::label()).color(t.text)),
+                .child(icon(&ui::icons::CHEVRON_DOWN, 12.0).color(t.quiet)),
         )
         .on_press(move |_s: &mut AppState, tx: &mut Tx| {
             let menu = PopupMenu::picker(options.clone(), selected.as_str());
@@ -726,17 +727,15 @@ pub fn multiselect_drag_with_enabled(
 }
 
 pub fn small_heading(label: &'static str, t: AwTheme) -> El {
-    let mut font = type_::body();
-    font.weight = 700.0;
-    text(label).font(font).color(t.text).pb(7.0)
+    text(label).font(type_::label()).color(t.text_muted).pb(6.0)
 }
 
 pub fn help_text(message: &'static str, t: AwTheme) -> El {
     // Upstream's `<small class="text-muted">` computes at 14px/21px in these
     // report forms (87.5% of the 16px root), unlike Bootstrap's bare `.small`.
     text(message)
-        .font(type_::label())
-        .color(t.text_muted)
+        .font(type_::micro())
+        .color(t.quiet)
         .w_full()
         .wrap()
 }
@@ -746,10 +745,19 @@ pub fn table_header(columns: &[(&str, f32, bool)], t: AwTheme) -> El {
         .w_full()
         .h(30.0)
         .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
-    for (name, width, _right) in columns {
-        let cell = text(*name).font(type_::label()).color(t.text);
-        r = r.child(cell.w(*width));
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+    for (name, width, right) in columns {
+        let align = if *right {
+            rune::Align::End
+        } else {
+            rune::Align::Start
+        };
+        let cell = text(*name)
+            .font(type_::label())
+            .color(t.text_muted)
+            .align(align)
+            .w(*width);
+        r = r.child(cell);
     }
     r
 }
@@ -758,12 +766,21 @@ pub fn table_row(key: String, cells: &[(&str, f32, bool)], t: AwTheme) -> El {
     let mut r = row()
         .key(key)
         .w_full()
-        .h(30.0)
+        .min_h(32.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
-    for (value, width, _right) in cells {
-        let cell = text(*value).font(type_::body()).color(t.text);
-        r = r.child(cell.w(*width));
+    for (value, width, right) in cells {
+        let align = if *right {
+            rune::Align::End
+        } else {
+            rune::Align::Start
+        };
+        let cell = text(*value)
+            .font(type_::body())
+            .color(t.text)
+            .align(align)
+            .w(*width);
+        r = r.child(cell);
     }
     r
 }

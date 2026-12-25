@@ -25,9 +25,9 @@ use crate::pages::query::{
     search_timeline_tooltip, selectable_timeline_events, summary_event_color,
     summary_event_data_text,
 };
-use crate::shell::{page_card, page_title, section_title};
-use crate::ui;
+use crate::shell::page_card;
 use crate::theme::AwTheme;
+use crate::ui;
 
 pub struct State {
     pub pattern: TextEdit,
@@ -733,17 +733,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         })
         .build(&kit, &mut overlays);
 
-    let mut root = page_card("page-search", t)
-        .gap(0.0)
-        .child(ui::page_header(
-            crate::i18n::tr(&locale, "search.title"),
-            Some(format!(
-                "{}: {hostname}",
-                crate::i18n::tr(&locale, "ui.search.hostname")
-            )),
-            el(),
-            t,
-        ));
+    let mut root = page_card("page-search", t).gap(0.0).child(ui::page_header(
+        crate::i18n::tr(&locale, "search.title"),
+        Some(format!(
+            "{}: {hostname}",
+            crate::i18n::tr(&locale, "ui.search.hostname")
+        )),
+        el(),
+        t,
+    ));
     if !state.error.is_empty() {
         root = root.child(alert(state.error.clone(), t).mt(12.0));
     }
@@ -785,16 +783,41 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             )),
     );
     root = root.child(
-        row()
-            .w_full()
-            .mt(6.0)
-            .center_y()
-            .justify_end()
-            .child(
-                row()
-                    .key("search-toggle-options")
-                    .role("button")
-                    .label(crate::i18n::tr(
+        row().w_full().mt(6.0).center_y().justify_end().child(
+            row()
+                .key("search-toggle-options")
+                .role("button")
+                .label(crate::i18n::tr(
+                    &locale,
+                    if state.show_options {
+                        "ui.search.hideOptions"
+                    } else {
+                        "ui.search.showOptions"
+                    },
+                ))
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .center_y()
+                .gap(5.0)
+                .px(8.0)
+                .py(5.0)
+                .radius(ui::RADIUS_CONTROL)
+                .hover_fill(t.surface_muted)
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(
+                    rune::icon(
+                        if state.show_options {
+                            &AW_ANGLE_DOUBLE_UP
+                        } else {
+                            &AW_ANGLE_DOUBLE_DOWN
+                        },
+                        12.0,
+                    )
+                    .color(t.quiet),
+                )
+                .child(
+                    text(crate::i18n::tr(
                         &locale,
                         if state.show_options {
                             "ui.search.hideOptions"
@@ -802,43 +825,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             "ui.search.showOptions"
                         },
                     ))
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(rune::Cursor::Pointer)
-                    .center_y()
-                    .gap(5.0)
-                    .px(8.0)
-                    .py(5.0)
-                    .radius(ui::RADIUS_CONTROL)
-                    .hover_fill(t.surface_muted)
-                    .focus_ring(2.0, 2.0, t.primary)
-                    .child(
-                        rune::icon(
-                            if state.show_options {
-                                &AW_ANGLE_DOUBLE_UP
-                            } else {
-                                &AW_ANGLE_DOUBLE_DOWN
-                            },
-                            12.0,
-                        )
-                        .color(t.quiet),
-                    )
-                    .child(
-                        text(crate::i18n::tr(
-                            &locale,
-                            if state.show_options {
-                                "ui.search.hideOptions"
-                            } else {
-                                "ui.search.showOptions"
-                            },
-                        ))
-                        .font(type_::label())
-                        .color(t.text_muted),
-                    )
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.search.show_options = !s.pages.search.show_options
-                    }),
-            ),
+                    .font(type_::label())
+                    .color(t.text_muted),
+                )
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.search.show_options = !s.pages.search.show_options
+                }),
+        ),
     );
 
     if state.show_options {
@@ -1020,10 +1013,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(overlay);
     }
     root
-}
-
-fn controls_border() -> rune::Color {
-    crate::theme::rgb(206, 212, 218)
 }
 
 #[cfg(test)]

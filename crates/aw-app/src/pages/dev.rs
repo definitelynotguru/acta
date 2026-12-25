@@ -1,9 +1,8 @@
-use crate::theme::awtype as type_;
-use rune::{Cx, El, text};
+use rune::{Cx, El};
 
 use crate::AppState;
-use crate::shell::{page_card, page_title};
 use crate::theme::AwTheme;
+use crate::ui;
 
 #[derive(Default)]
 pub struct State {
@@ -12,18 +11,20 @@ pub struct State {
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
-    page_card("page-dev", t)
-        .gap(8.0)
-        .child(page_title(crate::i18n::tr(&locale, "ui.dev.title"), t))
-        .child(
-            text(crate::i18n::tr(&locale, "ui.dev.intro"))
-                .font(type_::body())
-                .color(t.text),
-        )
-        .child(
-            text(crate::i18n::tr(&locale, "ui.dev.empty"))
-                .font(type_::body())
-                .color(t.text)
-                .mt(8.0),
-        )
+    let title = crate::i18n::tr(&locale, "ui.dev.title");
+    let intro = crate::i18n::tr(&locale, "ui.dev.intro");
+    crate::shell::page_card("page-dev", t)
+        .gap(0.0)
+        .child(ui::page_header(
+            title,
+            Some(intro.to_string()),
+            rune::spacer(),
+            t,
+        ))
+        .child(ui::empty_state(
+            "dev-empty",
+            crate::i18n::tr(&locale, "ui.dev.empty"),
+            None,
+            t,
+        ))
 }

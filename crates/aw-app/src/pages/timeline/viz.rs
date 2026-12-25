@@ -617,7 +617,8 @@ fn button_styled(
 ) -> El {
     let key = key.into();
     let label = label.into();
-    let interactive = el().key(key)
+    let interactive = el()
+        .key(key)
         .role("button")
         .label(label.clone())
         .focusable(enabled)
@@ -646,15 +647,11 @@ fn button_styled(
         .press_fill(t.recess)
         .focus_ring(2.0, 2.0, t.primary)
         .opacity(if enabled { 1.0 } else { 0.5 })
-        .child(
-            text(label)
-                .font(type_::tab())
-                .color(if selected {
-                    t.on_selection
-                } else {
-                    t.text_muted
-                }),
-        );
+        .child(text(label).font(type_::tab()).color(if selected {
+            t.on_selection
+        } else {
+            t.text_muted
+        }));
     if enabled {
         interactive.on_press(on_press)
     } else {
@@ -728,7 +725,11 @@ pub fn icon_button_dark(
 ) -> El {
     let key = key.into();
     let label = label.into();
-    let fg = if selected { t.on_selection } else { t.text_muted };
+    let fg = if selected {
+        t.on_selection
+    } else {
+        t.text_muted
+    };
     el().key(key)
         .role("button")
         .label(label.clone())
@@ -766,11 +767,7 @@ pub fn small_chip(label: impl Into<String>, t: AwTheme) -> El {
         .radius(crate::ui::RADIUS_CONTROL)
         .fill(t.surface_muted)
         .border_layout()
-        .child(
-            text(label.into())
-                .font(type_::label())
-                .color(t.quiet),
-        )
+        .child(text(label.into()).font(type_::label()).color(t.quiet))
 }
 
 pub fn clickable_chip(

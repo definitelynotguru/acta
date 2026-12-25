@@ -1,24 +1,28 @@
 pub mod controls;
 
+#[path = "stopwatch/productivity_ui.rs"]
+mod productivity_ui;
+use productivity_ui::select_menu_fill_md;
+
 use std::cell::{Cell, RefCell};
 
 use crate::theme::awtype as type_;
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
+#[cfg(test)]
+use chrono::DateTime;
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
 use rune::tok::TextStyle;
 use rune::{
     Cursor, Cx, El, Icon, Key, Latest, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
     text_input,
 };
-use rune_kit::{
-    ControlSize, DateField, DateFieldState, DateValue, Kit, Select, SelectAppearance, SelectOption,
-    SelectState,
-};
+use rune_kit::{DateField, DateFieldState, DateValue, Kit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::shell::{divider, page_card, page_title};
+use crate::shell::page_card;
 use crate::theme::AwTheme;
+use crate::ui;
 use controls::{
     AW_CALENDAR, AW_CLOCK, AW_TAGS, AW_TRASH, ButtonKind, SelectableTimelineTarget,
     SelectableTimelineViewport, alert, button, editor_box, field_box, field_box_fill, form_label,
@@ -121,9 +125,7 @@ pub struct State {
     pub(crate) saved_query_pending: bool,
     saved_query_mutation_serial: u64,
     pub saved_loaded: Cell<bool>,
-    pub saved_select_state: SelectState,
     pub vis_method: String,
-    pub vis_select_state: SelectState,
     pub selectable_timeline: SelectableTimelineViewport,
     pub summary_key: TextEdit,
     pub event_list_expanded: bool,
@@ -159,9 +161,7 @@ impl Default for State {
             saved_query_pending: false,
             saved_query_mutation_serial: 0,
             saved_loaded: Cell::new(false),
-            saved_select_state: SelectState::default(),
             vis_method: "eventlist".into(),
-            vis_select_state: SelectState::default(),
             selectable_timeline: SelectableTimelineViewport::default(),
             summary_key: TextEdit::new("title"),
             event_list_expanded: false,
@@ -922,19 +922,20 @@ fn event_list(
     }
     col()
         .w_full()
-        .radius(4.0)
+        .radius(ui::RADIUS_OVERLAY)
         .border(1.0, t.border)
+        .fill(t.surface)
         .child(
             row()
                 .w_full()
-                .px(20.0)
-                .py(12.0)
+                .px(12.0)
+                .py(9.0)
                 .center_y()
-                .gap(16.0)
-                .fill(t.surface_muted)
+                .gap(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventList.title"))
-                        .font(type_::h4())
+                        .font(type_::section())
                         .color(t.text),
                 )
                 .child(
@@ -942,7 +943,7 @@ fn event_list(
                         crate::i18n::tr(locale, "ui.eventList.showing"),
                         &[("shown", &shown.to_string()), ("total", &total.to_string())],
                     ))
-                    .font(type_::body())
+                    .font(type_::label())
                     .color(t.text_muted),
                 )
                 .child(rune::spacer())
@@ -1881,32 +1882,38 @@ fn result_view(
     locale: &str,
     viewport_width: f32,
     t: AwTheme,
-    kit: &Kit,
-    overlays: &mut Vec<El>,
+    _kit: &Kit,
+    _overlays: &mut Vec<El>,
 ) -> El {
-    let vis_options = vec![
-        SelectOption::new(
+    let vis_options = [
+        (
             "eventlist",
             crate::i18n::tr(locale, "ui.eventView.eventList"),
         ),
-        SelectOption::new("timeline", crate::i18n::tr(locale, "ui.eventView.timeline")),
-        SelectOption::new("summary", crate::i18n::tr(locale, "ui.eventView.summary")),
-        SelectOption::new("raw", crate::i18n::tr(locale, "ui.eventView.rawJson")),
+        ("timeline", crate::i18n::tr(locale, "ui.eventView.timeline")),
+        ("summary", crate::i18n::tr(locale, "ui.eventView.summary")),
+        ("raw", crate::i18n::tr(locale, "ui.eventView.rawJson")),
     ];
-    let vis_select = Select::options("query-vis-select", vis_options)
-        .current(Some(state.vis_method.as_str()))
-        .label("Visualization")
-        .appearance(SelectAppearance::Field)
-        .control_size(ControlSize::ExtraLarge)
-        .fill()
-        .open_state(&state.vis_select_state, |s: &mut AppState| {
-            &mut s.pages.query.vis_select_state
-        })
-        .on_choose(|s: &mut AppState, id, _tx| {
-            s.pages.query.vis_method = id.to_string();
-        })
-        .build(kit, overlays);
-    let mut out = col().w_full().gap(16.0).child(vis_select);
+    let mut tabs = row()
+        .key("query-vis-select")
+        .role("tablist")
+        .gap(16.0)
+        .mb(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
+    for (id, label) in vis_options {
+        let selected = state.vis_method == id;
+        let id_string = id.to_string();
+        tabs = tabs.child(ui::tab_button(
+            format!("query-vis-method-{id}"),
+            label,
+            selected,
+            t,
+            move |s: &mut AppState, _tx| {
+                s.pages.query.vis_method = id_string.clone();
+            },
+        ));
+    }
+    let mut out = col().w_full().gap(12.0).child(tabs);
     if let Some(value) = value {
         if let Some(events) = event_array(value) {
             out = out.child(match state.vis_method.as_str() {
@@ -1918,18 +1925,33 @@ fn result_view(
         } else {
             out = out.child(raw_result(value, t));
         }
+    } else {
+        out = out.child(ui::empty_state(
+            "query-empty",
+            crate::i18n::tr(locale, "ui.query.selectSaved"),
+            None,
+            t,
+        ));
     }
     out
 }
 
 fn raw_result(value: &Value, t: AwTheme) -> El {
-    // Bootstrap's plain `<pre>`: monospace, vertically expanding, no bordered
-    // scroll pane. Long lines overflow just as they do upstream.
-    col().key("query-raw-result").w_full().pb(16.0).child(
-        text(format_query_result(value))
-            .font(type_::mono_caption())
-            .color(t.text),
-    )
+    col()
+        .key("query-raw-result")
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .fill(t.surface_muted)
+        .border(1.0, t.border_light)
+        .radius(ui::RADIUS_CONTROL)
+        .child(
+            text(format_query_result(value))
+                .font(type_::mono_small())
+                .color(t.text_muted)
+                .w_full()
+                .wrap(),
+        )
 }
 
 fn close_panels(s: &mut AppState) {
@@ -1952,9 +1974,9 @@ fn input_line(
     field_box(
         format!("{key}-box"),
         width,
-        38.0,
+        32.0,
         t,
-        text_input(edit, type_::body())
+        text_input(edit, type_::control())
             .key(key)
             .label(placeholder)
             .placeholder(placeholder, t.text_muted)
@@ -2313,80 +2335,107 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .iter()
         .find(|q| q.id == state.selected_saved_query_id)
         .cloned();
-    let mut options = vec![SelectOption::new(
-        "",
-        crate::i18n::tr(&locale, "ui.query.selectSaved"),
-    )];
-    options.extend(
-        saved_queries
-            .iter()
-            .map(|q| SelectOption::new(q.id.clone(), q.name.clone())),
-    );
+    let select_saved_label = crate::i18n::tr(&locale, "ui.query.selectSaved").to_string();
+    let mut saved_menu: Vec<(String, String)> = vec![("".into(), select_saved_label.clone())];
+    saved_menu.extend(saved_queries.iter().map(|q| (q.id.clone(), q.name.clone())));
+    let saved_value = selected
+        .as_ref()
+        .map(|q| q.name.clone())
+        .unwrap_or(select_saved_label);
     let selected_exists = selected.is_some();
     let saved_query_pending = state.saved_query_pending;
 
     let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
-    let saved_select = Select::options("query-saved-select", options)
-        .current(Some(state.selected_saved_query_id.as_str()))
-        .placeholder(crate::i18n::tr(&locale, "ui.query.selectSaved"))
-        .label(crate::i18n::tr(&locale, "ui.query.savedQueries"))
-        .appearance(SelectAppearance::Field)
-        .control_size(ControlSize::ExtraLarge)
-        .width(540.0)
-        .open_state(&state.saved_select_state, |s: &mut AppState| {
-            &mut s.pages.query.saved_select_state
-        })
-        .on_choose(|s: &mut AppState, id, _tx| {
-            s.pages.query.selected_saved_query_id = id.to_string();
-            if !id.is_empty() {
-                load_selected_query(s);
-            }
-        })
-        .build(&kit, &mut overlays);
 
     let mut root = page_card("page-query", t)
-        .gap(10.0)
-        .child(page_title(crate::i18n::tr(&locale, "query.title"), t))
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "query.title"),
+            None,
+            rune::spacer(),
+            t,
+        ))
         .child(
-            row().flex_wrap().items_baseline().gap(3.0)
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpPrefix")).font(type_::body()).color(t.text))
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpLink")).font(type_::body()).color(t.primary).cursor(rune::Cursor::Pointer)
-                    .role("link").label(crate::i18n::tr(&locale, "query.docsHelpLink")).focusable(true).press_on_return()
-                    .on_press(|_s: &mut AppState, tx: &mut Tx| {
-                        let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
-                    }))
-                .child(text(crate::i18n::tr(&locale, "query.docsHelpSuffix")).font(type_::body()).color(t.text)),
-        )
-        .child(divider(t).mt(6.0).mb(6.0));
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_baseline()
+                .gap(3.0)
+                .mt(8.0)
+                .child(
+                    text(crate::i18n::tr(&locale, "query.docsHelpPrefix"))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                )
+                .child(
+                    text(crate::i18n::tr(&locale, "query.docsHelpLink"))
+                        .font(type_::label())
+                        .color(t.primary)
+                        .cursor(rune::Cursor::Pointer)
+                        .role("link")
+                        .label(crate::i18n::tr(&locale, "query.docsHelpLink"))
+                        .focusable(true)
+                        .press_on_return()
+                        .focus_ring(2.0, 2.0, t.primary)
+                        .on_press(|_s: &mut AppState, tx: &mut Tx| {
+                            let _ = tx.open_url("https://docs.activitywatch.net/en/latest/examples/querying-data.html");
+                        }),
+                )
+                .child(
+                    text(crate::i18n::tr(&locale, "query.docsHelpSuffix"))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                ),
+        );
 
     if !state.error.is_empty() {
-        root = root.child(alert(state.error.clone(), t));
+        root = root.child(row().w_full().mt(10.0).child(alert(state.error.clone(), t)));
     }
     if !state.saved_query_error.is_empty() {
-        root = root.child(alert(state.saved_query_error.clone(), t));
+        root = root.child(
+            row()
+                .w_full()
+                .mt(10.0)
+                .child(alert(state.saved_query_error.clone(), t)),
+        );
     }
 
     root = root.child(
         row()
             .w_full()
             .items_end()
+            .flex_wrap()
             .gap(10.0)
-            .pb(6.0)
+            .mt(14.0)
             .child(
                 col()
-                    .w(540.0)
-                    .gap(4.0)
+                    .grow(1.0)
+                    .min_w(260.0)
+                    .gap(0.0)
                     .child(form_label(
                         crate::i18n::tr(&locale, "ui.query.savedQueries"),
                         t,
                     ))
-                    .child(saved_select),
+                    .child(select_menu_fill_md(
+                        "query-saved-select",
+                        saved_value,
+                        saved_menu,
+                        state.selected_saved_query_id.clone(),
+                        t,
+                        |s: &mut AppState, id, _tx| {
+                            let id = id.unwrap_or("");
+                            s.pages.query.selected_saved_query_id = id.to_string();
+                            if !id.is_empty() {
+                                load_selected_query(s);
+                            }
+                        },
+                    )),
             )
             .child(
                 row()
-                    .gap(7.0)
-                    .pb(1.0)
+                    .gap(8.0)
+                    .flex_wrap()
                     .child(button(
                         "query-save-current",
                         crate::i18n::tr(&locale, "ui.query.saveCurrent"),
@@ -2494,20 +2543,22 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     root = root.child(
         row()
             .w_full()
+            .flex_wrap()
+            .items_end()
             .gap(10.0)
-            .pb(6.0)
+            .mt(12.0)
             .child(
                 col()
-                    .w(540.0)
-                    .gap(4.0)
+                    .w(220.0)
+                    .gap(0.0)
                     .child(form_label(crate::i18n::tr(&locale, "query.start"), t))
                     .child(
                         DateField::new(&state.startdate)
                             .key("query-start-date")
                             .label(crate::i18n::tr(&locale, "query.start"))
                             .locale(&browser_locale)
-                            .width(Some(540.0))
-                            .height(38.0)
+                            .width(Some(220.0))
+                            .height(32.0)
                             .max(today)
                             .on_edit(|s: &mut AppState| &mut s.pages.query.startdate)
                             .build(&kit, &mut overlays),
@@ -2515,16 +2566,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             )
             .child(
                 col()
-                    .w(540.0)
-                    .gap(4.0)
+                    .w(220.0)
+                    .gap(0.0)
                     .child(form_label(crate::i18n::tr(&locale, "query.end"), t))
                     .child(
                         DateField::new(&state.enddate)
                             .key("query-end-date")
                             .label(crate::i18n::tr(&locale, "query.end"))
                             .locale(&browser_locale)
-                            .width(Some(540.0))
-                            .height(38.0)
+                            .width(Some(220.0))
+                            .height(32.0)
                             .max(tomorrow)
                             .on_edit(|s: &mut AppState| &mut s.pages.query.enddate)
                             .build(&kit, &mut overlays),
@@ -2570,7 +2621,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     }
                 }),
         )
-        .mb(6.0),
+        .mt(12.0)
+        .mb(8.0),
     );
 
     let count = state
@@ -2580,8 +2632,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .map(|events| events.len());
     root = root.child(
         row()
+            .w_full()
             .center_y()
-            .gap(14.0)
+            .gap(12.0)
+            .mt(8.0)
             .child(button(
                 "query-run",
                 crate::i18n::tr(&locale, "ui.query.run"),
@@ -2592,7 +2646,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ))
             .child(if state.query_loader.is_busy() {
                 text(crate::i18n::tr(&locale, "ui.query.running"))
-                    .font(type_::body())
+                    .font(type_::label())
                     .color(t.text_muted)
             } else {
                 text(
@@ -2605,11 +2659,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         })
                         .unwrap_or_default(),
                 )
-                .font(type_::body())
-                .color(t.text)
+                .font(type_::label())
+                .color(t.text_muted)
             }),
     );
-    root = root.child(rule(t));
+    root = root.child(rule(t).mt(12.0).mb(8.0));
     root = root.child(result_view(
         state,
         s.core_ready().map(|core| &core.settings),
@@ -2634,74 +2688,67 @@ fn panel(
     t: AwTheme,
     centered: bool,
 ) -> El {
-    el().key(format!("{key}-scrim"))
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(rune::Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.5,
-        })
+    ui::modal_scrim_motion(
+        el().key(format!("{key}-scrim"))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .child(
+        if centered {
+            row()
+                .w_full()
+                .h_full()
+                .px(12.0)
+                .justify_center()
+                .items_center()
+        } else {
+            row().w_full().h_full().px(12.0).justify_center().pt(28.0)
+        }
         .child(
-            if centered {
-                row()
-                    .w_full()
-                    .h_full()
-                    .px(8.0)
-                    .justify_center()
-                    .items_center()
-            } else {
-                // BootstrapVue's non-centered modal dialog sits 1.75rem below
-                // the viewport top.
-                row().w_full().h_full().px(8.0).justify_center().pt(28.0)
-            }
-            .child(
-                col()
-                    .key(format!("{key}-dialog"))
-                    .role("dialog")
-                    .label(title)
-                    .focusable(true)
-                    .tab_index(-1)
-                    .modal(true, |s: &mut AppState| close_panels(s))
-                    .w_full()
-                    .max_w(500.0)
-                    .radius(6.0)
-                    .fill(t.surface)
-                    .border(1.0, t.border_light)
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .center_y()
-                            .px(16.0)
-                            .py(12.0)
-                            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-                            .child(text(title).font(TextStyle::new(17.0, 500.0)).color(t.text))
-                            .child(
-                                text("×")
-                                    .font(TextStyle::new(20.0, 400.0))
-                                    .color(t.text_muted)
-                                    .key(format!("{key}-close"))
-                                    .role("button")
-                                    .label("Close")
-                                    .focusable(true)
-                                    .focus_on_press()
-                                    .press_on_return()
-                                    .cursor(rune::Cursor::Pointer)
-                                    .px(4.0)
-                                    .on_press(|s: &mut AppState, _tx: &mut Tx| close_panels(s)),
-                            ),
-                    )
-                    .child(col().w_full().padding(16.0).child(content))
-                    .child(
-                        row()
-                            .w_full()
-                            .padding(12.0)
-                            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
-                            .child(actions),
-                    ),
-            ),
-        )
+            ui::modal_motion(col().key(format!("{key}-dialog")).role("dialog"))
+                .label(title)
+                .focusable(true)
+                .tab_index(-1)
+                .modal(true, |s: &mut AppState| close_panels(s))
+                .w_full()
+                .max_w(480.0)
+                .radius(ui::RADIUS_OVERLAY)
+                .fill(t.surface)
+                .border(1.0, t.border)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .center_y()
+                        .px(16.0)
+                        .py(12.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                        .child(text(title).font(type_::h5()).color(t.text))
+                        .child(
+                            text("×")
+                                .font(TextStyle::new(18.0, 400.0))
+                                .color(t.text_muted)
+                                .key(format!("{key}-close"))
+                                .role("button")
+                                .label("Close")
+                                .focusable(true)
+                                .focus_on_press()
+                                .press_on_return()
+                                .cursor(rune::Cursor::Pointer)
+                                .px(4.0)
+                                .on_press(|s: &mut AppState, _tx: &mut Tx| close_panels(s)),
+                        ),
+                )
+                .child(col().w_full().padding(16.0).child(content))
+                .child(
+                    row()
+                        .w_full()
+                        .padding(12.0)
+                        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+                        .child(actions),
+                ),
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -3333,7 +3380,7 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some("query-expand-events"))
             .expect("expand button");
-        assert_eq!(expand.fill, crate::theme::rgb(108, 117, 125));
+        assert_eq!(expand.fill, crate::theme::theme(false).surface_muted);
     }
 
     #[test]

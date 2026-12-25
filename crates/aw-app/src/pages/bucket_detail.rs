@@ -5,7 +5,7 @@ use aw_models::Event;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
-    hairline, icon, row, spacer, text, text_input,
+    hairline, icon, row, spacer, text,
 };
 
 use rune_kit::{DateField, DateFieldState, DateValue};
@@ -14,8 +14,8 @@ use crate::AppState;
 use crate::model::Load;
 use crate::routes::Route;
 use crate::shell::page_card;
-use crate::ui;
 use crate::theme::AwTheme;
+use crate::ui;
 
 use crate::pages::buckets::util;
 use crate::pages::event_editor::vue_number_input_value;
@@ -24,14 +24,6 @@ use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
 const PAGE_SIZE: usize = 100;
 const LIST_H: f32 = 400.0;
 
-static SYNC: Icon = Icon::svg(
-    "sync",
-    r#"<svg viewBox="0 0 512 512"><path d="M440.6 12.6c0-0.2 0-0.4 0-0.6 0-6.6 5.4-12 12-12h47.4c6.6 0 12 5.4 12 12v200.3c0 6.6-5.4 12-12 12h-200.2c-6.6 0-12-5.4-12-12v-47.4 0c0-6.6 5.4-12 12-12 0.2 0 0.4 0 0.6 0l101.5 4.9c-28.9-42.9-94.3-77.8-146-77.8-76.5 0-153.1 60.3-171 134.7-1.2 5.1-6.4 9.3-11.7 9.3h-49c-6.6 0-12-5.4-12-12 0-0.6 0.1-1.6 0.2-2.2 21.6-114.9 122.4-201.8 243.5-201.8h0.3c63.2 0 147.7 39.1 188.5 87.3zM255.8 432c76.5 0 153.1-60.4 171-134.7 1.2-5.1 6.4-9.3 11.7-9.3h49c6.6 0 12 5.4 12 12 0 0.6-0.1 1.6-0.2 2.2-21.6 114.9-122.4 201.8-243.6 201.8h-0.2c-63.1 0-147.5-39.1-188.4-87.2l4.1 82.6c0 0.2 0 0.4 0 0.6 0 6.6-5.4 12-12 12h0-47.3c-6.6 0-12-5.4-12-12v-200.3c0-6.6 5.4-12 12-12h200.2c6.6 0 12 5.4 12 12v47.4 0c0 6.6-5.4 12-12 12-0.2 0-0.4 0-0.6 0l-101.8-4.9c28.8 42.9 94.1 77.8 145.8 77.8h0.2z" fill="currentColor"/></svg>"#,
-);
-static EDIT: Icon = Icon::svg(
-    "edit",
-    r#"<svg viewBox="0 0 576 512"><path d="M402.6 83.2l90.2 90.2c3.8 3.8 3.8 10 0 13.8l-218.4 218.4-92.8 10.3c-12.4 1.4-22.9-9.1-21.5-21.5l10.3-92.8 218.4-218.4c3.8-3.8 10-3.8 13.8 0zM564.6 60.3c15.2 15.2 15.2 39.9 0 55.2l-35.4 35.4c-3.8 3.8-10 3.8-13.8 0l-90.2-90.2c-3.8-3.8-3.8-10 0-13.8l35.4-35.4c15.3-15.2 40-15.2 55.2 0zM384 346.2c0-3.2 1.3-6.2 3.5-8.5l40-40c7.6-7.5 20.5-2.2 20.5 8.5v157.8c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h285.8c10.7 0 16.1 12.9 8.5 20.5l-40 40c-2.3 2.2-5.3 3.5-8.5 3.5h-229.8v320h320v-101.8z" fill="currentColor"/></svg>"#,
-);
 static TAGS: Icon = Icon::svg(
     "tags",
     r#"<svg viewBox="0 0 640 512"><path d="M497.9 225.9c18.7 18.7 18.7 49.1 0 67.9l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-211.9-211.9c-7.8-7.8-14.1-23-14.1-33.9v-204.1c0-26.5 21.5-48 48-48h204.1c11 0 26.2 6.3 33.9 14.1zM112 160c26.5 0 48-21.5 48-48s-21.5-48-48-48-48 21.5-48 48 21.5 48 48 48zM625.9 293.8l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-0.4-0.4 174.1-174.1c17-17 26.4-39.6 26.4-63.6s-9.4-46.6-26.4-63.6l-196.2-196.2h48.7c11 0 26.2 6.3 33.9 14.1l211.9 211.9c18.7 18.7 18.7 49.1 0 67.9z" fill="currentColor"/></svg>"#,
@@ -41,7 +33,6 @@ static TAGS: Icon = Icon::svg(
 const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
 /// EventList's 11pt fields use the browser's tighter normal line box rather
 /// than the app-wide 21px label token.
-const FIELD_TEXT: rune::tok::TextStyle = rune::tok::TextStyle::new(14.6667, 400.0).lh(17.5);
 
 /// Bucket detail's `friendlytime` filter, including upstream's odd future
 /// fast path: a future timestamp is rendered as a negative second count rather
@@ -541,16 +532,12 @@ fn seg_button(
         .border(1.0, if selected { t.primary } else { t.border })
         .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
-        .child(
-            text(label)
-                .font(type_::tab())
-                .color(if selected { t.on_selection } else { t.text_muted }),
-        )
+        .child(text(label).font(type_::tab()).color(if selected {
+            t.on_selection
+        } else {
+            t.text_muted
+        }))
         .on_press(on_press)
-}
-
-fn rgb(r: u8, g: u8, b: u8) -> Color {
-    crate::theme::rgb(r, g, b)
 }
 
 fn meta_row(label: &'static str, value: String, mono: bool, t: AwTheme) -> El {
@@ -560,12 +547,7 @@ fn meta_row(label: &'static str, value: String, mono: bool, t: AwTheme) -> El {
         .gap(12.0)
         .py(4.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
-        .child(
-            text(label)
-                .font(type_::label())
-                .color(t.quiet)
-                .w(132.0),
-        )
+        .child(text(label).font(type_::label()).color(t.quiet).w(132.0))
         .child(
             text(value)
                 .font(if mono {
@@ -837,26 +819,14 @@ fn timeline(
     }
 
     let mut shape = Shape::new();
-    shape = shape.line(
-        [0.0, PLOT_H],
-        [width, PLOT_H],
-        1.0,
-        LineCap::Butt,
-        t.border,
-    );
+    shape = shape.line([0.0, PLOT_H], [width, PLOT_H], 1.0, LineCap::Butt, t.border);
     let step = axis_step(span, width);
     let step_ms = (step * 1000.0).round() as i64;
     let ticks = axis_ticks(fit_start, fit_end, step_ms);
     for ts in ticks.iter().copied() {
         let x = x_for(ts);
         if x >= 0.0 && x <= width {
-            shape = shape.line(
-                [x, 0.0],
-                [x, PLOT_H],
-                1.0,
-                LineCap::Butt,
-                t.border_light,
-            );
+            shape = shape.line([x, 0.0], [x, PLOT_H], 1.0, LineCap::Butt, t.border_light);
         }
     }
 
@@ -915,13 +885,7 @@ fn timeline(
     let now = Utc::now();
     let now_x = (now >= fit_start && now <= fit_end).then(|| x_for(now));
     if let Some(x) = now_x {
-        shape = shape.line(
-            [x, 0.0],
-            [x, PLOT_H],
-            1.5,
-            LineCap::Butt,
-            t.primary,
-        );
+        shape = shape.line([x, 0.0], [x, PLOT_H], 1.5, LineCap::Butt, t.primary);
     }
 
     let mut overlay = el()
@@ -1343,19 +1307,13 @@ fn data_value_editor(
                 Cursor::Pointer
             })
             .size(16.0, 16.0)
-            .radius(4.0)
+            .radius(2.0)
             .fill(if checked { t.primary } else { t.surface })
-            .border(
-                1.0,
-                if checked {
-                    t.primary
-                } else {
-                    rgb(173, 181, 189)
-                },
-            )
+            .border(1.0, if checked { t.primary } else { t.border })
+            .focus_ring(2.0, 2.0, t.primary)
             .center()
             .child(if checked {
-                text("✓").font(type_::label()).color(Color::WHITE)
+                text("✓").font(type_::label()).color(t.on_selection)
             } else {
                 text("").font(type_::label())
             });
@@ -1423,12 +1381,12 @@ fn editor_modal(
             .px(12.0)
             .py(8.0)
             .radius(4.0)
-            .fill(rgb(248, 215, 218))
-            .border(1.0, rgb(245, 198, 203))
+            .fill(t.danger.alpha(0.10))
+            .border_sides([0.0, 0.0, 0.0, 3.0], t.danger)
             .child(
                 text(err.clone())
                     .font(type_::body())
-                    .color(rgb(114, 28, 36))
+                    .color(t.danger)
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0),
@@ -1438,6 +1396,7 @@ fn editor_modal(
                 "event-editor-reload",
                 crate::i18n::tr(locale, "activity.refresh"),
                 !busy,
+                t,
                 |s, _tx| {
                     let Some(event_id) = s
                         .pages
@@ -1576,7 +1535,7 @@ fn editor_modal(
         .center_y()
         .px(16.0)
         .py(12.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
         .child(
             text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
                 .font(type_::h5())
@@ -1586,8 +1545,7 @@ fn editor_modal(
         header = header.child(spacer()).child(close);
     }
 
-    let mut dialog = col()
-        .key("editor-dialog")
+    let mut dialog = ui::modal_motion(col().key("editor-dialog"))
         .modal(true, |s: &mut AppState| {
             if !s.pages.bucket_detail.edit_busy {
                 let state = &mut s.pages.bucket_detail;
@@ -1601,9 +1559,9 @@ fn editor_modal(
         .tab_index(-1)
         .w_full()
         .max_w(500.0)
-        .radius(6.0)
+        .radius(4.0)
         .fill(t.surface)
-        .border(1.0, rgb(204, 204, 204))
+        .border(1.0, t.border)
         .child(header)
         .child(rows);
 
@@ -1617,8 +1575,6 @@ fn editor_modal(
                 "event-delete",
                 crate::i18n::tr(locale, "common.delete").into(),
                 &crate::pages::event_editor::TRASH_ICON,
-                t.danger,
-                rgb(200, 35, 51),
                 !busy,
                 t,
                 |s, _tx| {
@@ -1650,8 +1606,6 @@ fn editor_modal(
                             "event-cancel",
                             crate::i18n::tr(locale, "common.cancel").into(),
                             &crate::pages::event_editor::TIMES_ICON,
-                            rgb(108, 117, 125),
-                            rgb(90, 98, 104),
                             !busy,
                             t,
                             |s, _tx| {
@@ -1668,8 +1622,6 @@ fn editor_modal(
                         "event-save",
                         crate::i18n::tr(locale, "common.save").into(),
                         &crate::pages::event_editor::SAVE_ICON,
-                        t.primary,
-                        rgb(0, 105, 217),
                         !busy,
                         t,
                         |s, _tx| {
@@ -1714,33 +1666,30 @@ fn editor_modal(
                     )),
             );
         dialog = dialog
-            .child(hairline(rgb(222, 226, 230)).w_full())
+            .child(hairline(t.border_light).w_full())
             .child(buttons);
     }
 
-    let mut scrim = el()
-        .key("editor-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.5,
-        })
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(8.0)
-                .justify_center()
-                .items_center()
-                .child(dialog),
-        );
+    let mut scrim = ui::modal_scrim_motion(
+        el().key("editor-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .child(
+        row()
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .justify_center()
+            .items_center()
+            .child(dialog),
+    );
     if let Some(picker) = picker {
         scrim = scrim.child(event_editor_datetime::datetime_popup(
             "edit",
             picker,
             busy,
+            t,
             editor_datetime_action,
         ));
     }
@@ -1808,39 +1757,56 @@ fn editor_button(
     key: &'static str,
     label: String,
     glyph: &'static Icon,
-    fill: Color,
-    hover: Color,
     enabled: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let danger = key.contains("delete");
+    let secondary = key.contains("cancel");
+    let (fill, ink, border) = if danger {
+        (t.danger, t.on_selection, t.danger)
+    } else if secondary {
+        (t.surface, t.text_muted, t.border)
+    } else {
+        (t.primary, t.on_selection, t.primary)
+    };
     let mut button = el()
         .key(key)
         .role("button")
         .label(label.clone())
         .focusable(enabled)
+        .disabled(!enabled)
         .cursor(if enabled {
             Cursor::Pointer
         } else {
             Cursor::Default
         })
-        .px(12.0)
-        .py(6.0)
-        .radius(4.0)
+        .h(32.0)
+        .px(11.0)
+        .center()
+        .radius(2.0)
         .fill(fill)
-        .opacity(if enabled { 1.0 } else { 0.65 })
+        .border(1.0, border)
+        .focus_ring(2.0, 2.0, t.primary)
+        .opacity(if enabled { 1.0 } else { 0.45 })
         .child(
             row()
                 .center_y()
                 .gap(6.0)
-                .child(icon(glyph, 13.0).color(Color::WHITE))
-                .child(text(label).font(type_::body()).color(Color::WHITE)),
+                .child(icon(glyph, 13.0).color(ink))
+                .child(text(label).font(type_::tab()).color(ink)),
         );
     if enabled {
         button = button
             .focus_on_press()
             .press_on_return()
-            .hover_fill(hover)
+            .hover_fill(if danger {
+                t.danger.alpha(0.88)
+            } else if secondary {
+                t.surface_muted
+            } else {
+                t.primary.alpha(0.9)
+            })
             .on_press(on_press);
     }
     button
@@ -2324,10 +2290,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Upstream lays Mode and Range out as a two-row CSS grid. The refresh
     // note at the right does not push the Range row down, so the row overlaps
     // the taller outer flex row by exactly the height of that note.
-    let mut range_row = row().w_full().items_start().mt(8.0).gap(4.0).child(interval_label(
-        crate::i18n::tr(&locale, "ui.timeInterval.range"),
-        t,
-    ));
+    let mut range_row = row()
+        .w_full()
+        .items_start()
+        .mt(8.0)
+        .gap(4.0)
+        .child(interval_label(
+            crate::i18n::tr(&locale, "ui.timeInterval.range"),
+            t,
+        ));
     if state.last_duration_mode {
         for hours in DURATIONS {
             let pill = seg_button(

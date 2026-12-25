@@ -20,9 +20,7 @@ use rune_kit::{ControlSize, Kit, Select, SelectAppearance, SelectOption, SelectS
 use serde_json::{Value, json};
 
 use crate::AppState;
-use crate::model::{
-    CoreData, Usage, buckets_afk, buckets_window, data_string, event_seconds, format_duration,
-};
+use crate::model::{CoreData, Usage, buckets_afk, buckets_window, data_string, event_seconds};
 use crate::pages::timeline::viz::{color_from_string, friendly_duration};
 use crate::routes::Route;
 use crate::theme::awtype as type_;
@@ -34,8 +32,8 @@ use super::transform::Categorized;
 use super::tree::{CatNode, category_tree, sunburst};
 use super::views::{self, View, ViewElement};
 use super::{
-    browser_events, category_period_barchart_width, editor_events, hourly_barchart_width, keyed_usage,
-    last_path_component, missing_watcher_note, query_events, query_usage, vis_title,
+    browser_events, category_period_barchart_width, editor_events, hourly_barchart_width,
+    keyed_usage, last_path_component, missing_watcher_note, query_events, query_usage, vis_title,
 };
 
 const META_SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
@@ -320,19 +318,15 @@ fn busy_text(state: &super::State, locale: &str, t: AwTheme) -> El {
     text(label).font(type_::label()).color(t.text_muted)
 }
 
-fn danger(message: impl Into<String>, _t: AwTheme) -> El {
+fn danger(message: impl Into<String>, t: AwTheme) -> El {
     col()
         .w_full()
         .radius(4.0)
-        .border(1.0, rgb(245, 194, 199))
-        .fill(rgb(248, 215, 218))
-        .px(10.0)
-        .py(7.0)
-        .child(
-            text(message.into())
-                .font(type_::body())
-                .color(rgb(114, 28, 36)),
-        )
+        .border_sides([0.0, 0.0, 0.0, 3.0], t.danger)
+        .fill(t.danger.alpha(0.10))
+        .px(12.0)
+        .py(9.0)
+        .child(text(message.into()).font(type_::body()).color(t.danger))
 }
 
 fn info(message: impl Into<String>, t: AwTheme) -> El {
@@ -357,14 +351,14 @@ fn warning(message: impl Into<String>, t: AwTheme) -> El {
     col()
         .w_full()
         .radius(4.0)
-        .border(1.0, crate::theme::rgb(255, 238, 186))
-        .fill(crate::theme::rgb(255, 243, 205))
+        .border_sides([0.0, 0.0, 0.0, 3.0], t.warning)
+        .fill(t.warning.alpha(0.10))
         .px(8.0)
         .py(4.0)
         .child(
             text(message.into())
                 .font(type_::label())
-                .color(crate::theme::rgb(133, 100, 4))
+                .color(t.warning)
                 .wrap()
                 .w_full(),
         )
@@ -373,24 +367,21 @@ fn warning(message: impl Into<String>, t: AwTheme) -> El {
 /// BootstrapVue's default non-centered modal layer used by the New view and
 /// custom visualization dialogs. Its dialog sits 1.75rem below the viewport
 /// top; the pinned scrim keeps the rest of the dashboard visually inactive.
-pub fn modal_overlay(key: &'static str, content: El) -> El {
-    el().key(key)
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.45,
-        })
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(8.0)
-                .justify_center()
-                .pt(28.0)
-                .child(content),
-        )
+pub fn modal_overlay(key: &'static str, content: El, t: AwTheme) -> El {
+    crate::ui::modal_scrim_motion(
+        el().key(key)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .child(
+        row()
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .justify_center()
+            .pt(28.0)
+            .child(content),
+    )
 }
 
 fn action_button(
@@ -410,14 +401,15 @@ fn action_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(31.0)
+        .h(32.0)
         .px(11.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .fill(fill)
         .hover_fill(fill.alpha((fill.a * 0.88).max(0.0)))
         .border(1.0, border)
-        .child(text(label).font(type_::label()).color(foreground))
+        .focus_ring(2.0, 2.0, border)
+        .child(text(label).font(type_::tab()).color(foreground))
         .on_press(on_press)
 }
 
@@ -813,11 +805,7 @@ fn score_body(data: &ActivityData<'_>, t: AwTheme) -> El {
                 total_score
             ))
             .font(TextStyle::new(32.0, 650.0).lh(36.0))
-            .color(if total_score >= 0.0 {
-                rgb(25, 135, 84)
-            } else {
-                rgb(220, 53, 69)
-            })
+            .color(if total_score >= 0.0 { t.pos } else { t.neg })
             .align(Align::Center)
             .w_full(),
         );
@@ -905,11 +893,7 @@ fn score_row(
         .child(
             text(format!("{}{:.1}", if positive { "+" } else { "" }, score))
                 .font(type_::h5())
-                .color(if positive {
-                    rgb(25, 135, 84)
-                } else {
-                    rgb(220, 53, 69)
-                }),
+                .color(if positive { t.pos } else { t.neg }),
         )
 }
 
@@ -1595,7 +1579,7 @@ fn legend_swatch(key: &'static str, label: &'static str, fill: Color) -> El {
         .child(
             text(label)
                 .font(TextStyle::new(12.0, 600.0).lh(14.0))
-                .color(Color::WHITE),
+                .color(crate::theme::ink_on(fill)),
         )
 }
 
@@ -1682,12 +1666,10 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         let outer = radius_at(arc.depth, true);
         let inner = radius_at(arc.depth, false);
         let sector = ring_segment_svg(CX, CY, outer, inner, arc.x0, arc.x1);
-        shape = shape.fill_svg(&sector, arc.color).stroke_svg(
-            &sector,
-            1.0,
-            LineCap::Butt,
-            Color::WHITE,
-        );
+        shape =
+            shape
+                .fill_svg(&sector, arc.color)
+                .stroke_svg(&sector, 1.0, LineCap::Butt, t.surface);
     }
 
     // Quarter-hour labels use upstream's radius-155/170 tick and radius-130/140
@@ -1716,7 +1698,7 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             [CX + 170.0 * cos, CY + 170.0 * sin],
             1.0,
             LineCap::Butt,
-            rgb(204, 204, 204),
+            t.border,
         );
     }
     chart = chart.child(
@@ -1731,7 +1713,7 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         chart = chart.child(
             text(label.clone())
                 .font(TextStyle::new(14.4, 400.0).lh(17.0))
-                .color(rgb(153, 153, 153))
+                .color(t.quiet)
                 .align(Align::Center)
                 .w(64.0)
                 .absolute(x - 32.0, y - 8.0),
@@ -1767,7 +1749,7 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     chart = chart.child(
         text(crate::i18n::tr(data.locale, center_key))
             .font(TextStyle::new(24.0, 400.0).lh(28.0))
-            .color(rgb(221, 221, 221))
+            .color(t.text_muted)
             .align(Align::Center)
             .w(140.0)
             .absolute(CX - 70.0, 260.0),
@@ -1978,9 +1960,9 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     let x_for_ms =
         |ms: i64| plot_x + ((ms - start.timestamp_millis()) as f64 / range_ms) as f32 * plot_w;
 
-    let axis_line = rgb(191, 191, 191);
-    let minor_grid = rgb(229, 229, 229);
-    let axis_text = rgb(77, 77, 77);
+    let axis_line = t.border;
+    let minor_grid = t.border_light;
+    let axis_text = t.text_muted;
     let mut shape = Shape::new().rect([0.0, 0.0, WIDTH, height], t.surface);
     shape = shape.line([0.0, 0.0], [WIDTH, 0.0], 1.0, LineCap::Butt, axis_line);
     shape = shape.line(
@@ -2081,13 +2063,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
     let now = Utc::now();
     if now >= start && now < end {
         let x = x_for_ms(now.timestamp_millis());
-        shape = shape.line(
-            [x, 0.0],
-            [x, plot_h],
-            2.0,
-            LineCap::Butt,
-            rgb(255, 127, 110),
-        );
+        shape = shape.line([x, 0.0], [x, plot_h], 2.0, LineCap::Butt, t.danger);
     }
 
     let mut overlay = el()
@@ -2126,11 +2102,13 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
             let width = (x2 - x).max(2.0);
             let y = row_tops[row_index] + 10.0;
             let title = timeline_title_attr(&lane.bucket_type, event);
+            let fill =
+                timeline_event_color(&lane.bucket_type, event, &classes, &data.core.settings);
             if width > 12.0 {
                 overlay = overlay.child(
                     text(title.clone())
                         .font(type_::body())
-                        .color(rgb(26, 26, 26))
+                        .color(crate::theme::ink_on(fill))
                         .size((width - 10.0).max(1.0), 24.0)
                         .absolute(x + 5.0, y + 6.0),
                 );
@@ -3425,11 +3403,7 @@ fn visualization_card(
     if large {
         card = card.w_full();
     } else {
-        card = card
-            .grow(1.0)
-            .shrink()
-            .min_w(300.0)
-            .max_w(540.0);
+        card = card.grow(1.0).shrink().min_w(300.0).max_w(540.0);
     }
     let rect_key = card_rect_key(view_id, index);
     card.on_layout(move |s: &mut AppState, rect| {
@@ -3574,7 +3548,7 @@ pub fn render_activity_view(
                 ),
                 t.surface,
                 t.text,
-                outline_color_dark(),
+                t.border,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     if s.pages.activity.saving {
                         return;
@@ -3589,10 +3563,6 @@ pub fn render_activity_view(
         );
     }
     out
-}
-
-fn outline_color_dark() -> Color {
-    rgb(33, 37, 41)
 }
 
 pub fn missing_view_panel(view_id: &str, locale: &str, t: AwTheme) -> El {
@@ -3652,9 +3622,9 @@ pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El
         .child(action_button(
             "empty-view-save",
             crate::i18n::tr(locale, "activityView.save"),
-            rgb(25, 135, 84),
-            Color::WHITE,
-            rgb(25, 135, 84),
+            t.primary,
+            t.on_selection,
+            t.primary,
             |s: &mut AppState, _tx: &mut Tx| {
                 if s.pages.activity.saving {
                     return;
@@ -3667,7 +3637,7 @@ pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El
             crate::i18n::tr(locale, "activityView.cancel"),
             t.surface,
             t.text,
-            outline_color_dark(),
+            t.border,
             |s: &mut AppState, _tx: &mut Tx| {
                 if s.pages.activity.saving {
                     return;
@@ -3678,9 +3648,9 @@ pub fn empty_edit_controls(state: &super::State, locale: &str, t: AwTheme) -> El
         .child(action_button(
             "empty-view-restore-defaults",
             crate::i18n::tr(locale, "activityView.restoreDefaults"),
-            rgb(255, 193, 7),
-            rgb(33, 37, 41),
-            rgb(255, 193, 7),
+            t.warning,
+            t.on_selection,
+            t.warning,
             |s: &mut AppState, _tx: &mut Tx| {
                 if s.pages.activity.saving {
                     return;
@@ -3750,9 +3720,9 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             .child(action_button(
                 format!("view-save-{}", view.id),
                 crate::i18n::tr(locale, "activityView.save"),
-                rgb(25, 135, 84),
-                Color::WHITE,
-                rgb(25, 135, 84),
+                t.primary,
+                t.on_selection,
+                t.primary,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     if s.pages.activity.saving {
                         return;
@@ -3779,7 +3749,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
                 crate::i18n::tr(locale, "activityView.cancel"),
                 t.surface,
                 t.text,
-                outline_color_dark(),
+                t.border,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     if s.pages.activity.saving {
                         return;
@@ -3796,9 +3766,9 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             .child(action_button(
                 format!("view-restore-defaults-{}", view.id),
                 crate::i18n::tr(locale, "activityView.restoreDefaults"),
-                rgb(255, 193, 7),
-                rgb(33, 37, 41),
-                rgb(255, 193, 7),
+                t.warning,
+                t.on_selection,
+                t.warning,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     if s.pages.activity.saving {
                         return;
@@ -3809,9 +3779,9 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             .child(action_button(
                 format!("view-remove-{}", view.id),
                 crate::i18n::tr(locale, "activityView.remove"),
-                rgb(220, 53, 69),
-                Color::WHITE,
-                rgb(220, 53, 69),
+                t.danger,
+                t.on_selection,
+                t.danger,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     if !s.pages.activity.saving {
                         s.pages.activity.confirm_remove = true;
@@ -3831,7 +3801,7 @@ pub fn edit_controls(view: &View, state: &super::State, locale: &str, t: AwTheme
             format!("✎  {}", crate::i18n::tr(locale, "activityView.editView")),
             t.surface,
             t.text,
-            outline_color_dark(),
+            t.border,
             {
                 let name = view.name.clone();
                 move |s: &mut AppState, _tx: &mut Tx| {
@@ -3904,9 +3874,9 @@ pub fn remove_view_modal(view: &View, locale: &str, t: AwTheme) -> El {
         .child(action_button(
             "remove-view-confirm",
             crate::i18n::tr(locale, "activityView.removeViewOk"),
-            rgb(220, 53, 69),
-            Color::WHITE,
-            rgb(220, 53, 69),
+            t.danger,
+            t.on_selection,
+            t.danger,
             move |s: &mut AppState, _tx: &mut Tx| {
                 mark_views_dirty(s);
                 views::remove_view(&mut s.pages.activity.views, &view_remove);
@@ -3916,8 +3886,7 @@ pub fn remove_view_modal(view: &View, locale: &str, t: AwTheme) -> El {
                 }
             },
         ));
-    let dialog = col()
-        .key("remove-view-dialog")
+    let dialog = crate::ui::modal_motion(col().key("remove-view-dialog"))
         .role("dialog")
         .label(crate::i18n::tr(locale, "activityView.removeViewTitle"))
         .modal(true, |s: &mut AppState| {
@@ -3961,28 +3930,24 @@ pub fn remove_view_modal(view: &View, locale: &str, t: AwTheme) -> El {
         .child(hairline(t.border_light).w_full())
         .child(buttons);
 
-    el().key("remove-view-modal")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.45,
-        })
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(8.0)
-                .justify_center()
-                .items_center()
-                .child(dialog),
-        )
+    crate::ui::modal_scrim_motion(
+        el().key("remove-view-modal")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .child(
+        row()
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .justify_center()
+            .items_center()
+            .child(dialog),
+    )
 }
 
 pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
-    let mut panel = col()
-        .role("dialog")
+    let mut panel = crate::ui::modal_motion(col().role("dialog"))
         .label(crate::i18n::tr(locale, "activity.newViewTitle"))
         .modal(true, |s: &mut AppState| {
             if !s.pages.activity.new_view_saving {
@@ -4052,9 +4017,9 @@ pub fn new_view_panel(state: &super::State, locale: &str, t: AwTheme) -> El {
                 .child(action_button(
                     "new-view-create",
                     crate::i18n::tr(locale, "activity.create"),
-                    rgb(25, 135, 84),
-                    Color::WHITE,
-                    rgb(25, 135, 84),
+                    t.primary,
+                    t.on_selection,
+                    t.primary,
                     |s: &mut AppState, _tx: &mut Tx| {
                         if s.pages.activity.new_view_saving || s.pages.activity.saving {
                             return;
@@ -4101,8 +4066,7 @@ pub fn custom_vis_panel(
     locale: &str,
     t: AwTheme,
 ) -> El {
-    let mut panel = col()
-        .role("dialog")
+    let mut panel = crate::ui::modal_motion(col().role("dialog"))
         .label(crate::i18n::tr(
             locale,
             "ui.activity.addCustomVisualization",
@@ -4174,9 +4138,9 @@ pub fn custom_vis_panel(
                 .child(action_button(
                     "custom-vis-add",
                     crate::i18n::tr(locale, "ui.activity.add"),
-                    rgb(25, 135, 84),
-                    Color::WHITE,
-                    rgb(25, 135, 84),
+                    t.primary,
+                    t.on_selection,
+                    t.primary,
                     {
                         let view_id = current_view_id.to_string();
                         move |s: &mut AppState, _tx: &mut Tx| {

@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use rune::{
-    Cursor, El, Icon, ImageFilter, Pixels, Tx, col, el, hairline, icon, row, text,
+    Anim, Cursor, El, Icon, ImageFilter, Pixels, Transition, Tx, col, el, hairline, icon, row, text,
 };
 
 use crate::theme::AwTheme;
@@ -188,12 +188,7 @@ pub fn acta_mark(t: AwTheme, size: f32) -> El {
 }
 
 fn bayer4_inked(cx: u32, cy: u32) -> bool {
-    const BAYER4: [[u8; 4]; 4] = [
-        [0, 8, 2, 10],
-        [12, 4, 14, 6],
-        [3, 11, 1, 9],
-        [15, 7, 13, 5],
-    ];
+    const BAYER4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     BAYER4[cy as usize][cx as usize] <= 5
 }
 
@@ -243,6 +238,75 @@ pub fn gap_key(label: impl Into<String>, t: AwTheme) -> El {
         .gap(6.0)
         .child(stipple_swatch(14.0, t))
         .child(text(label.into()).font(type_::label()).color(t.quiet))
+}
+
+/// Page content changes land instantly; occasional surfaces below opt in.
+pub fn instant_motion(el: El) -> El {
+    el.instant_changes()
+        .transition(Transition::none())
+        .transition_motion(Anim::INSTANT, Anim::INSTANT)
+}
+
+fn scoped_motion(el: El, transition: Transition, enter: f32, exit: f32) -> El {
+    if crate::theme::active_reduced_motion() {
+        el.transition(Transition::none())
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+    } else {
+        el.transition(transition)
+            .transition_motion(crate::theme::tween(enter), crate::theme::tween(exit))
+    }
+}
+
+/// Shared modal shell: 220/160 ms from 0.97 scale plus fade.
+pub fn modal_motion(el: El) -> El {
+    scoped_motion(
+        el,
+        Transition::scale(0.97).combined(Transition::opacity()),
+        0.22,
+        0.16,
+    )
+}
+
+pub fn modal_scrim_motion(el: El) -> El {
+    scoped_motion(el, Transition::opacity(), 0.22, 0.16)
+}
+
+/// Mobile navigation drawer: 240/180 ms slide and fade.
+pub fn drawer_motion(el: El) -> El {
+    scoped_motion(
+        el,
+        Transition::offset(-24.0, 0.0).combined(Transition::opacity()),
+        0.24,
+        0.18,
+    )
+}
+
+pub fn drawer_scrim_motion(el: El) -> El {
+    scoped_motion(el, Transition::opacity(), 0.24, 0.18)
+}
+
+/// Inline disclosure panels: 160/120 ms.
+pub fn disclosure_motion(el: El) -> El {
+    scoped_motion(
+        el,
+        Transition::offset(0.0, -4.0).combined(Transition::opacity()),
+        0.16,
+        0.12,
+    )
+}
+
+/// Anchored pickers: 140/100 ms from the anchor.
+pub fn picker_motion(el: El) -> El {
+    scoped_motion(
+        el,
+        Transition::scale(0.97).combined(Transition::opacity()),
+        0.14,
+        0.10,
+    )
+}
+
+pub fn picker_scrim_motion(el: El) -> El {
+    scoped_motion(el, Transition::opacity(), 0.14, 0.10)
 }
 
 pub fn rule(t: AwTheme) -> El {
@@ -303,11 +367,7 @@ pub fn section_head(title: impl Into<String>, meta: Option<String>, t: AwTheme) 
         .justify_between()
         .gap(10.0)
         .flex_wrap()
-        .child(
-            text(title.into())
-                .font(type_::section())
-                .color(t.text),
-        );
+        .child(text(title.into()).font(type_::section()).color(t.text));
     if let Some(meta) = meta {
         line = line.child(text(meta).font(type_::label()).color(t.quiet));
     }
@@ -379,11 +439,7 @@ pub fn button_ghost(
         .hover_fill(t.surface_muted)
         .press_fill(t.recess)
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            text(label_text)
-                .font(type_::control())
-                .color(t.text_muted),
-        )
+        .child(text(label_text).font(type_::control()).color(t.text_muted))
         .on_press(on_press)
 }
 
@@ -404,11 +460,7 @@ pub fn button_quiet(
         .hover_fill(t.surface_muted)
         .press_fill(t.recess)
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            text(label_text)
-                .font(type_::label())
-                .color(t.primary),
-        )
+        .child(text(label_text).font(type_::label()).color(t.primary))
         .on_press(on_press)
 }
 
@@ -434,13 +486,11 @@ pub fn icon_button(
         })
         .press_fill(t.recess)
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            icon(glyph, 15.0).color(if selected {
-                t.on_selection
-            } else {
-                t.text_muted
-            }),
-        )
+        .child(icon(glyph, 15.0).color(if selected {
+            t.on_selection
+        } else {
+            t.text_muted
+        }))
         .on_press(on_press)
 }
 
@@ -471,15 +521,11 @@ pub fn seg_button(
         })
         .press_fill(t.recess)
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            text(label_text)
-                .font(type_::tab())
-                .color(if selected {
-                    t.on_selection
-                } else {
-                    t.text_muted
-                }),
-        )
+        .child(text(label_text).font(type_::tab()).color(if selected {
+            t.on_selection
+        } else {
+            t.text_muted
+        }))
         .on_press(on_press)
 }
 
@@ -506,11 +552,11 @@ pub fn chip_button(
         .hover_fill(t.surface_muted)
         .press_fill(t.recess)
         .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            text(label_text)
-                .font(type_::tab())
-                .color(if selected { t.text } else { t.text_muted }),
-        )
+        .child(text(label_text).font(type_::tab()).color(if selected {
+            t.text
+        } else {
+            t.text_muted
+        }))
         .on_press(on_press)
 }
 
@@ -546,8 +592,7 @@ pub fn tab_button(
 }
 
 pub fn input_frame(t: AwTheme) -> El {
-    el()
-        .min_h(CONTROL_HEIGHT)
+    el().min_h(CONTROL_HEIGHT)
         .px(8.0)
         .center_y()
         .radius(RADIUS_CONTROL)
@@ -567,11 +612,7 @@ pub fn stat(
     t: AwTheme,
 ) -> El {
     let mut cell = col().grow(1.0).min_w(140.0).px(14.0).py(10.0);
-    cell = cell.child(
-        text(label.into())
-            .font(type_::label())
-            .color(t.quiet),
-    );
+    cell = cell.child(text(label.into()).font(type_::label()).color(t.quiet));
     cell = cell.child(
         text(value.into())
             .font(type_::figure())
@@ -612,12 +653,7 @@ pub fn stat_strip(key: &'static str, t: AwTheme, cells: Vec<El>) -> El {
     strip
 }
 
-pub fn notice(
-    key: &'static str,
-    tone: NoticeTone,
-    message: String,
-    t: AwTheme,
-) -> El {
+pub fn notice(key: &'static str, tone: NoticeTone, message: String, t: AwTheme) -> El {
     let (fg, bg, glyph): (rune::Color, rune::Color, &'static Icon) = match tone {
         NoticeTone::Info => (t.primary, t.primary.alpha(0.10), &ICON_INFO),
         NoticeTone::Success => (t.success, t.success.alpha(0.10), &ICON_CHECK),
@@ -635,13 +671,7 @@ pub fn notice(
         .fill(bg)
         .border_sides([0.0, 0.0, 0.0, 3.0], fg)
         .child(icon(glyph, 15.0).color(fg).mt(1.0))
-        .child(
-            text(message)
-                .font(type_::body())
-                .color(fg)
-                .wrap()
-                .grow(1.0),
-        )
+        .child(text(message).font(type_::body()).color(fg).wrap().grow(1.0))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -700,4 +730,21 @@ pub fn legend_sep(t: AwTheme) -> El {
 /// Square category dot paired with a readable label outside the fill.
 pub fn category_swatch(color: rune::Color) -> El {
     el().w(8.0).h(8.0).fill(color)
+}
+/// Thin proportional bar used by goal and summary cells.
+pub fn progress_bar(ratio: f32, fill: rune::Color, t: AwTheme) -> El {
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut track = row().w_full().h(6.0).fill(t.border_light).border_layout();
+    if ratio >= 1.0 {
+        track = track.child(el().w_full().h(6.0).fill(fill));
+    } else if ratio > 0.0 {
+        track = track
+            .child(el().grow(ratio).h(6.0).fill(fill))
+            .child(el().grow(1.0 - ratio).h(6.0));
+    }
+    track
 }

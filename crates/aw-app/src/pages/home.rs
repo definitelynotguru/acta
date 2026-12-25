@@ -7,100 +7,15 @@ use crate::theme::awtype as type_;
 use aw_models::Bucket;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use rune::prefs::Prefs;
-use rune::{Cursor, Cx, El, Link, Span, Tx, col, el, icon, rich, row, text};
+use rune::{Cx, El, Tx, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::model::Load;
 use crate::routes::{Route, SettingsGroup};
-use crate::shell::{divider, page_card, page_title, section_title};
+use crate::shell::page_card;
+use crate::theme::AwTheme;
 use crate::ui;
-use crate::theme::{AwTheme, rgb};
 
-/// A small filled round bullet marker, drawn rather than typeset so it does
-/// not depend on font glyph coverage.
-fn bullet_dot(t: AwTheme) -> El {
-    // Bootstrap lists reserve a 40px inline-start gutter. The marker sits in
-    // that gutter while the text starts at its end; reproducing only the dot
-    // without the gutter makes Home look much denser than upstream.
-    el().w(28.0)
-        .h(24.0)
-        .center()
-        .child(el().size(5.5, 5.5).radius(3.0).fill(t.text))
-}
-
-/// Inline-flow content: words and links in a wrapping row, so long sentences
-/// wrap the way the web UI's flowing text does. `parts` are either plain
-/// words (rendered in the body color) or links. Spaces are part of the word
-/// text, matching upstream typography.
-enum Part {
-    Word(&'static str),
-    Link(&'static str, &'static str, &'static str),
-}
-
-fn flow(parts: &[Part], t: AwTheme) -> El {
-    let mut content = String::new();
-    let mut spans = Vec::new();
-    let mut links = Vec::new();
-    let mut urls = Vec::new();
-    for part in parts {
-        let (text_part, link) = match part {
-            Part::Word(word) => (*word, None),
-            Part::Link(key, label, url) => (*label, Some((*key, *url))),
-        };
-        let start = content.len();
-        content.push_str(text_part);
-        let end = content.len();
-        if let Some((key, url)) = link {
-            spans.push(Span::new(start, end).color(t.primary));
-            links.push(Link::new(start..end, key).href(url));
-            urls.push((key, url));
-        }
-    }
-    let mut out = rich(content, spans)
-        .font(type_::body())
-        .color(t.text)
-        .w_full()
-        .wrap();
-    for link in links {
-        out = out.link(link);
-    }
-    out.on_link(move |_s: &mut AppState, id: &str, tx: &mut Tx| {
-        if let Some((_, url)) = urls.iter().find(|(key, _)| *key == id) {
-            let _ = tx.open_url(url);
-        }
-    })
-}
-
-/// Split a static sentence into per-word parts keeping the spaces, so the
-/// wrapping row can break lines at word boundaries.
-fn words(sentence: &'static str) -> Vec<Part> {
-    let mut parts = Vec::new();
-    let mut rest = sentence;
-    while !rest.is_empty() {
-        match rest.find(' ') {
-            Some(index) => {
-                parts.push(Part::Word(&rest[..index + 1]));
-                rest = &rest[index + 1..];
-            }
-            None => {
-                parts.push(Part::Word(rest));
-                break;
-            }
-        }
-    }
-    parts
-}
-
-fn bullet(parts: Vec<Part>, t: AwTheme) -> El {
-    row()
-        .items_start()
-        .w_full()
-        .pl(10.0)
-        .child(bullet_dot(t))
-        .child(flow(&parts, t).grow(1.0).shrink().min_w(0.0))
-}
-
-const SNOOZE_DAYS: i64 = 90;
 const POWER_USER_MIN_BUCKETS: usize = 6;
 const POWER_USER_MIN_HOSTS: usize = 2;
 const INSTALL_AGE_DAYS: i64 = 30;
@@ -148,13 +63,6 @@ impl Default for State {
 
 fn prefs() -> Prefs {
     Prefs::open(PREFS_APP_ID)
-}
-
-fn snooze(state: &mut State) {
-    state.supporter_nudge_hidden = true;
-    let until = (Utc::now() + chrono::Duration::days(SNOOZE_DAYS)).to_rfc3339();
-    state.supporter_nudge_snoozed_until = Some(until.clone());
-    let _ = prefs().set(SNOOZE_KEY, &until);
 }
 
 fn snooze_active(snoozed_until: Option<&str>, now: DateTime<Utc>) -> bool {
@@ -337,31 +245,6 @@ pub(crate) fn supporter_nudge_source(
     supporter_nudge_source_with_engagement(buckets, now, has_regular_engagement(now))
 }
 
-fn nudge_button(
-    key: &'static str,
-    label: &'static str,
-    fill: rune::Color,
-    action: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    text(label)
-        .font(type_::label())
-        .color(rgb(255, 255, 255))
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(4.0)
-        .radius(4.0)
-        .fill(fill)
-        .border(1.0, fill)
-        .border_layout()
-        .on_press(move |s: &mut AppState, tx: &mut Tx| action(s, tx))
-}
-
 pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
     if !matches!(s.route, Route::Home) || s.pages.home.supporter_nudge_evaluated {
         return;
@@ -383,76 +266,6 @@ pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
     let state = &mut s.pages.home;
     state.supporter_nudge_evaluated = true;
     state.supporter_nudge_source = source;
-}
-
-fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
-    let url = match source {
-        "inapp-tenure" => "https://activitywatch.net/go/?src=inapp-tenure",
-        "inapp-regular" => "https://activitywatch.net/go/?src=inapp-regular",
-        _ => "https://activitywatch.net/go/?src=inapp-setup",
-    };
-    row()
-        .key("home-supporter-nudge")
-        .w_full()
-        .items_center()
-        .gap(0.0)
-        .pl(20.0)
-        .py(12.0)
-        .radius(4.0)
-        .fill(rgb(212, 237, 218))
-        .border(1.0, rgb(195, 230, 203))
-        .border_layout()
-        .child(
-            text(crate::i18n::tr(locale, "home.supporterNudge.message"))
-                .font(type_::body())
-                .color(rgb(21, 87, 36))
-                .wrap(),
-        )
-        .child(
-            nudge_button(
-                "home-nudge-support",
-                crate::i18n::tr(locale, "home.supporterNudge.support"),
-                rgb(13, 110, 253),
-                move |s, tx| {
-                    snooze(&mut s.pages.home);
-                    let _ = tx.open_url(url);
-                },
-            )
-            .ml(8.0),
-        )
-        .child(
-            text(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
-                .font(type_::label())
-                .color(t.primary)
-                .key("home-nudge-not-now")
-                .role("button")
-                .label(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .px(8.0)
-                .py(4.0)
-                .border(1.0, rune::Color::TRANSPARENT)
-                .border_layout()
-                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
-                .ml(4.0),
-        )
-        .child(el().grow(1.0))
-        .child(
-            el().w(55.7)
-                .h(31.0)
-                .center()
-                .key("home-nudge-close")
-                .role("button")
-                .label("Close supporter nudge")
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
-                .child(text("×").font(type_::body()).color(rgb(21, 87, 36))),
-        )
 }
 
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
@@ -533,7 +346,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mut by_host: BTreeMap<String, Vec<&Bucket>> = BTreeMap::new();
     for bucket in core.buckets.values() {
-        by_host.entry(bucket.hostname.clone()).or_default().push(bucket);
+        by_host
+            .entry(bucket.hostname.clone())
+            .or_default()
+            .push(bucket);
     }
     for buckets in by_host.values_mut() {
         buckets.sort_by(|a, b| a.id.cmp(&b.id));
@@ -557,19 +373,31 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .buckets
         .values()
         .filter_map(|bucket| {
-            bucket
-                .last_updated
-                .or_else(|| core.bucket_events(&bucket.id).iter().map(|e| e.timestamp).max())
+            bucket.last_updated.or_else(|| {
+                core.bucket_events(&bucket.id)
+                    .iter()
+                    .map(|e| e.timestamp)
+                    .max()
+            })
         })
         .max()
         .map(|ts| ts.with_timezone(&Local).format("%b %-d, %H:%M").to_string());
     let last_event_value = last_event.clone().unwrap_or_else(|| "—".into());
-    let sources_meta = crate::i18n::interpolate(
-        tr("home.overview.sourcesMeta"),
-        &[
-            ("buckets", &bucket_count.to_string()),
-            ("hosts", &host_count.to_string()),
-        ],
+    let count_label = |count: usize, singular: &'static str, plural: &'static str| {
+        if count == 1 {
+            tr(singular).to_string()
+        } else {
+            tr(plural).to_lowercase()
+        }
+    };
+    let sources_meta = format!(
+        "{bucket_count} {} · {host_count} {}",
+        count_label(
+            bucket_count,
+            "home.overview.bucketOne",
+            "home.overview.buckets"
+        ),
+        count_label(host_count, "home.overview.hostOne", "home.overview.hosts"),
     );
 
     let mut page = page_card("page-home", t)
@@ -598,7 +426,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     ui::stat(
                         tr("home.overview.buckets"),
                         bucket_count.to_string(),
-                        Some(format!("{host_count} {}", tr("home.overview.hosts").to_lowercase())),
+                        Some(format!(
+                            "{host_count} {}",
+                            count_label(host_count, "home.overview.hostOne", "home.overview.hosts")
+                        )),
                         t,
                     ),
                     ui::stat(
@@ -661,16 +492,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .pb(4.0)
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                     .child(icon(&ui::icons::HOST, 14.0).color(t.quiet))
-                    .child(
-                        text(host.clone())
-                            .font(type_::strong())
-                            .color(t.text),
-                    )
+                    .child(text(host.clone()).font(type_::strong()).color(t.text))
                     .child(ui::section_meta(
                         format!(
                             "{} {}",
                             buckets.len(),
-                            tr("home.overview.buckets").to_lowercase()
+                            count_label(
+                                buckets.len(),
+                                "home.overview.bucketOne",
+                                "home.overview.buckets"
+                            )
                         ),
                         t,
                     )),
@@ -715,11 +546,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .font(type_::label())
                                 .color(t.quiet),
                         )
-                        .child(
-                            text(updated)
-                                .font(type_::label())
-                                .color(t.quiet),
-                        )
+                        .child(text(updated).font(type_::label()).color(t.quiet))
                         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                             s.set_route(Route::Bucket {
                                 id: route_id.clone(),

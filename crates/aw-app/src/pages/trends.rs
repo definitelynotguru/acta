@@ -13,8 +13,10 @@ use crate::pages::timeline::viz::{
     button_dark_px3, categories, category_color, clickable_chip, info_alert,
 };
 use crate::shell::page_card;
+use crate::theme::AwTheme;
+#[cfg(test)]
+use crate::theme::rgb;
 use crate::ui;
-use crate::theme::{AwTheme, rgb};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum TrendGroupBy {

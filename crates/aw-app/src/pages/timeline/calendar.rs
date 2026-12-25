@@ -6,8 +6,10 @@ use rune::{Color, Cursor, El, LineCap, ScrollSpec, Shape, Tx, canvas, col, el, r
 
 use crate::AppState;
 use crate::model::{CoreData, data_string, event_seconds};
+use crate::theme::AwTheme;
 use crate::theme::awtype as type_;
-use crate::theme::{AwTheme, rgb};
+#[cfg(test)]
+use crate::theme::rgb;
 
 use super::viz::{button, checkbox_row, color_from_string, select_menu};
 use super::{RowEvent, TimelineRow};
@@ -288,6 +290,7 @@ fn fc_button(
     key: &'static str,
     label: impl Into<String>,
     enabled: bool,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
@@ -298,24 +301,21 @@ fn fc_button(
         .focusable(enabled)
         .focus_on_press()
         .press_on_return()
+        .focus_ring(2.0, 2.0, t.primary)
         .cursor(if enabled {
             Cursor::Pointer
         } else {
             Cursor::Default
         })
-        .h(38.8)
-        .px(10.4)
+        .h(32.0)
+        .px(11.0)
         .center()
-        .radius(4.0)
-        .fill(rgb(44, 62, 80))
-        .hover_fill(if enabled {
-            rgb(30, 43, 55)
-        } else {
-            rgb(44, 62, 80)
-        })
-        .border(1.0, rgb(44, 62, 80))
+        .radius(2.0)
+        .fill(t.surface)
+        .hover_fill(if enabled { t.surface_muted } else { t.surface })
+        .border(1.0, t.border)
         .opacity(if enabled { 1.0 } else { 0.65 })
-        .child(text(label).font(type_::body()).color(Color::WHITE));
+        .child(text(label).font(type_::tab()).color(t.text_muted));
     if enabled {
         button = button.on_press(on_press);
     }
@@ -376,15 +376,15 @@ fn calendar_grid(
     let height = HEADER_H + viewport_h + 1.0;
     let grid_w = width - AXIS_W - 1.0;
     let column_w = grid_w / columns;
-    let border = rgb(221, 221, 221);
-    let minor = rgb(238, 238, 238);
+    let border = t.border;
+    let minor = t.border_light;
     let now = Local::now();
     let today = now.date_naive();
 
     // Fixed chrome: the day header and the frame stay in place while the
     // timegrid body scrolls inside them, as in FullCalendar's scrollgrid.
-    let mut chrome = Shape::new().rect([0.0, 0.0, width, height], Color::WHITE);
-    chrome = chrome.rect([0.0, 0.0, width, HEADER_H], rgb(247, 247, 247));
+    let mut chrome = Shape::new().rect([0.0, 0.0, width, height], t.surface);
+    chrome = chrome.rect([0.0, 0.0, width, HEADER_H], t.surface_muted);
     chrome = chrome.line([0.0, 0.0], [width, 0.0], 1.0, LineCap::Butt, border);
     chrome = chrome.line(
         [0.0, height - 1.0],
@@ -421,17 +421,12 @@ fn calendar_grid(
     }
 
     // Scrolling body coordinates start at slotMinTime rather than at the day header.
-    let mut body_shape = Shape::new().rect([0.0, 0.0, width, content_h], Color::WHITE);
+    let mut body_shape = Shape::new().rect([0.0, 0.0, width, content_h], t.surface);
     if let Some(column) = dates.iter().position(|day| *day == today) {
         // FullCalendar marks today's timegrid column with rgba(255,220,40,.15).
         body_shape = body_shape.rect(
             [AXIS_W + column as f32 * column_w, 0.0, column_w, grid_h],
-            Color {
-                r: 1.0,
-                g: 220.0 / 255.0,
-                b: 40.0 / 255.0,
-                a: 0.15,
-            },
+            t.primary.alpha(0.10),
         );
     }
     body_shape = body_shape.line(
@@ -466,17 +461,8 @@ fn calendar_grid(
         let y = (now_seconds / 3600.0 - first_hour as f32) * hour_h;
         if let Some(column) = dates.iter().position(|day| *day == today) {
             let x = AXIS_W + column as f32 * column_w;
-            body_shape = body_shape.line(
-                [x, y],
-                [x + column_w, y],
-                1.0,
-                LineCap::Butt,
-                rgb(255, 0, 0),
-            );
-            body_shape = body_shape.fill(
-                vec![[x, y - 5.0], [x + 6.0, y], [x, y + 5.0]],
-                rgb(255, 0, 0),
-            );
+            body_shape = body_shape.line([x, y], [x + column_w, y], 1.0, LineCap::Butt, t.danger);
+            body_shape = body_shape.fill(vec![[x, y - 5.0], [x + 6.0, y], [x, y + 5.0]], t.danger);
         }
     }
 
@@ -565,7 +551,7 @@ fn calendar_grid(
                 .fill(color)
                 // Calendar.vue sets only backgroundColor. FullCalendar therefore
                 // keeps its default #3788d8 event border instead of deriving one.
-                .border(1.0, rgb(55, 136, 216))
+                .border(1.0, t.border)
                 .px(2.0)
                 .py(1.0)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -580,7 +566,7 @@ fn calendar_grid(
                 event_el = event_el.child(
                     text(content)
                         .font(type_::small())
-                        .color(Color::WHITE)
+                        .color(crate::theme::ink_on(color))
                         .truncate(),
                 );
             }
@@ -817,6 +803,7 @@ pub(super) fn calendar_view(
             "timeline-calendar-today",
             "today",
             !dates.contains(&Local::now().date_naive()),
+            t,
             |s, _| {
                 s.pages.timeline.calendar.date = None;
             },
@@ -825,6 +812,7 @@ pub(super) fn calendar_view(
             "timeline-calendar-prev",
             "‹",
             true,
+            t,
             move |s, _| {
                 let cal = &mut s.pages.timeline.calendar;
                 let current = cal.date.unwrap_or_else(|| Local::now().date_naive());
@@ -840,6 +828,7 @@ pub(super) fn calendar_view(
             "timeline-calendar-next",
             "›",
             true,
+            t,
             move |s, _| {
                 let cal = &mut s.pages.timeline.calendar;
                 let current = cal.date.unwrap_or_else(|| Local::now().date_naive());
@@ -857,16 +846,16 @@ pub(super) fn calendar_view(
         .w_full()
         .pt(0.0)
         .pb(8.0)
-        .radius(5.0)
-        .border(1.0, rgb(170, 170, 170));
+        .radius(4.0)
+        .border(1.0, t.border);
     body = body.child(
         row()
             .w_full()
             .center_y()
             .px(12.0)
             .py(8.0)
-            .fill(rgb(255, 243, 205))
-            .border_sides([0.0, 0.0, 1.0, 0.0], rgb(255, 238, 186))
+            .fill(t.warning.alpha(0.10))
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.warning.alpha(0.35))
             .child(
                 text(format!(
                     "{} ({}).",
@@ -874,7 +863,7 @@ pub(super) fn calendar_view(
                     crate::i18n::tr(locale, "ui.devOnly.timelineExperiment")
                 ))
                 .font(type_::body())
-                .color(rgb(133, 100, 4))
+                .color(t.warning)
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),

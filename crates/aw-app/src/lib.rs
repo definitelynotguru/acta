@@ -618,6 +618,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some((events, nodes, links, elapsed, error)) = s.pages.graph.loader.take() {
         let state = &mut s.pages.graph;
+        state.selected_node = None;
         state.events = events;
         state.nodes = nodes;
         state.links = links;
@@ -1206,6 +1207,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
     let resolved_dark = resolved_theme_dark(&setting, cx.system_dark());
     crate::theme::set_active_dark(resolved_dark);
+    crate::theme::set_active_reduced_motion(cx.is_reduced_motion());
     let shell = shell::shell(s, cx, theme(resolved_dark));
     let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
     let locale = resolve_locale(&configured, crate::i18n::detect_system_locale());

@@ -6,10 +6,8 @@ use rune::{Align, Color, Cursor, El, Tx, col, el, icon, row, text};
 
 use super::{ANGLE_DOUBLE_DOWN_ICON, ANGLE_DOUBLE_UP_ICON};
 use crate::AppState;
-use crate::model::{Usage, format_duration};
+use crate::model::Usage;
 use crate::theme::AwTheme;
-
-
 
 #[cfg(test)]
 fn luminance(color: Color) -> f32 {
@@ -96,11 +94,13 @@ pub fn summary_bars(
         if ratio >= 0.999 {
             track = track.child(el().grow(1.0).h(8.0).fill(color));
         } else {
-            track = track.child(el().grow(ratio.max(0.002)).h(8.0).fill(color)).child(
-                el().grow((1.0 - ratio).max(0.002))
-                    .h(8.0)
-                    .fill(t.surface_muted),
-            );
+            track = track
+                .child(el().grow(ratio.max(0.002)).h(8.0).fill(color))
+                .child(
+                    el().grow((1.0 - ratio).max(0.002))
+                        .h(8.0)
+                        .fill(t.surface_muted),
+                );
         }
         list = list.child(
             row()
@@ -196,11 +196,7 @@ fn limit_button(
                 .center_y()
                 .gap(5.0)
                 .child(icon(glyph, 10.0).color(t.quiet))
-                .child(
-                    text(label)
-                        .font(type_::label())
-                        .color(t.primary),
-                ),
+                .child(text(label).font(type_::label()).color(t.primary)),
         )
         .on_press(on_press)
 }

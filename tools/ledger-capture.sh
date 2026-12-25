@@ -16,9 +16,20 @@ if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
   sleep 1
 fi
 
+# The app resolves its palette and locale from server settings; sync the server
+# before each shot so dark captures cannot inherit the previous light setting.
+set_theme() {
+  curl -fsS -X POST -H 'Content-Type: application/json' -d "\"$1\"" \
+    "$server/api/0/settings/theme" >/dev/null
+}
+trap 'set_theme light || true' EXIT
+
 capture() {
   local name="$1" scene="$2" theme="$3" size="$4" extra="${5:-}"
+  mkdir -p "$(dirname "$out/$name.png")"
+  set_theme "$theme"
   local args=(--server "$server" --scene "$scene" --theme "$theme" --size "$size" --snap "$out/$name.png" --settle)
+  if [ "${LEDGER_REDUCED_MOTION:-0}" = "1" ]; then args+=(--prefer reduce-motion); fi
   # shellcheck disable=SC2206
   if [ -n "$extra" ]; then args+=($extra); fi
   "$bin" "${args[@]}" >"$out/$name.log" 2>&1

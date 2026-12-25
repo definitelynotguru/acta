@@ -22,19 +22,18 @@ use rune_kit::{ControlSize, Select, SelectAppearance, SelectOption, SelectState}
 use crate::AppState;
 use crate::model::{
     ALL_DEVICES, CoreData, HostSelection, Load, Usage, buckets_android, buckets_window,
-    data_string, eligible_multidevice_hosts, event_seconds, format_duration, format_host_param,
+    data_string, eligible_multidevice_hosts, event_seconds, format_host_param,
     is_multi_host_selection, parse_host_param, resolve_host_selection, sorted_hosts,
     sum_durations_by_key, toggle_host_in_selection,
 };
 use crate::routes::Route;
 use crate::shell::page_card;
-use crate::ui;
 use crate::theme::AwTheme;
+use crate::ui;
 
-use bars::{Bars, summary_bars};
-use categorize::{ClassRule, categorize, color_for_category, load_classes};
+use categorize::{ClassRule, color_for_category, load_classes};
 use transform::{categorize_events, filter_window_by_afk};
-use tree::{build_tree, category_tree, sunburst};
+use tree::build_tree;
 pub(crate) use vis::{
     ViewsReloadAnswer, ViewsSaveAnswer, apply_views_reload_answer, apply_views_save_answer,
 };
@@ -120,10 +119,6 @@ fn activity_heading(locale: &str, detail: impl Into<String>, t: AwTheme) -> El {
             .font(type_::subtitle())
             .color(t.text_muted),
         )
-}
-
-fn outline_color() -> Color {
-    crate::theme::rgb(52, 58, 64)
 }
 
 pub struct State {
@@ -272,40 +267,6 @@ impl Default for State {
     }
 }
 
-fn control_button(
-    key: &'static str,
-    label: impl Into<String>,
-    selected: bool,
-    t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let label = label.into();
-    el().key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .h(30.0)
-        .px(10.0)
-        .center()
-        .radius(crate::ui::RADIUS_CONTROL)
-        .fill(if selected { t.primary } else { rune::Color::TRANSPARENT })
-        .hover_fill(if selected { t.primary.alpha(0.9) } else { t.surface_muted })
-        .focus_ring(2.0, 2.0, t.primary)
-        .child(
-            text(label)
-                .font(type_::tab())
-                .color(if selected { t.on_selection } else { t.text_muted }),
-        )
-        .on_press(on_press)
-}
-
-fn rgb_button_dark() -> Color {
-    crate::theme::rgb(33, 37, 41)
-}
-
 /// One button inside a Bootstrap `btn-group`: the parent supplies the outer
 /// rounded border, each child supplies only the separator on its right.
 fn group_button(
@@ -327,7 +288,11 @@ fn group_button(
         .h(30.0)
         .center()
         .fill(if selected { t.primary } else { t.surface })
-        .hover_fill(if selected { t.primary.alpha(0.9) } else { t.surface_muted })
+        .hover_fill(if selected {
+            t.primary.alpha(0.9)
+        } else {
+            t.surface_muted
+        })
         .border_sides([0.0, 0.0, 0.0, 0.0], rune::Color::TRANSPARENT)
         .focus_ring(2.0, 2.0, t.primary)
         .child(content)
@@ -335,9 +300,11 @@ fn group_button(
 }
 
 fn button_text(label: impl Into<String>, selected: bool, t: AwTheme) -> El {
-    text(label.into())
-        .font(type_::tab())
-        .color(if selected { t.on_selection } else { t.text_muted })
+    text(label.into()).font(type_::tab()).color(if selected {
+        t.on_selection
+    } else {
+        t.text_muted
+    })
 }
 
 fn button_icon_text(
@@ -346,7 +313,11 @@ fn button_icon_text(
     selected: bool,
     t: AwTheme,
 ) -> El {
-    let color = if selected { t.on_selection } else { t.text_muted };
+    let color = if selected {
+        t.on_selection
+    } else {
+        t.text_muted
+    };
     row()
         .center_y()
         .gap(5.0)
@@ -389,161 +360,6 @@ fn rounded_rect_points(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<[f32;
         }
     }
     points
-}
-
-fn hourly_barchart(
-    events: &[Event],
-    classes: &[ClassRule],
-    start_hour: i64,
-    locale: &str,
-    t: AwTheme,
-) -> El {
-    hourly_barchart_width(events, classes, start_hour, locale, 341.33334, t)
-}
-
-fn hourly_barchart_width(
-    events: &[Event],
-    classes: &[ClassRule],
-    start_hour: i64,
-    locale: &str,
-    width: f32,
-    t: AwTheme,
-) -> El {
-    let width = width.max(320.0);
-    let height: f32 = 226.0;
-    let left: f32 = 34.0;
-    let top: f32 = 12.0;
-    let plot_w = width - left - 4.0;
-    let plot_h: f32 = 170.0;
-
-    // Chart.js category buckets for one day. Events are split at wall-clock
-    // hour boundaries and grouped by their canonical `$category` label.
-    let mut by_category: std::collections::HashMap<String, (Vec<String>, [f64; 24])> =
-        std::collections::HashMap::new();
-    for c in categorize_events(events, classes) {
-        let mut cursor = c.event.timestamp.with_timezone(&Local);
-        let end = (c.event.timestamp + c.event.duration).with_timezone(&Local);
-        let key = c.path.join(" > ");
-        let entry = by_category
-            .entry(key)
-            .or_insert_with(|| (c.path.clone(), [0.0; 24]));
-        while cursor < end {
-            let seconds_into_hour = cursor.minute() as i64 * 60 + cursor.second() as i64;
-            let segment_end = (cursor + Duration::seconds(3600 - seconds_into_hour)).min(end);
-            let idx = ((cursor.hour() as i64 - start_hour).rem_euclid(24)) as usize;
-            entry.1[idx] += (segment_end - cursor).num_milliseconds() as f64 / 1000.0;
-            cursor = segment_end;
-        }
-    }
-
-    if by_category.is_empty() {
-        return col().key("activity-timeline-barchart").w_full().child(
-            text(crate::i18n::tr(locale, "visualizations.noData"))
-                .font(type_::subtitle())
-                .color(t.text_muted)
-                .py(12.0),
-        );
-    }
-
-    let mut series: Vec<(String, Vec<String>, [f64; 24])> = by_category
-        .into_iter()
-        .map(|(label, (path, hours))| (label, path, hours))
-        .collect();
-    series.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut hour_totals = [0.0f64; 24];
-    for (_, _, hours) in &series {
-        for (hour, seconds) in hours.iter().enumerate() {
-            hour_totals[hour] += seconds;
-        }
-    }
-
-    let grid = t.border_light;
-    let axis = t.border;
-    let mut shape = Shape::new();
-    let slot = plot_w / 24.0;
-    if slot >= 12.0 {
-        for step in 0..=24 {
-            let x = (left + step as f32 * slot).round();
-            shape = shape.line([x, top], [x, top + plot_h], 1.0, LineCap::Butt, grid);
-        }
-    }
-    for minutes in [0, 15, 30, 45, 60] {
-        let y = (top + plot_h - minutes as f32 / 60.0 * plot_h).round();
-        shape = shape.line(
-            [left, y],
-            [left + plot_w, y],
-            if minutes == 0 { 1.0 } else { 1.0 },
-            LineCap::Butt,
-            if minutes == 0 { axis } else { grid },
-        );
-    }
-
-    // Stacked datasets in upstream's alphabetical label order. Overfull hour
-    // buckets are proportionally clamped to one hour (`clampStackedHours`).
-    let mut stacked = [0.0f32; 24];
-    let bar_w = (slot * 0.56).clamp(2.0, 18.0);
-    for (_, path, hours) in &series {
-        let color = color_for_category(classes, path, t.uncategorized);
-        for hour in 0..24 {
-            let seconds = hours[hour];
-            if seconds <= 0.0 {
-                continue;
-            }
-            let clamp_scale = if hour_totals[hour] > 3600.0 {
-                3600.0 / hour_totals[hour]
-            } else {
-                1.0
-            };
-            let h = ((seconds * clamp_scale / 3600.0).min(1.0) * plot_h as f64) as f32;
-            let x = left + hour as f32 * slot + (slot - bar_w) * 0.5;
-            let y = top + plot_h - stacked[hour] - h;
-            shape = shape.rect([x, y, bar_w, h], color);
-            stacked[hour] += h;
-        }
-    }
-
-    let mut chart = el()
-        .key("activity-timeline-barchart")
-        .size(width, height)
-        .child(
-            canvas(shape.view_box(width, height))
-                .size(width, height)
-                .absolute(0.0, 0.0),
-        );
-    for (label, minutes) in [("1h", 60), ("45m", 45), ("30m", 30), ("15m", 15), ("0", 0)] {
-        let y = top + plot_h - minutes as f32 / 60.0 * plot_h;
-        chart = chart.child(
-            text(label)
-                .font(TICK)
-                .color(t.quiet)
-                .w(28.0)
-                .h(14.0)
-                .align(Align::End)
-                .absolute(0.0, y - 7.0),
-        );
-    }
-    let label_step = if slot * 2.0 >= 34.0 {
-        2usize
-    } else if slot * 4.0 >= 34.0 {
-        4
-    } else {
-        6
-    };
-    for idx in (0..24).step_by(label_step) {
-        let hour = (start_hour + idx as i64).rem_euclid(24);
-        let x = left + idx as f32 * slot;
-        let label_w = slot * label_step as f32;
-        chart = chart.child(
-            text(format!("{hour:02}"))
-                .font(TICK)
-                .color(t.quiet)
-                .w(label_w)
-                .h(16.0)
-                .align(Align::Center)
-                .absolute(x, top + plot_h + 6.0),
-        );
-    }
-    chart
 }
 
 fn tab_button(view_id: String, label: impl Into<String>, selected: bool, t: AwTheme) -> El {
@@ -602,7 +418,7 @@ fn checkbox_row(
         box_el.fill(t.primary).child(
             text("✓")
                 .font(type_::label())
-                .color(Color::WHITE)
+                .color(t.on_selection)
                 .absolute(2.0, -3.0),
         )
     } else {
@@ -642,15 +458,12 @@ fn dynamic_checkbox_row(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let color = if enabled { t.text } else { t.text_muted };
-    let mut box_el = el()
-        .size(14.0, 14.0)
-        .radius(2.0)
-        .border(1.0, outline_color());
+    let mut box_el = el().size(14.0, 14.0).radius(2.0).border(1.0, t.border);
     if checked {
         box_el = box_el.fill(t.primary).child(
             text("✓")
                 .font(type_::label())
-                .color(Color::WHITE)
+                .color(t.on_selection)
                 .absolute(2.0, -3.0),
         );
     }
@@ -1105,24 +918,6 @@ fn events_filtered(core: &CoreData, state: &State, host: &str) -> Vec<Event> {
 
 /// Bar colors follow upstream `colorfunc = e.data['$category']`: the category
 /// of the underlying events, falling back to matching the key itself.
-fn usage_colors(
-    usage: &[Usage],
-    key_categories: &std::collections::HashMap<String, Vec<String>>,
-    classes: &[ClassRule],
-    t: AwTheme,
-) -> Vec<Color> {
-    usage
-        .iter()
-        .map(|u| {
-            let path = key_categories
-                .get(&u.key)
-                .cloned()
-                .unwrap_or_else(|| categorize(classes, &u.key, &u.key));
-            color_for_category(classes, &path, t.uncategorized)
-        })
-        .collect()
-}
-
 /// Map of data-key value -> category path of its events, built from the
 /// categorized window events.
 fn key_category_map(
@@ -1181,10 +976,10 @@ fn missing_watcher_note(locale: &str, t: AwTheme) -> El {
     row()
         .w_full()
         .radius(4.0)
-        .border(1.0, crate::theme::rgb(255, 238, 186))
-        .fill(crate::theme::rgb(255, 243, 205))
-        .px(8.0)
-        .py(4.0)
+        .border_sides([0.0, 0.0, 0.0, 3.0], t.warning)
+        .fill(t.warning.alpha(0.10))
+        .px(10.0)
+        .py(6.0)
         .center_y()
         .flex_wrap()
         .child(
@@ -1193,7 +988,7 @@ fn missing_watcher_note(locale: &str, t: AwTheme) -> El {
                 crate::i18n::tr(locale, "visualizations.missingWatcher")
             ))
             .font(type_::label())
-            .color(crate::theme::rgb(133, 100, 4)),
+            .color(t.warning),
         )
         .child(
             text(crate::i18n::tr(locale, "visualizations.docLink"))
@@ -1231,55 +1026,6 @@ fn last_path_component(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-fn summary_section<'a>(
-    key: &'static str,
-    title: &'static str,
-    locale: &'a str,
-    usage: &[Usage],
-    key_categories: &std::collections::HashMap<String, Vec<String>>,
-    classes: &[ClassRule],
-    limit: usize,
-    on_more: impl Fn(&mut AppState, &mut Tx) + 'static,
-    on_less: impl Fn(&mut AppState, &mut Tx) + 'static,
-    t: AwTheme,
-) -> El {
-    let colors = usage_colors(usage, key_categories, classes, t);
-    col()
-        .key(key)
-        .w(341.33334)
-        .gap(8.0)
-        .child(vis_title(title, t))
-        .child(summary_bars(
-            Bars {
-                key,
-                usage,
-                colors,
-                limit,
-                with_limit: true,
-            },
-            locale,
-            t,
-            on_more,
-            on_less,
-        ))
-}
-
-fn more_less(
-    field: fn(&mut State) -> &mut usize,
-) -> (
-    impl Fn(&mut AppState, &mut Tx),
-    impl Fn(&mut AppState, &mut Tx),
-) {
-    (
-        move |s: &mut AppState, _tx: &mut Tx| {
-            *field(&mut s.pages.activity) += 5;
-        },
-        move |s: &mut AppState, _tx: &mut Tx| {
-            *field(&mut s.pages.activity) = 5;
-        },
-    )
-}
-
 fn category_path_from_event(event: &Event) -> Vec<String> {
     event
         .data
@@ -1297,6 +1043,173 @@ fn category_path_from_event(event: &Event) -> Vec<String> {
 /// Server-driven upstream `TimelineBarChart`: each input period already has
 /// canonical `cat_events` aggregated by `$category`, so unlike the fallback
 /// raw-event chart no merged event can smear duration across the wrong hour.
+fn hourly_barchart_width(
+    events: &[Event],
+    classes: &[ClassRule],
+    start_hour: i64,
+    locale: &str,
+    width: f32,
+    t: AwTheme,
+) -> El {
+    let width = width.max(320.0);
+    let height: f32 = 226.0;
+    let left: f32 = 34.0;
+    let top: f32 = 12.0;
+    let plot_w = width - left - 4.0;
+    let plot_h: f32 = 170.0;
+
+    // Chart.js category buckets for one day. Events are split at wall-clock
+    // hour boundaries and grouped by their canonical `$category` label.
+    let mut by_category: std::collections::HashMap<String, (Vec<String>, [f64; 24])> =
+        std::collections::HashMap::new();
+    for c in categorize_events(events, classes) {
+        let mut cursor = c.event.timestamp.with_timezone(&Local);
+        let end = (c.event.timestamp + c.event.duration).with_timezone(&Local);
+        let key = c.path.join(" > ");
+        let entry = by_category
+            .entry(key)
+            .or_insert_with(|| (c.path.clone(), [0.0; 24]));
+        while cursor < end {
+            let seconds_into_hour = cursor.minute() as i64 * 60 + cursor.second() as i64;
+            let segment_end = (cursor + Duration::seconds(3600 - seconds_into_hour)).min(end);
+            let idx = ((cursor.hour() as i64 - start_hour).rem_euclid(24)) as usize;
+            entry.1[idx] += (segment_end - cursor).num_milliseconds() as f64 / 1000.0;
+            cursor = segment_end;
+        }
+    }
+
+    if by_category.is_empty() {
+        return col().key("activity-timeline-barchart").w_full().child(
+            text(crate::i18n::tr(locale, "visualizations.noData"))
+                .font(type_::subtitle())
+                .color(t.text_muted)
+                .py(12.0),
+        );
+    }
+
+    let mut series: Vec<(String, Vec<String>, [f64; 24])> = by_category
+        .into_iter()
+        .map(|(label, (path, hours))| (label, path, hours))
+        .collect();
+    series.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hour_totals = [0.0f64; 24];
+    for (_, _, hours) in &series {
+        for (hour, seconds) in hours.iter().enumerate() {
+            hour_totals[hour] += seconds;
+        }
+    }
+
+    let grid = t.border_light;
+    let axis = t.border;
+    let mut shape = Shape::new();
+    let slot = plot_w / 24.0;
+    if slot >= 12.0 {
+        for step in 0..=24 {
+            let x = (left + step as f32 * slot).round();
+            shape = shape.line([x, top], [x, top + plot_h], 1.0, LineCap::Butt, grid);
+        }
+    }
+    for minutes in [0, 15, 30, 45, 60] {
+        let y = (top + plot_h - minutes as f32 / 60.0 * plot_h).round();
+        shape = shape.line(
+            [left, y],
+            [left + plot_w, y],
+            if minutes == 0 { 1.0 } else { 1.0 },
+            LineCap::Butt,
+            if minutes == 0 { axis } else { grid },
+        );
+    }
+
+    // Stacked datasets in upstream's alphabetical label order. Overfull hour
+    // buckets are proportionally clamped to one hour (`clampStackedHours`).
+    let mut stacked = [0.0f32; 24];
+    let bar_w = (slot * 0.56).clamp(2.0, 18.0);
+    for (_, path, hours) in &series {
+        let color = color_for_category(classes, path, t.uncategorized);
+        for hour in 0..24 {
+            let seconds = hours[hour];
+            if seconds <= 0.0 {
+                continue;
+            }
+            let clamp_scale = if hour_totals[hour] > 3600.0 {
+                3600.0 / hour_totals[hour]
+            } else {
+                1.0
+            };
+            let h = ((seconds * clamp_scale / 3600.0).min(1.0) * plot_h as f64) as f32;
+            let x = left + hour as f32 * slot + (slot - bar_w) * 0.5;
+            let y = top + plot_h - stacked[hour] - h;
+            shape = shape.rect([x, y, bar_w, h], color);
+            stacked[hour] += h;
+        }
+    }
+
+    let mut chart = el()
+        .key("activity-timeline-barchart")
+        .size(width, height)
+        .child(
+            canvas(shape.view_box(width, height))
+                .size(width, height)
+                .absolute(0.0, 0.0),
+        );
+    for (label, minutes) in [("1h", 60), ("45m", 45), ("30m", 30), ("15m", 15), ("0", 0)] {
+        let y = top + plot_h - minutes as f32 / 60.0 * plot_h;
+        chart = chart.child(
+            text(label)
+                .font(TICK)
+                .color(t.quiet)
+                .w(28.0)
+                .h(14.0)
+                .align(Align::End)
+                .absolute(0.0, y - 7.0),
+        );
+    }
+    let label_step = if slot * 2.0 >= 34.0 {
+        2usize
+    } else if slot * 4.0 >= 34.0 {
+        4
+    } else {
+        6
+    };
+    for idx in (0..24).step_by(label_step) {
+        let hour = (start_hour + idx as i64).rem_euclid(24);
+        let x = left + idx as f32 * slot;
+        let label_w = slot * label_step as f32;
+        chart = chart.child(
+            text(format!("{hour:02}"))
+                .font(TICK)
+                .color(t.quiet)
+                .w(label_w)
+                .h(16.0)
+                .align(Align::Center)
+                .absolute(x, top + plot_h + 6.0),
+        );
+    }
+    chart
+}
+
+fn keyed_usage(events: &[Event], keyfn: impl Fn(&Event) -> Option<String>) -> Vec<Usage> {
+    let mut totals: std::collections::HashMap<String, (f64, usize)> =
+        std::collections::HashMap::new();
+    for event in events {
+        if let Some(key) = keyfn(event) {
+            let entry = totals.entry(key).or_default();
+            entry.0 += event_seconds(event);
+            entry.1 += 1;
+        }
+    }
+    let mut usage = totals
+        .into_iter()
+        .map(|(key, (seconds, events))| Usage {
+            key,
+            seconds,
+            events,
+        })
+        .collect::<Vec<_>>();
+    usage.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
+    usage
+}
+
 fn category_period_barchart_width(
     core: &CoreData,
     classes: &[ClassRule],
@@ -1794,6 +1707,7 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
         root = root.child(vis::modal_overlay(
             "new-view-modal",
             vis::new_view_panel(state, &locale, t),
+            t,
         ));
     }
     if state.confirm_remove {
@@ -1820,6 +1734,7 @@ pub fn modal_overlay(s: &AppState, t: AwTheme) -> Option<El> {
                 root = root.child(vis::modal_overlay(
                     "custom-vis-modal",
                     vis::custom_vis_panel(state, &display_views[index].id, &locale, t),
+                    t,
                 ));
             }
         }
@@ -1880,15 +1795,15 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .px(12.0)
                     .py(8.0)
                     .radius(4.0)
-                    .fill(crate::theme::rgb(248, 215, 218))
-                    .border(1.0, crate::theme::rgb(245, 198, 203))
+                    .fill(t.danger.alpha(0.10))
+                    .border_sides([0.0, 0.0, 0.0, 3.0], t.danger)
                     .child(
                         text(crate::i18n::interpolate(
                             crate::i18n::tr(&locale, "activity.loadError"),
                             &[("error", error.as_str())],
                         ))
                         .font(type_::body())
-                        .color(crate::theme::rgb(114, 28, 36)),
+                        .color(t.danger),
                     ),
             ),
             _ => page.child(
@@ -2483,12 +2398,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .py(9.0)
                 .center_y()
                 .flex_wrap()
-                .child(
-                    text(message)
-                        .font(type_::body())
-                        .color(t.warning)
-                        .wrap(),
-                )
+                .child(text(message).font(type_::body()).color(t.warning).wrap())
                 .child(
                     text(crate::i18n::tr(&locale, "activity.diagnosticOpenRawData"))
                         .font(type_::body())
@@ -2629,39 +2539,42 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         )
         .w(40.0)
     };
-    let date_group = button_group(vec![
-        group_button(
-            "period-prev",
-            crate::i18n::interpolate(
-                crate::i18n::tr(&locale, "activity.previousPeriod"),
-                &[("period", &period)],
-            ),
-            false,
-            true,
-            t,
-            icon(&ARROW_LEFT_ICON, 13.0).color(t.text),
-            navigate_date(false),
-        )
-        .w(40.0),
-        group_button(
-            "period-date",
-            date_display.clone(),
-            false,
-            true,
-            t,
-            date_input_content,
-            |s: &mut AppState, _tx: &mut Tx| {
-                // Clicking the date jumps back to today, matching the picker
-                // being reset to the current day.
-                if let Route::Activity { date, .. } = &mut s.route {
-                    *date = None;
-                }
-                s.force_refresh = true;
-            },
-        )
-        .w(150.0),
-        next_button,
-    ], t);
+    let date_group = button_group(
+        vec![
+            group_button(
+                "period-prev",
+                crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "activity.previousPeriod"),
+                    &[("period", &period)],
+                ),
+                false,
+                true,
+                t,
+                icon(&ARROW_LEFT_ICON, 13.0).color(t.text),
+                navigate_date(false),
+            )
+            .w(40.0),
+            group_button(
+                "period-date",
+                date_display.clone(),
+                false,
+                true,
+                t,
+                date_input_content,
+                |s: &mut AppState, _tx: &mut Tx| {
+                    // Clicking the date jumps back to today, matching the picker
+                    // being reset to the current day.
+                    if let Route::Activity { date, .. } = &mut s.route {
+                        *date = None;
+                    }
+                    s.force_refresh = true;
+                },
+            )
+            .w(150.0),
+            next_button,
+        ],
+        t,
+    );
     let filter_content = {
         let mut content = button_icon_text(
             &FILTER_ICON,
@@ -2686,37 +2599,40 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         }
         content
     };
-    let actions_group = button_group(vec![
-        group_button(
-            "activity-filters",
-            crate::i18n::tr(&locale, "activity.filters"),
-            state.show_options,
-            true,
-            t,
-            filter_content.px(8.0),
-            |s: &mut AppState, _tx: &mut Tx| {
-                s.pages.activity.show_options = !s.pages.activity.show_options;
-            },
-        ),
-        group_button(
-            "activity-refresh",
-            crate::i18n::tr(&locale, "activity.refresh"),
-            false,
-            false,
-            t,
-            button_icon_text(
-                &SYNC_ICON,
+    let actions_group = button_group(
+        vec![
+            group_button(
+                "activity-filters",
+                crate::i18n::tr(&locale, "activity.filters"),
+                state.show_options,
+                true,
+                t,
+                filter_content.px(8.0),
+                |s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.activity.show_options = !s.pages.activity.show_options;
+                },
+            ),
+            group_button(
+                "activity-refresh",
                 crate::i18n::tr(&locale, "activity.refresh"),
                 false,
+                false,
                 t,
-            )
-            .px(8.0),
-            |s, _tx| {
-                s.force_refresh = true;
-                s.force_earliest_refresh = true;
-            },
-        ),
-    ], t);
+                button_icon_text(
+                    &SYNC_ICON,
+                    crate::i18n::tr(&locale, "activity.refresh"),
+                    false,
+                    t,
+                )
+                .px(8.0),
+                |s, _tx| {
+                    s.force_refresh = true;
+                    s.force_earliest_refresh = true;
+                },
+            ),
+        ],
+        t,
+    );
     let mut controls = row()
         .w_full()
         .flex_wrap()
@@ -2945,7 +2861,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     // Upstream mounts WatcherLivenessBanner inside Activity immediately after
     // the period-usage control, unlike the global release/poll/error banners.
-    root = root.child(crate::pages::notifications::watcher_liveness(s));
+    root = root.child(crate::pages::notifications::watcher_liveness(s, t));
 
     let show_uncategorized_hint = notification_enabled
         && state.filter_category.is_none()
@@ -3069,11 +2985,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                     s.set_route(uncategorized_builder_route());
                                 }),
                         )
-                        .child(
-                            text(".")
-                                .font(type_::body())
-                                .color(t.text),
-                        ),
+                        .child(text(".").font(type_::body()).color(t.text)),
                 ),
         );
     }
@@ -3217,433 +3129,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(overlay);
     }
     root
-}
-
-fn filter_chip(
-    key: &'static str,
-    label: &'static str,
-    selected: bool,
-    t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    el().key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(3.0)
-        .radius(10.0)
-        .fill(if selected { t.primary_soft } else { t.surface })
-        .border(1.0, if selected { t.primary } else { t.border })
-        .child(text(label).font(type_::label()).color(t.text))
-        .on_press(on_press)
-}
-
-fn filter_chip_owned(
-    key: String,
-    label: String,
-    selected: bool,
-    t: AwTheme,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    el().key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(3.0)
-        .radius(10.0)
-        .fill(if selected { t.primary_soft } else { t.surface })
-        .border(1.0, if selected { t.primary } else { t.border })
-        .child(text(label).font(type_::label()).color(t.text))
-        .on_press(on_press)
-}
-
-fn summary_view(
-    locale: &str,
-    app_usage: &[Usage],
-    app_cats: &std::collections::HashMap<String, Vec<String>>,
-    title_usage: &[Usage],
-    title_cats: &std::collections::HashMap<String, Vec<String>>,
-    category_usage: &[(Usage, Vec<String>)],
-    cat_nodes: &[tree::CatNode],
-    category_events: &[Event],
-    classes: &[ClassRule],
-    start_hour: i64,
-    state: &State,
-    t: AwTheme,
-) -> El {
-    let (apps_more, apps_less) = more_less(|st| &mut st.limit_apps);
-    let (titles_more, titles_less) = more_less(|st| &mut st.limit_titles);
-    let (cats_more, cats_less) = more_less(|st| &mut st.limit_categories);
-
-    let cat_usage: Vec<Usage> = category_usage.iter().map(|(u, _)| u.clone()).collect();
-    let cat_colors: Vec<Color> = category_usage
-        .iter()
-        .map(|(_, path)| color_for_category(classes, path, t.uncategorized))
-        .collect();
-
-    col()
-        .key("activity-summary")
-        .w_full()
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(32.0)
-                .child(summary_section(
-                    "top-applications",
-                    views::visualization_title(locale, "top_apps"),
-                    locale,
-                    app_usage,
-                    app_cats,
-                    classes,
-                    state.limit_apps,
-                    apps_more,
-                    apps_less,
-                    t,
-                ))
-                .child(summary_section(
-                    "top-titles",
-                    views::visualization_title(locale, "top_titles"),
-                    locale,
-                    title_usage,
-                    title_cats,
-                    classes,
-                    state.limit_titles,
-                    titles_more,
-                    titles_less,
-                    t,
-                ))
-                .child(
-                    col()
-                        .w(341.33334)
-                        .gap(8.0)
-                        .child(vis_title(
-                            views::visualization_title(locale, "timeline_barchart"),
-                            t,
-                        ))
-                        .child(hourly_barchart(
-                            category_events,
-                            classes,
-                            start_hour,
-                            locale,
-                            t,
-                        )),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .gap(32.0)
-                .mt(45.0)
-                .child(
-                    col()
-                        .key("top-categories")
-                        .w(341.33334)
-                        .gap(8.0)
-                        .child(vis_title(
-                            views::visualization_title(locale, "top_categories"),
-                            t,
-                        ))
-                        .child(summary_bars(
-                            Bars {
-                                key: "top-categories",
-                                usage: &cat_usage,
-                                colors: cat_colors,
-                                limit: state.limit_categories,
-                                with_limit: true,
-                            },
-                            locale,
-                            t,
-                            cats_more,
-                            cats_less,
-                        )),
-                )
-                .child(
-                    col()
-                        .w(341.33334)
-                        .gap(8.0)
-                        .child(vis_title(
-                            views::visualization_title(locale, "category_tree"),
-                            t,
-                        ))
-                        .child(category_tree(
-                            cat_nodes,
-                            state.show_percent,
-                            &state.expanded_categories,
-                            locale,
-                            t,
-                        )),
-                )
-                .child(
-                    col()
-                        .w(341.33334)
-                        .gap(8.0)
-                        .child(vis_title(
-                            views::visualization_title(locale, "category_sunburst"),
-                            t,
-                        ))
-                        .child(sunburst(cat_nodes, classes, locale, t)),
-                ),
-        )
-}
-
-fn window_view(
-    locale: &str,
-    app_usage: &[Usage],
-    app_cats: &std::collections::HashMap<String, Vec<String>>,
-    title_usage: &[Usage],
-    title_cats: &std::collections::HashMap<String, Vec<String>>,
-    classes: &[ClassRule],
-    state: &State,
-    t: AwTheme,
-) -> El {
-    let (apps_more, apps_less) = more_less(|st| &mut st.limit_apps);
-    let (titles_more, titles_less) = more_less(|st| &mut st.limit_titles);
-    row()
-        .key("activity-window")
-        .w_full()
-        .items_start()
-        .gap(32.0)
-        .child(summary_section(
-            "window-top-apps",
-            views::visualization_title(locale, "top_apps"),
-            locale,
-            app_usage,
-            app_cats,
-            classes,
-            state.limit_apps,
-            apps_more,
-            apps_less,
-            t,
-        ))
-        .child(summary_section(
-            "window-top-titles",
-            views::visualization_title(locale, "top_titles"),
-            locale,
-            title_usage,
-            title_cats,
-            classes,
-            state.limit_titles,
-            titles_more,
-            titles_less,
-            t,
-        ))
-}
-
-fn keyed_usage(events: &[Event], keyfn: impl Fn(&Event) -> Option<String>) -> Vec<Usage> {
-    let mut totals: std::collections::HashMap<String, (f64, usize)> =
-        std::collections::HashMap::new();
-    for event in events {
-        if let Some(key) = keyfn(event) {
-            let entry = totals.entry(key).or_default();
-            entry.0 += event_seconds(event);
-            entry.1 += 1;
-        }
-    }
-    let mut usage = totals
-        .into_iter()
-        .map(|(key, (seconds, events))| Usage {
-            key,
-            seconds,
-            events,
-        })
-        .collect::<Vec<_>>();
-    usage.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
-    usage
-}
-
-fn browser_view(
-    core: &CoreData,
-    host: &str,
-    classes: &[ClassRule],
-    locale: &str,
-    state: &State,
-    t: AwTheme,
-) -> El {
-    let empty: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    let events = browser_events(core, host);
-    if events.is_empty() {
-        return col()
-            .key("activity-browser")
-            .w_full()
-            .child(missing_watcher_note(locale, t));
-    }
-    let canonical_domains = query_usage(&query_events(core, "browser", "domains"), "$domain");
-    let canonical_urls = query_usage(&query_events(core, "browser", "urls"), "url");
-    let canonical_titles = query_usage(&query_events(core, "browser", "titles"), "title");
-    let use_canonical =
-        !canonical_domains.is_empty() || !canonical_urls.is_empty() || !canonical_titles.is_empty();
-    let (more, less) = more_less(|st| &mut st.limit_browser_domains);
-    let domains = if use_canonical {
-        canonical_domains
-    } else {
-        keyed_usage(&events, |e| domain_of(e))
-    };
-    let urls = if use_canonical {
-        canonical_urls
-    } else {
-        keyed_usage(&events, |e| data_string(e, "url").map(str::to_string))
-    };
-    let titles = if use_canonical {
-        canonical_titles
-    } else {
-        keyed_usage(&events, |e| data_string(e, "title").map(str::to_string))
-    };
-    let (m2, l2) = more_less(|st| &mut st.limit_browser_urls);
-    let (m3, l3) = more_less(|st| &mut st.limit_browser_titles);
-    row()
-        .key("activity-browser")
-        .w_full()
-        .items_start()
-        .gap(32.0)
-        .child(summary_section(
-            "browser-domains",
-            views::visualization_title(locale, "top_domains"),
-            locale,
-            &domains,
-            &empty,
-            classes,
-            state.limit_browser_domains,
-            more,
-            less,
-            t,
-        ))
-        .child(summary_section(
-            "browser-urls",
-            views::visualization_title(locale, "top_urls"),
-            locale,
-            &urls,
-            &empty,
-            classes,
-            state.limit_browser_urls,
-            m2,
-            l2,
-            t,
-        ))
-        .child(summary_section(
-            "browser-titles",
-            views::visualization_title(locale, "top_browser_titles"),
-            locale,
-            &titles,
-            &empty,
-            classes,
-            state.limit_browser_titles,
-            m3,
-            l3,
-            t,
-        ))
-}
-
-fn editor_view(
-    core: &CoreData,
-    host: &str,
-    classes: &[ClassRule],
-    locale: &str,
-    state: &State,
-    t: AwTheme,
-) -> El {
-    let empty: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    let events = editor_events(core, host);
-    if events.is_empty() {
-        return col()
-            .key("activity-editor")
-            .w_full()
-            .child(missing_watcher_note(locale, t));
-    }
-    let (more, less) = more_less(|st| &mut st.limit_editor_files);
-    let (m2, l2) = more_less(|st| &mut st.limit_editor_projects);
-    let (m3, l3) = more_less(|st| &mut st.limit_editor_languages);
-    let canonical_files = query_usage(&editor_query_events(core, "files"), "file")
-        .into_iter()
-        .map(|mut usage| {
-            usage.key = last_path_component(&usage.key).to_string();
-            usage
-        })
-        .collect::<Vec<_>>();
-    let canonical_projects = query_usage(&editor_query_events(core, "projects"), "project")
-        .into_iter()
-        .map(|mut usage| {
-            usage.key = last_path_component(&usage.key).to_string();
-            usage
-        })
-        .collect::<Vec<_>>();
-    let canonical_languages = query_usage(&editor_query_events(core, "languages"), "language");
-    let use_canonical = !canonical_files.is_empty()
-        || !canonical_projects.is_empty()
-        || !canonical_languages.is_empty();
-    let files = if use_canonical {
-        canonical_files
-    } else {
-        keyed_usage(&events, |e| {
-            data_string(e, "file").map(|f| last_path_component(f).to_string())
-        })
-    };
-    let projects = if use_canonical {
-        canonical_projects
-    } else {
-        keyed_usage(&events, |e| {
-            data_string(e, "project").map(|p| last_path_component(p).to_string())
-        })
-    };
-    let languages = if use_canonical {
-        canonical_languages
-    } else {
-        keyed_usage(&events, |e| {
-            data_string(e, "language")
-                .map(str::to_string)
-                .or_else(|| Some("unknown".into()))
-        })
-    };
-    row()
-        .key("activity-editor")
-        .w_full()
-        .items_start()
-        .gap(32.0)
-        .child(summary_section(
-            "editor-files",
-            views::visualization_title(locale, "top_editor_files"),
-            locale,
-            &files,
-            &empty,
-            classes,
-            state.limit_editor_files,
-            more,
-            less,
-            t,
-        ))
-        .child(summary_section(
-            "editor-projects",
-            views::visualization_title(locale, "top_editor_projects"),
-            locale,
-            &projects,
-            &empty,
-            classes,
-            state.limit_editor_projects,
-            m2,
-            l2,
-            t,
-        ))
-        .child(summary_section(
-            "editor-languages",
-            views::visualization_title(locale, "top_editor_languages"),
-            locale,
-            &languages,
-            &empty,
-            classes,
-            state.limit_editor_languages,
-            m3,
-            l3,
-            t,
-        ))
 }
 
 #[cfg(test)]

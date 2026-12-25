@@ -177,9 +177,8 @@ impl AwTheme {
 /// Pick near-black or warm-white ink for text drawn over an arbitrary stored
 /// category fill. Rune colour channels are linear-light, matching WCAG luminance.
 pub fn ink_on(fill: Color) -> Color {
-    let luminance = |c: Color| {
-        0.2126 * c.r.max(0.0) + 0.7152 * c.g.max(0.0) + 0.0722 * c.b.max(0.0)
-    };
+    let luminance =
+        |c: Color| 0.2126 * c.r.max(0.0) + 0.7152 * c.g.max(0.0) + 0.0722 * c.b.max(0.0);
     let contrast = |a: Color, b: Color| {
         let (la, lb) = (luminance(a), luminance(b));
         let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
@@ -203,6 +202,7 @@ pub fn theme(dark: bool) -> AwTheme {
 }
 
 static ACTIVE_DARK: AtomicBool = AtomicBool::new(false);
+static ACTIVE_REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_active_dark(dark: bool) {
     ACTIVE_DARK.store(dark, Ordering::Relaxed);
@@ -212,17 +212,29 @@ pub(crate) fn active_dark() -> bool {
     ACTIVE_DARK.load(Ordering::Relaxed)
 }
 
-fn ease_out() -> Easing {
+pub(crate) fn set_active_reduced_motion(reduced: bool) {
+    ACTIVE_REDUCED_MOTION.store(reduced, Ordering::Relaxed);
+}
+
+pub(crate) fn active_reduced_motion() -> bool {
+    ACTIVE_REDUCED_MOTION.load(Ordering::Relaxed)
+}
+
+pub(crate) fn ease_out() -> Easing {
     Easing::CubicBezier(CubicBezier::new(0.23, 1.0, 0.32, 1.0))
 }
 
-fn tween(duration: f32) -> Anim {
+pub(crate) fn tween(duration: f32) -> Anim {
     Anim::new(Curve::tween(duration, ease_out()))
 }
 
 /// Build the shared rune-kit control theme from the resolved Ledger palette so
 /// menus, selects, date fields and spinners follow light and dark together.
 pub(crate) fn control_kit_for_theme(t: AwTheme, scale: f32) -> rune_kit::Kit {
+    control_kit_for_theme_motion(t, scale, active_reduced_motion())
+}
+
+fn control_kit_for_theme_motion(t: AwTheme, scale: f32, reduced_motion: bool) -> rune_kit::Kit {
     let mut k = rune_kit::Kit::neutral(t.dark);
     let state = |accent: Color, bg: Color| rune_kit::StateColors {
         bg,
@@ -315,6 +327,14 @@ pub(crate) fn control_kit_for_theme(t: AwTheme, scale: f32) -> rune_kit::Kit {
     elevation.button_neutral = Vec::new();
     elevation.button_contrast = Vec::new();
     elevation.elements = Vec::new();
+    elevation = elevation.with_input(vec![Shadow {
+        x: 0.0,
+        y: 0.0,
+        blur: 0.0,
+        spread: 1.0,
+        color: t.border,
+        inset: false,
+    }]);
     elevation.switch_off = Vec::new();
     elevation.switch_on = Vec::new();
     elevation.md = vec![drop(4.0, 12.0)];
@@ -330,24 +350,40 @@ pub(crate) fn control_kit_for_theme(t: AwTheme, scale: f32) -> rune_kit::Kit {
     let ui = rune::tok::TextStyle::new(14.0, 400.0).lh(20.0);
     k.ty = rune_kit::Type {
         ui,
-        ui_medium: rune::tok::TextStyle { weight: 500.0, ..ui },
+        ui_medium: rune::tok::TextStyle {
+            weight: 500.0,
+            ..ui
+        },
         ui_compact: ui.lh(18.0),
         small: rune::tok::TextStyle::new(12.0, 400.0).lh(16.0),
         small_medium: rune::tok::TextStyle::new(12.0, 500.0).lh(16.0),
         body: ui,
-        body_medium: rune::tok::TextStyle { weight: 500.0, ..ui },
+        body_medium: rune::tok::TextStyle {
+            weight: 500.0,
+            ..ui
+        },
         text_small: rune::tok::TextStyle::new(13.0, 400.0).lh(18.0),
         text_small_medium: rune::tok::TextStyle::new(13.0, 500.0).lh(18.0),
         text_xsmall: rune::tok::TextStyle::new(12.0, 400.0).lh(16.0),
         text_xsmall_medium: rune::tok::TextStyle::new(12.0, 500.0).lh(16.0),
         mono: rune::tok::TextStyle::new(13.0, 400.0).mono().lh(18.0),
     };
-    k.motion = rune_kit::Motion {
-        control: rune::Spring::new(0.16, 0.0),
-        overlay: rune::Spring::new(0.14, 0.0),
-        disclosure: rune::Spring::new(0.16, 0.0),
-        hover: Some((tween(0.10), tween(0.16))),
-        press: Some((tween(0.10), tween(0.16))),
+    k.motion = if reduced_motion {
+        rune_kit::Motion {
+            control: rune::Spring::NONE,
+            overlay: rune::Spring::NONE,
+            disclosure: rune::Spring::NONE,
+            hover: Some((Anim::INSTANT, Anim::INSTANT)),
+            press: Some((Anim::INSTANT, Anim::INSTANT)),
+        }
+    } else {
+        rune_kit::Motion {
+            control: rune::Spring::new(0.16, 0.0),
+            overlay: rune::Spring::new(0.14, 0.0),
+            disclosure: rune::Spring::new(0.16, 0.0),
+            hover: Some((tween(0.10), tween(0.16))),
+            press: Some((tween(0.10), tween(0.16))),
+        }
     };
     k.with_text_scale(scale)
 }
@@ -368,7 +404,8 @@ pub mod awtype {
 
     use rune::tok::{Family, TextStyle};
 
-    const SERIF: Family = Family::Named("Newsreader 16pt 16pt, Newsreader, Georgia, Times New Roman, serif");
+    const SERIF: Family =
+        Family::Named("Newsreader 16pt 16pt, Newsreader, Georgia, Times New Roman, serif");
     const SANS: Family = Family::Named(
         "IBM Plex Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, Noto Sans, sans-serif",
     );
@@ -582,7 +619,10 @@ mod ledger_tests {
             let t = theme(dark);
             for bg in [t.background, t.surface, t.surface_muted] {
                 assert!(contrast(t.text, bg) >= 4.5, "text on {bg:?}");
-                assert!(contrast(t.text_muted, bg) >= 4.5, "secondary text on {bg:?}");
+                assert!(
+                    contrast(t.text_muted, bg) >= 4.5,
+                    "secondary text on {bg:?}"
+                );
                 assert!(contrast(t.quiet, bg) >= 4.5, "quiet text on {bg:?}");
                 assert!(contrast(t.primary, bg) >= 4.5, "petrol on {bg:?}");
                 assert!(contrast(t.success, bg) >= 4.5, "success on {bg:?}");
@@ -616,7 +656,9 @@ mod ledger_tests {
     fn palette_matches_approved_ledger_roles() {
         let light = theme(false);
         let dark = theme(true);
-        let close = |a: Color, b: Color| (a.r - b.r).abs() < 1e-4 && (a.g - b.g).abs() < 1e-4 && (a.b - b.b).abs() < 1e-4;
+        let close = |a: Color, b: Color| {
+            (a.r - b.r).abs() < 1e-4 && (a.g - b.g).abs() < 1e-4 && (a.b - b.b).abs() < 1e-4
+        };
         assert!(close(light.surface, rgb(248, 244, 234)));
         assert!(close(light.background, rgb(242, 237, 225)));
         assert!(close(light.text, rgb(27, 26, 22)));
@@ -663,5 +705,23 @@ mod control_kit_tests {
         assert_eq!(dark.c.bg_accent.b, super::theme(true).primary.b);
         assert_eq!(dark.radius.md, 2.0);
         assert_eq!(light.radius.lg, 4.0);
+    }
+
+    #[test]
+    fn reduced_motion_zeroes_kit_motion() {
+        let reduced = super::control_kit_for_theme_motion(super::theme(false), 1.0, true);
+        assert_eq!(reduced.motion.control, rune::Spring::NONE);
+        assert_eq!(reduced.motion.overlay, rune::Spring::NONE);
+        assert_eq!(reduced.motion.disclosure, rune::Spring::NONE);
+        assert_eq!(
+            reduced.motion.hover,
+            Some((rune::Anim::INSTANT, rune::Anim::INSTANT))
+        );
+        assert_eq!(
+            reduced.motion.press,
+            Some((rune::Anim::INSTANT, rune::Anim::INSTANT))
+        );
+        let normal = super::control_kit_for_theme_motion(super::theme(false), 1.0, false);
+        assert_ne!(normal.motion.control, rune::Spring::NONE);
     }
 }

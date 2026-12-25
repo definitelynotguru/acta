@@ -2,20 +2,20 @@ use std::cell::{Cell, RefCell};
 
 use crate::theme::awtype as type_;
 use chrono::{Local, TimeZone};
-use rune::{Cx, El, Latest, TextEdit, col, el, icon, row, text};
+use rune::{Cx, El, Latest, TextEdit, col, icon, row, text};
 use serde_json::json;
 
 use crate::AppState;
 use crate::api::client_for;
-use crate::model::{event_seconds, format_duration};
-use crate::shell::{page_card, page_title, section_title};
+use crate::model::event_seconds;
 use crate::theme::AwTheme;
+use crate::ui;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use crate::pages::query::controls::AW_TRASH;
 use crate::pages::settings::categories::toggle_switch;
-use productivity_ui::{alert, button, hairline_el, input, number_input, select_menu};
+use productivity_ui::{alert, button, input_fill, number_input, select_menu_fill_md};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AlertGoal {
@@ -441,12 +441,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let times = state.alert_times.borrow().clone();
     let error = state.error.borrow().clone();
     let cats = categories(s.core_ready());
+    let invalid_goal = crate::i18n::tr(&locale, "ui.alerts.invalid");
     let cat_options: Vec<(String, String)> = cats
         .iter()
         .enumerate()
         .map(|(index, category)| {
             let label = if index == 0 {
-                crate::i18n::tr(&locale, "common.all").to_string()
+                crate::i18n::tr(&locale, "ui.alerts.selectCategory").to_string()
             } else if index == 1 {
                 crate::i18n::tr(&locale, "common.uncategorized").to_string()
             } else {
@@ -455,170 +456,60 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             (index.to_string(), label)
         })
         .collect();
+    let selected_category_label = cat_options
+        .get(state.category_index)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
     let hostnames = s.core_ready().map(supported_hostnames).unwrap_or_default();
 
-    let mut page = page_card("page-alerts", t)
-        .child(page_title(crate::i18n::tr(&locale, "nav.alerts"), t).mb(8.0))
-        .child(alert(
-            "warning",
-            crate::i18n::tr(&locale, "ui.alerts.earlyDev"),
+    let check_label = if check_busy {
+        crate::i18n::tr(&locale, "ui.alerts.checking").to_string()
+    } else {
+        crate::i18n::tr(&locale, "ui.alerts.check").to_string()
+    };
+    let refresh_control = row()
+        .center_y()
+        .gap(8.0)
+        .child(toggle_switch(
+            "alerts-autorefresh",
+            state.autorefresh,
             t,
-        ));
-
-    if !error.is_empty() {
-        page = page.child(alert("danger", error, t));
-    }
-    if hostnames.is_empty() {
-        page = page.child(alert(
-            "info",
-            crate::i18n::tr(&locale, "ui.alerts.noHost"),
-            t,
-        ));
-    }
-
-    for goal in &alerts {
-        let current = alert_time(&times, &goal.category);
-        let done = current >= goal.goal * 60.0;
-        let name = goal.name.clone();
-        page = page.child(
-            el().w_full()
-                .radius(4.0)
-                .border(1.0, t.border)
-                .border_layout()
-                .fill(t.surface)
-                .px(20.0)
-                .py(20.0)
-                .child(
-                    row()
-                        .w_full()
-                        .items_start()
-                        .gap(10.0)
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .child(
-                                    text(format!(
-                                        "{}: {}",
-                                        crate::i18n::tr(&locale, "ui.alerts.goalName"),
-                                        goal.name
-                                    ))
-                                    .font(type_::body())
-                                    .color(t.text),
-                                )
-                                .child(
-                                    text(format!(
-                                        "{}: {}",
-                                        crate::i18n::tr(&locale, "ui.alerts.category"),
-                                        goal.category.join(" > ")
-                                    ))
-                                    .font(type_::body())
-                                    .color(t.text),
-                                )
-                                .child(
-                                    text(format!(
-                                        "{}: {} / {} {} {}",
-                                        crate::i18n::tr(&locale, "ui.alerts.current"),
-                                        crate::model::format_duration_locale(current, &locale),
-                                        goal.goal,
-                                        crate::i18n::tr(&locale, "ui.alerts.minutes"),
-                                        if done { "✓" } else { "×" }
-                                    ))
-                                    .font(type_::body())
-                                    .color(if done {
-                                        t.success
-                                    } else {
-                                        t.text
-                                    }),
-                                ),
-                        )
-                        .child({
-                            let mut delete_button = el()
-                                .key(format!("delete-alert-{name}"))
-                                .role("button")
-                                .label(format!("Delete {name}"))
-                                .focusable(!saving)
-                                .cursor(if saving {
-                                    rune::Cursor::Default
-                                } else {
-                                    rune::Cursor::Pointer
-                                })
-                                .w(40.0)
-                                .h(31.0)
-                                .center()
-                                .radius(4.0)
-                                .border(1.0, t.danger)
-                                .fill(t.surface)
-                                .child(icon(&AW_TRASH, 12.0).color(t.danger));
-                            if !saving {
-                                delete_button = delete_button
-                                    .focus_on_press()
-                                    .press_on_return()
-                                    .on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
-                                        let next = s
-                                            .pages
-                                            .alerts
-                                            .alerts
-                                            .borrow()
-                                            .iter()
-                                            .filter(|goal| goal.name != name)
-                                            .cloned()
-                                            .collect();
-                                        persist_alerts(s, next, false);
-                                    });
-                            }
-                            delete_button
-                        }),
-                ),
+            |s: &mut AppState, _tx: &mut rune::Tx| {
+                s.pages.alerts.autorefresh = !s.pages.alerts.autorefresh;
+                s.force_refresh = s.pages.alerts.autorefresh;
+            },
+        ))
+        .child(
+            text(crate::i18n::tr(&locale, "ui.alerts.autoRefresh"))
+                .font(type_::label())
+                .color(t.text_muted),
         );
-    }
-
-    page = page.child(
-        row()
-            .center_y()
-            .gap(16.0)
-            .mt(16.0)
-            .child(
-                button(
-                    "alerts-check",
-                    if check_busy {
-                        crate::i18n::tr(&locale, "ui.alerts.checking").to_string()
-                    } else {
-                        crate::i18n::tr(&locale, "ui.alerts.check").to_string()
-                    },
-                    t.success,
-                    !hostnames.is_empty() && !check_busy,
-                    t,
-                    |s: &mut AppState, _tx| {
-                        check(s);
-                        if s.pages.alerts.autorefresh {
-                            s.force_refresh = true;
-                        }
-                    },
-                )
-                .h(38.0),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(7.0)
-                    .child(toggle_switch(
-                        "alerts-autorefresh",
-                        state.autorefresh,
-                        t,
-                        |s: &mut AppState, _tx: &mut rune::Tx| {
-                            s.pages.alerts.autorefresh = !s.pages.alerts.autorefresh;
-                            s.force_refresh = s.pages.alerts.autorefresh;
-                        },
-                    ))
-                    .child(
-                        text(crate::i18n::tr(&locale, "ui.alerts.autoRefresh"))
-                            .font(type_::body())
-                            .color(t.text),
-                    ),
-            ),
-    );
+    let header_controls = row()
+        .center_y()
+        .gap(12.0)
+        .flex_wrap()
+        .child(refresh_control)
+        .child(button(
+            "alerts-check",
+            check_label,
+            t.primary,
+            !hostnames.is_empty() && !check_busy,
+            t,
+            |s: &mut AppState, _tx| {
+                check(s);
+                if s.pages.alerts.autorefresh {
+                    s.force_refresh = true;
+                }
+            },
+        ));
+    let mut page = crate::shell::page_card("page-alerts", t)
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "nav.alerts"),
+            None,
+            header_controls,
+            t,
+        ));
     if !state.last_updated.borrow().is_empty() {
         page = page.child(
             text(format!(
@@ -627,58 +518,279 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 state.last_updated.borrow()
             ))
             .font(type_::label())
-            .color(t.text_muted)
-            .mt(5.0),
+            .color(t.quiet)
+            .mt(8.0),
         );
     }
 
-    page = page
-        .child(hairline_el(t).mt(16.0).mb(16.0))
-        .child(section_title(crate::i18n::tr(&locale, "ui.alerts.newAlert"), t).mb(8.0))
-        .child(col().w_full().gap(16.0)
-            .child(row().w_full().center_y()
-                .child(text(crate::i18n::tr(&locale, "ui.alerts.name")).font(type_::body()).color(t.text).w(183.328))
-                .child(input("alert-name", &state.name, "", 906.672, t, |s: &mut AppState| &mut s.pages.alerts.name)))
-            .child(row().w_full().center_y()
-                .child(text(crate::i18n::tr(&locale, "ui.alerts.category")).font(type_::body()).color(t.text).w(183.328))
-                .child(select_menu(
-                    "alert-category-select",
-                    "",
-                    906.672,
-                    cat_options,
-                    state.category_index.to_string(),
-                    t,
-                    |s: &mut AppState, picked, _tx| {
-                        if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
-                            s.pages.alerts.category_index = index;
-                        }
-                    },
+    page = page.child(row().w_full().mt(10.0).child(ui::notice(
+        "alerts-early-dev",
+        ui::NoticeTone::Warning,
+        crate::i18n::tr(&locale, "ui.alerts.earlyDev").to_string(),
+        t,
+    )));
+    if !error.is_empty() {
+        page = page.child(row().w_full().mt(10.0).child(alert("danger", error, t)));
+    }
+    if hostnames.is_empty() {
+        page = page.child(row().w_full().mt(10.0).child(alert(
+            "info",
+            crate::i18n::tr(&locale, "ui.alerts.noHost"),
+            t,
+        )));
+    }
+
+    let mut goals = col().w_full().gap(0.0).mt(12.0);
+    if alerts.is_empty() {
+        goals = goals.child(ui::empty_state(
+            "alerts-empty",
+            crate::i18n::tr(&locale, "ui.alerts.empty"),
+            None,
+            t,
+        ));
+    }
+    for goal in &alerts {
+        let current = alert_time(&times, &goal.category);
+        let target = goal.goal * 60.0;
+        let done = current >= target;
+        let ratio = if target > 0.0 { current / target } else { 1.0 };
+        let name = goal.name.clone();
+        let name_for_delete = name.clone();
+        let delete_button = {
+            let mut delete_button =
+                ui::pressable(format!("delete-alert-{name}"), format!("Delete {name}"))
+                    .w(28.0)
+                    .h(28.0)
+                    .center()
+                    .radius(ui::RADIUS_CONTROL)
+                    .fill(rune::Color::TRANSPARENT)
+                    .border(1.0, t.border_light)
+                    .focus_ring(2.0, 2.0, t.primary)
+                    .child(icon(&AW_TRASH, 13.0).color(t.danger));
+            if !saving {
+                delete_button =
+                    delete_button.on_press(move |s: &mut AppState, _tx: &mut rune::Tx| {
+                        let next = s
+                            .pages
+                            .alerts
+                            .alerts
+                            .borrow()
+                            .iter()
+                            .filter(|goal| goal.name != name_for_delete)
+                            .cloned()
+                            .collect();
+                        persist_alerts(s, next, false);
+                    });
+            } else {
+                delete_button = delete_button.focusable(false).cursor(rune::Cursor::Default);
+            }
+            delete_button
+        };
+        let status = if done {
+            ui::badge(
+                crate::i18n::tr(&locale, "ui.alerts.done"),
+                ui::NoticeTone::Success,
+                t,
+            )
+        } else {
+            ui::badge(
+                crate::i18n::tr(&locale, "ui.alerts.notDone"),
+                ui::NoticeTone::Warning,
+                t,
+            )
+        };
+        goals = goals.child(
+            row()
+                .w_full()
+                .key(format!("alert-goal-row-{name}"))
+                .items_start()
+                .gap(14.0)
+                .py(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .gap(8.0)
+                                .child(text(goal.name.clone()).font(type_::h5()).color(t.text))
+                                .child(ui::badge(
+                                    goal.category.join(" > "),
+                                    ui::NoticeTone::Info,
+                                    t,
+                                ))
+                                .child(status),
+                        )
+                        .child(ui::progress_bar(
+                            ratio as f32,
+                            if done { t.success } else { t.primary },
+                            t,
+                        ))
+                        .child(
+                            text(format!(
+                                "{}: {} / {} {}",
+                                crate::i18n::tr(&locale, "ui.alerts.current"),
+                                crate::model::format_duration_locale(current, &locale),
+                                goal.goal,
+                                crate::i18n::tr(&locale, "ui.alerts.minutes"),
+                            ))
+                            .font(type_::label())
+                            .color(t.text_muted),
+                        ),
                 )
-                .h(38.0)
-                .px(12.0)))
-            .child(row().w_full().center_y()
-                .child(text(crate::i18n::tr(&locale, "ui.alerts.goal")).font(type_::body()).color(t.text).w(183.328))
-                .child(number_input("alert-goal", &state.goal, "", 824.094, t, |s: &mut AppState| &mut s.pages.alerts.goal))
-                .child(el().w(83.578).h(38.0).center().border(1.0, t.border).border_layout().fill(t.surface_muted).child(text(crate::i18n::tr(&locale, "ui.alerts.minutes")).font(type_::body()).color(t.text_muted))))
-            .child(row().child(button("alert-add", if saving {
+                .child(delete_button),
+        );
+    }
+    page = page.child(goals);
+
+    let form = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .gap(12.0)
+                .flex_wrap()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(220.0)
+                        .gap(4.0)
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.alerts.name"))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                        )
+                        .child(input_fill(
+                            "alert-name",
+                            &state.name,
+                            "",
+                            t,
+                            |s: &mut AppState| &mut s.pages.alerts.name,
+                        )),
+                )
+                .child(
+                    col()
+                        .w(240.0)
+                        .shrink()
+                        .gap(4.0)
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.alerts.category"))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                        )
+                        .child(select_menu_fill_md(
+                            "alert-category-select",
+                            selected_category_label,
+                            cat_options,
+                            state.category_index.to_string(),
+                            t,
+                            |s: &mut AppState, picked, _tx| {
+                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
+                                {
+                                    s.pages.alerts.category_index = index;
+                                }
+                            },
+                        )),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_end()
+                .gap(12.0)
+                .flex_wrap()
+                .child(
+                    col()
+                        .w(180.0)
+                        .shrink()
+                        .gap(4.0)
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.alerts.goal"))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                        )
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .child(number_input(
+                                    "alert-goal",
+                                    &state.goal,
+                                    "",
+                                    116.0,
+                                    t,
+                                    |s: &mut AppState| &mut s.pages.alerts.goal,
+                                ))
+                                .child(
+                                    row()
+                                        .h(ui::CONTROL_HEIGHT)
+                                        .px(8.0)
+                                        .center_y()
+                                        .fill(t.surface_muted)
+                                        .border(1.0, t.border_light)
+                                        .child(
+                                            text(crate::i18n::tr(&locale, "ui.alerts.minutes"))
+                                                .font(type_::label())
+                                                .color(t.text_muted),
+                                        ),
+                                ),
+                        ),
+                )
+                .child(button(
+                    "alert-add",
+                    if saving {
                         crate::i18n::tr(&locale, "ui.alerts.saving").to_string()
                     } else {
                         format!("+ {}", crate::i18n::tr(&locale, "ui.alerts.add"))
-                    }, t.success, !saving, t, |s: &mut AppState, _tx| {
-                let name = s.pages.alerts.name.text.trim().to_string();
-                let goal = s.pages.alerts.goal.text.trim().parse::<f64>().unwrap_or(-1.0);
-                let cats_now = categories(s.core_ready());
-                let category = cats_now.get(s.pages.alerts.category_index).cloned().unwrap_or_default();
-                if name.is_empty() || category.is_empty() || goal < 0.0 {
-                    *s.pages.alerts.error.borrow_mut() = "A goal needs a name, a category, and a positive number of minutes.".into();
-                    return;
-                }
-                let mut next = s.pages.alerts.alerts.borrow().clone();
-                next.push(AlertGoal { name, category, goal });
-                persist_alerts(s, next, true);
-            })
-            .h(38.0)
-            .px(12.0))));
+                    },
+                    t.primary,
+                    !saving,
+                    t,
+                    |s: &mut AppState, _tx| {
+                        let name = s.pages.alerts.name.text.trim().to_string();
+                        let goal = s
+                            .pages
+                            .alerts
+                            .goal
+                            .text
+                            .trim()
+                            .parse::<f64>()
+                            .unwrap_or(-1.0);
+                        let cats_now = categories(s.core_ready());
+                        let category = cats_now
+                            .get(s.pages.alerts.category_index)
+                            .cloned()
+                            .unwrap_or_default();
+                        if name.is_empty() || category.is_empty() || goal < 0.0 {
+                            *s.pages.alerts.error.borrow_mut() = invalid_goal.into();
+                            return;
+                        }
+                        let mut next = s.pages.alerts.alerts.borrow().clone();
+                        next.push(AlertGoal {
+                            name,
+                            category,
+                            goal,
+                        });
+                        persist_alerts(s, next, true);
+                    },
+                )),
+        );
+
+    page = page
+        .child(ui::rule(t).mt(16.0).mb(12.0))
+        .child(ui::section_head(
+            crate::i18n::tr(&locale, "ui.alerts.newAlert"),
+            None,
+            t,
+        ))
+        .child(col().w_full().mt(10.0).child(form));
     page
 }
 
