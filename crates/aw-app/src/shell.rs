@@ -856,7 +856,12 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     frame = frame.child(main_col);
     push_modal_overlays(s, t, &mut overlays);
-    rune_kit::root(frame, overlays)
+    let root = rune_kit::root(frame, overlays);
+    if crate::theme::active_reduced_motion() {
+        root.instant_changes().instant_entrances()
+    } else {
+        root
+    }
 }
 
 pub fn page_card(key: &'static str, t: AwTheme) -> El {

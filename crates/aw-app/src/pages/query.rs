@@ -2713,7 +2713,13 @@ fn panel(
                 .justify_center()
                 .items_center()
         } else {
-            row().w_full().h_full().px(12.0).justify_center().pt(28.0)
+            row()
+                .w_full()
+                .h_full()
+                .px(12.0)
+                .justify_center()
+                .items_start()
+                .pt(28.0)
         }
         .child(
             ui::modal_motion(col().key(format!("{key}-dialog")).role("dialog"))

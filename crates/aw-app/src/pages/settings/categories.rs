@@ -3611,6 +3611,7 @@ pub(crate) fn modal_frame(
                 .h_full()
                 .px(12.0)
                 .justify_center()
+                .items_start()
                 .pt(28.0)
                 .child(
                     ui::modal_motion(

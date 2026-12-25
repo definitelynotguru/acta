@@ -379,6 +379,7 @@ pub fn modal_overlay(key: &'static str, content: El, t: AwTheme) -> El {
             .h_full()
             .px(8.0)
             .justify_center()
+            .items_start()
             .pt(28.0)
             .child(content),
     )
