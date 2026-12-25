@@ -1,0 +1,5 @@
+[
+  {"t": 2.0, "focus_key": "timeline-duration-24"},
+  {"t": 2.2, "type": "key", "key": "Return"},
+  {"t": 4.0, "type": "mark", "name": "end"}
+]
