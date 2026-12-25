@@ -39,6 +39,7 @@ capture() {
 }
 
 capture light/activity activity light 1280x900
+capture light/timeline timeline light 1280x900
 capture light/timeline-24h timeline light 1280x900 "--script tools/ledger-timeline-24h.json --realtime --at mark:end"
 capture light/trends trends light 1280x900
 capture dark/activity activity dark 1280x900

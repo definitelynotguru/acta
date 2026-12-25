@@ -34,3 +34,40 @@ compare runs produce a report beside the captures.
 Scene list: home, activity, buckets, bucket-detail, timeline, timeline-24h, trends, report,
 query, alerts, timespiral, settings, settings-builder, category-builder, stopwatch,
 work-report, billing, ai-summary, search, graph, dev, not-found, loading, error.
+
+## Ledger candidate capture evidence
+
+The Ledger candidate is captured on branch `ledger-native-redesign` against the same
+fixture server. Both the seeded reference day `2026-12-10` and the capture day `2026-12-25`
+contain six window events (2 h 37 m after AFK intersection) and seven AFK cycles; the
+capture-day morning events start at 07:00 local time. The script writes 36 captures: the
+matched baseline set plus the plain 4 h Timeline scene, dark variants for Activity,
+Timeline 24 h and Trends, narrow 900x650 variants, German locale variants, reduced-motion
+Activity, and the remaining light scenes. Before captures live in
+`renders/ACTA-2/`; candidate captures, side-by-side pairs and changed-pixel overlays live in
+`renders/ACTA-9/`, with hashes and provenance in `renders/ACTA-9/manifest.json`.
+
+The scripted capture set covers stable scenes. Interaction states are captured separately
+with `--script` against the same server: Settings Categorization and category edit/create
+modals, Category Builder append/create modals, generated Report tables and charts, Graph
+selection, Timespiral selection and tooltip, Query saved-query dialog, Work Report and
+Billing calculated tables, Alerts form input, and real-window keyboard focus, narrow
+drawer, dark controls and active navigation. These are evidence for review, not new golden
+files.
+
+Known exceptions in this profile:
+
+- Timeline 24 h uses a trailing wall-clock range (`tools/ledger-timeline-24h.json`), so its
+  subtitle, end time and relative "last update" text depend on the exact capture minute.
+  Repeated captures are byte-identical for the other scripted scenes but not for the three
+  Timeline 24 h variants.
+- Activity first shown after a cold launch can display doubled totals before settling; the
+  candidate reproduces the existing defect and does not change query math. Correctness
+  sign-off remains blocked until it is resolved separately.
+- The production GUI started with its embedded server still outlives SIGTERM while its HTTP
+  server stops; the candidate reproduces the existing shutdown defect without changing
+  shutdown behavior.
+- Only Linux x86_64 X11 under Xvfb with the llvmpipe software renderer was measured;
+  macOS, Windows, Wayland, hardware GPU and real window-manager rows remain pending.
+- Dense Timeline at 3,000 visible events still exceeds the diagnostic frame-time target on
+  this software renderer; exact counts and ranges are recorded in `reports/ACTA-9.md`.
