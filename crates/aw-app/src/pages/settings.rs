@@ -7,7 +7,7 @@ use crate::sync_integration::{
     SyncDirSource, SyncIntegration, SyncIntegrationOptions, SyncPeerLayout, SyncStatus,
 };
 use crate::theme::awtype as type_;
-use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, row, spacer, text, text_input};
+use rune::{Color, Cursor, Cx, El, TextEdit, Tx, col, el, icon, row, spacer, text, text_input};
 use serde_json::{Value, json};
 
 use crate::AppState;
@@ -17,7 +17,8 @@ use crate::pages::settings::categories::{
     write_setting,
 };
 use crate::routes::{Route, SettingsGroup};
-use crate::shell::{page_card, page_title};
+use crate::shell::page_card;
+use crate::ui;
 use crate::theme::AwTheme;
 
 pub struct NotifyRow {
@@ -362,9 +363,7 @@ fn nav_item(
     active: bool,
     t: AwTheme,
 ) -> El {
-    text(label)
-        .font(type_::body())
-        .color(if active { Color::WHITE } else { t.text })
+    row()
         .key(key)
         .role("link")
         .label(label)
@@ -372,25 +371,21 @@ fn nav_item(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .px(12.0)
-        .py(7.0)
-        .w(220.0)
-        .radius(4.0)
-        .fill(if active {
-            crate::theme::rgb(73, 80, 87)
-        } else {
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }
-        })
-        .hover_fill(if active {
-            crate::theme::rgb(73, 80, 87)
-        } else {
-            t.surface_muted
-        })
+        .center_y()
+        .min_h(32.0)
+        .px(10.0)
+        .py(6.0)
+        .w(180.0)
+        .radius(ui::RADIUS_CONTROL)
+        .fill(if active { t.primary } else { Color::TRANSPARENT })
+        .hover_fill(if active { t.primary.alpha(0.9) } else { t.recess })
+        .press_fill(if active { t.primary.alpha(0.82) } else { t.recess })
+        .focus_ring(2.0, 2.0, t.primary)
+        .child(
+            text(label)
+                .font(type_::nav())
+                .color(if active { t.on_selection } else { t.text_muted }),
+        )
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             s.set_route(Route::Settings {
                 group: group.clone(),
@@ -428,19 +423,22 @@ fn select_control(
             .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(31.0)
+            .h(32.0)
             .px(10.0)
             .center_y()
-            .radius(4.0)
+            .radius(ui::RADIUS_CONTROL)
             .fill(t.surface)
             .border(1.0, t.border)
+            .hover_fill(t.surface_muted)
+            .press_fill(t.recess)
+            .focus_ring(2.0, 2.0, t.primary)
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(text(current_label).font(type_::label()).color(t.text))
-                    .child(text("⌄").font(type_::label()).color(t.text_muted)),
+                    .child(text(current_label).font(type_::control()).color(t.text_muted))
+                    .child(icon(&ui::icons::CHEVRON_DOWN, 13.0).color(t.quiet)),
             )
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 let st = &mut s.pages.settings;
@@ -454,27 +452,33 @@ fn select_control(
     if open {
         let mut list = col()
             .w_full()
-            .radius(4.0)
+            .radius(ui::RADIUS_OVERLAY)
             .fill(t.surface)
             .border(1.0, t.border)
-            .mt(2.0);
+            .mt(2.0)
+            .py(2.0);
         for (index, (value, option_label)) in options.into_iter().enumerate() {
             let selected = value == current_value;
             list = list.child(
-                el().key(format!("opt-{sync_key}-{index}"))
+                row()
+                    .key(format!("opt-{sync_key}-{index}"))
+                    .role("option")
+                    .label(option_label.clone())
+                    .checked(selected)
+                    .focusable(true)
+                    .focus_on_press()
+                    .press_on_return()
                     .cursor(Cursor::Pointer)
                     .w_full()
+                    .min_h(30.0)
                     .px(10.0)
                     .py(5.0)
+                    .center_y()
+                    .focus_ring(2.0, 2.0, t.primary)
                     .fill(if selected {
                         t.primary_soft
                     } else {
-                        Color {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 0.0,
-                        }
+                        Color::TRANSPARENT
                     })
                     .hover_fill(t.surface_muted)
                     .child(text(option_label).font(type_::body()).color(t.text))
@@ -495,9 +499,10 @@ fn input_frame(key: String, width: f32, t: AwTheme, inner: El) -> El {
         .w(width)
         .px(8.0)
         .py(4.0)
-        .radius(4.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
         .border(1.0, t.border)
+        .focus_within_ring(2.0, 2.0, t.primary)
         .border_layout()
         .child(inner)
 }
@@ -2818,32 +2823,96 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .w_full()
         .grow(1.0)
         .shrink()
-        .min_w(0.0)
+        .min_w(320.0)
         .gap(20.0)
-        .child(text(title).font(crate::theme::awtype::h4()).color(t.text));
-    if !help.is_empty() {
-        section = section.child(
-            text(help)
-                .font(type_::label())
-                .color(t.text_muted)
+        .child(
+            col()
                 .w_full()
-                .wrap(),
+                .gap(6.0)
+                .child(ui::section_head(title, None, t))
+                .child(
+                    text(help)
+                        .font(type_::label())
+                        .color(t.text_muted)
+                        .w_full()
+                        .wrap(),
+                ),
         );
-    }
     section = section.child(content);
+    if matches!(group, SettingsGroup::General) {
+        section = section.child(help_about_section(&locale, t));
+    }
 
-    let mut page = page_card("page-settings", t)
-        .child(page_title(crate::i18n::tr(&locale, "settings.title"), t))
+    page_card("page-settings", t)
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "settings.title"),
+            None,
+            el(),
+            t,
+        ))
         .child(
             row()
                 .w_full()
                 .items_start()
-                .gap(32.0)
-                .mt(16.0)
+                .flex_wrap()
+                .gap(28.0)
+                .mt(18.0)
                 .child(nav)
                 .child(section),
+        )
+}
+
+fn help_about_section(locale: &str, t: AwTheme) -> El {
+    let mut links = col().w_full().gap(2.0).child(
+        text(crate::i18n::tr(locale, "settings.help.description"))
+            .font(type_::body())
+            .color(t.text)
+            .wrap()
+            .mb(6.0),
+    );
+    for (label, url) in crate::shell::footer_links() {
+        let slug = label.to_lowercase().replace(' ', "-");
+        links = links.child(
+            ui::pressable(format!("settings-help-{slug}"), label)
+                .w_full()
+                .min_h(32.0)
+                .px(4.0)
+                .center_y()
+                .gap(8.0)
+                .radius(ui::RADIUS_CONTROL)
+                .hover_fill(t.surface_muted)
+                .press_fill(t.recess)
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(icon(&ui::icons::EXTERNAL, 13.0).color(t.quiet))
+                .child(
+                    text(label)
+                        .font(type_::control())
+                        .color(t.primary),
+                )
+                .child(
+                    text(url)
+                        .font(type_::micro())
+                        .color(t.quiet)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .on_press(move |_s: &mut AppState, tx: &mut Tx| {
+                    let _ = tx.open_url(url);
+                }),
         );
-    page
+    }
+    links
+        .child(ui::soft_rule(t).mt(10.0))
+        .child(
+            text(crate::i18n::tr(locale, "settings.help.fonts"))
+                .font(type_::label())
+                .color(t.text_muted)
+                .wrap()
+                .mt(8.0),
+        )
 }
 
 // Re-export helpers used in submodules/tests.
