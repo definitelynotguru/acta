@@ -532,77 +532,35 @@ pub fn short_bucket_label(bucket_id: &str) -> String {
     }
 }
 
-fn button_styled(
-    key: impl Into<String>,
-    label: impl Into<String>,
-    selected: bool,
-    idle_text: Color,
-    idle_fill: Color,
-    idle_border: Color,
-    active_fill: Color,
-    pad_x: f32,
-    enabled: bool,
-    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    let key = key.into();
-    let label = label.into();
-    el().key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(enabled)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(if enabled {
-            Cursor::Pointer
-        } else {
-            Cursor::Default
-        })
-        .h(31.0)
-        .px(pad_x)
-        .center()
-        .radius(3.0)
-        .fill(if selected { active_fill } else { idle_fill })
-        .hover_fill(if selected { active_fill } else { idle_fill })
-        .border(1.0, if selected { active_fill } else { idle_border })
-        .opacity(if enabled { 1.0 } else { 0.65 })
-        .child(text(label).font(type_::label()).color(if selected {
-            Color::WHITE
-        } else {
-            idle_text
-        }))
-        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            if enabled {
-                on_press(s, tx);
-            }
-        })
-}
-
 fn select_box(key: &'static str, value: String, width: f32, t: AwTheme) -> El {
     el().key(key)
         .w(width)
-        .h(31.0)
-        .px(8.0)
-        .radius(4.0)
+        .h(32.0)
+        .px(9.0)
+        .radius(crate::ui::RADIUS_CONTROL)
         .fill(t.surface)
         .border(1.0, t.border)
+        .hover_fill(t.surface_muted)
+        .focus_ring(2.0, 2.0, t.primary)
         .center_y()
         .child(
             row()
                 .w_full()
                 .center_y()
+                .gap(6.0)
                 .child(
                     text(value)
-                        .font(type_::body())
-                        .color(t.text)
+                        .font(type_::control())
+                        .color(t.text_muted)
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0),
                 )
-                .child(text("⌄").font(type_::label()).color(t.text)),
+                .child(icon(&crate::ui::icons::CHEVRON_DOWN, 13.0).color(t.quiet)),
         )
 }
 
-/// Bootstrap `select.form-control-sm` backed by Rune's native popup menu.
+/// Ledger select backed by Rune's native popup menu.
 /// `options` are `(stable id, visible label)` pairs; `selected` is the stable id.
 pub fn select_menu(
     key: &'static str,
@@ -648,136 +606,129 @@ pub fn all_category_options(settings: &serde_json::Value) -> Vec<Vec<String>> {
     paths
 }
 
-/// Bootstrap's `btn-outline-secondary btn-sm`, the treatment used by the
-/// timeline mode and view radio groups.
+fn button_styled(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    selected: bool,
+    t: AwTheme,
+    pad_x: f32,
+    enabled: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let key = key.into();
+    let label = label.into();
+    let interactive = el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(enabled)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(if enabled {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .h(30.0)
+        .px(pad_x)
+        .center()
+        .radius(crate::ui::RADIUS_CONTROL)
+        .fill(if selected {
+            t.primary
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .border(1.0, if selected { t.primary } else { t.border })
+        .hover_fill(if selected {
+            t.primary.alpha(0.9)
+        } else {
+            t.surface_muted
+        })
+        .press_fill(t.recess)
+        .focus_ring(2.0, 2.0, t.primary)
+        .opacity(if enabled { 1.0 } else { 0.5 })
+        .child(
+            text(label)
+                .font(type_::tab())
+                .color(if selected {
+                    t.on_selection
+                } else {
+                    t.text_muted
+                }),
+        );
+    if enabled {
+        interactive.on_press(on_press)
+    } else {
+        interactive.on_press(|_s: &mut AppState, _tx: &mut Tx| {})
+    }
+}
+
+/// Neutral outline control used by mode, view and shift groups.
 pub fn button(
     key: impl Into<String>,
     label: impl Into<String>,
     selected: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    button_styled(
-        key,
-        label,
-        selected,
-        rgb(108, 117, 125),
-        Color::WHITE,
-        rgb(108, 117, 125),
-        rgb(108, 117, 125),
-        8.0,
-        true,
-        on_press,
-    )
+    button_styled(key, label, selected, t, 9.0, true, on_press)
 }
 
-/// Bootstrap's `btn-outline-dark btn-sm`.
 pub fn button_dark(
     key: impl Into<String>,
     label: impl Into<String>,
     selected: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    button_styled(
-        key,
-        label,
-        selected,
-        rgb(52, 58, 64),
-        Color::WHITE,
-        rgb(52, 58, 64),
-        rgb(52, 58, 64),
-        8.0,
-        true,
-        on_press,
-    )
+    button_styled(key, label, selected, t, 9.0, true, on_press)
 }
 
-/// Bootstrap's `btn-outline-dark btn-sm` with HTML-disabled button behavior
-/// when `enabled` is false: dimmed, unfocusable and non-interactive.
+/// HTML-disabled button behavior when `enabled` is false: dimmed, unfocusable
+/// and non-interactive.
 pub fn button_dark_enabled(
     key: impl Into<String>,
     label: impl Into<String>,
     enabled: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    button_styled(
-        key,
-        label,
-        false,
-        rgb(52, 58, 64),
-        Color::WHITE,
-        rgb(52, 58, 64),
-        rgb(52, 58, 64),
-        8.0,
-        enabled,
-        on_press,
-    )
+    button_styled(key, label, false, t, 9.0, enabled, on_press)
 }
 
-/// Bootstrap's `btn-outline-dark btn-sm px-3`, used by the Trends period and
-/// granularity button groups.
+/// Segmented control button used by the Trends period and granularity groups.
 pub fn button_dark_px3(
     key: impl Into<String>,
     label: impl Into<String>,
     selected: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    button_styled(
-        key,
-        label,
-        selected,
-        rgb(52, 58, 64),
-        Color::WHITE,
-        rgb(52, 58, 64),
-        rgb(52, 58, 64),
-        12.0,
-        true,
-        on_press,
-    )
+    button_styled(key, label, selected, t, 11.0, true, on_press)
 }
 
-/// Bootstrap's `btn-light btn-sm` quick-duration treatment. The checked state
-/// is customized upstream to `#495057` in `InputTimeInterval.vue`.
+/// Quick-duration chip row button.
 pub fn button_light(
     key: impl Into<String>,
     label: impl Into<String>,
     selected: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    button_styled(
-        key,
-        label,
-        selected,
-        rgb(33, 37, 41),
-        rgb(248, 249, 250),
-        rgb(248, 249, 250),
-        rgb(73, 80, 87),
-        8.0,
-        true,
-        on_press,
-    )
+    button_styled(key, label, selected, t, 8.0, true, on_press)
 }
 
-/// A text-bearing small button with an icon, matching Bootstrap's 4px icon/text gap.
+/// A text-bearing button with an icon.
 pub fn icon_button_dark(
     key: impl Into<String>,
     button_icon: &'static Icon,
     label: impl Into<String>,
     selected: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let key = key.into();
     let label = label.into();
-    let fg = if selected {
-        Color::WHITE
-    } else {
-        rgb(52, 58, 64)
-    };
+    let fg = if selected { t.on_selection } else { t.text_muted };
     el().key(key)
         .role("button")
         .label(label.clone())
@@ -785,22 +736,24 @@ pub fn icon_button_dark(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(31.0)
-        .px(8.0)
+        .h(32.0)
+        .px(9.0)
         .center_y()
-        .radius(3.0)
-        .fill(if selected {
-            rgb(52, 58, 64)
+        .radius(crate::ui::RADIUS_CONTROL)
+        .fill(if selected { t.primary } else { t.surface })
+        .border(1.0, if selected { t.primary } else { t.border })
+        .hover_fill(if selected {
+            t.primary.alpha(0.9)
         } else {
-            Color::WHITE
+            t.surface_muted
         })
-        .border(1.0, rgb(52, 58, 64))
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
             row()
                 .center_y()
-                .gap(5.0)
-                .child(icon(button_icon, 12.0).color(fg))
-                .child(text(label).font(type_::label()).color(fg)),
+                .gap(6.0)
+                .child(icon(button_icon, 13.0).color(fg))
+                .child(text(label).font(type_::tab()).color(fg)),
         )
         .on_press(on_press)
 }
@@ -808,16 +761,15 @@ pub fn icon_button_dark(
 pub fn small_chip(label: impl Into<String>, t: AwTheme) -> El {
     row()
         .center_y()
-        .h(31.0)
-        .px(10.0)
-        .radius(4.0)
-        .fill(t.surface)
-        .border(1.0, rgb(222, 226, 230))
+        .h(28.0)
+        .px(9.0)
+        .radius(crate::ui::RADIUS_CONTROL)
+        .fill(t.surface_muted)
         .border_layout()
         .child(
             text(label.into())
-                .font(rune::tok::TextStyle::new(14.0, 400.0).lh(17.5))
-                .color(t.text_muted),
+                .font(type_::label())
+                .color(t.quiet),
         )
 }
 
@@ -837,54 +789,58 @@ pub fn clickable_chip(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .center_y()
-        .h(31.0)
-        .px(10.0)
-        .radius(4.0)
+        .h(32.0)
+        .px(9.0)
+        .radius(crate::ui::RADIUS_CONTROL)
         .fill(t.surface)
         .hover_fill(t.surface_muted)
-        .border(1.0, rgb(222, 226, 230))
-        .child(text(label).font(type_::label()).color(t.text))
+        .border(1.0, t.border)
+        .focus_ring(2.0, 2.0, t.primary)
+        .gap(6.0)
+        .child(text(label).font(type_::control()).color(t.text_muted))
+        .child(icon(&crate::ui::icons::CHEVRON_DOWN, 12.0).color(t.quiet))
         .on_press(on_press)
 }
 
-pub fn warning_alert(message: impl Into<String>, _t: AwTheme) -> El {
-    el().w_full()
-        .px(20.0)
-        .py(12.0)
-        .radius(4.0)
-        .fill(rgb(255, 243, 205))
-        .border(1.0, rgb(255, 238, 186))
-        .border_layout()
-        .child(
-            text(message.into())
-                .font(type_::body())
-                .color(rgb(133, 100, 4)),
-        )
+fn alert_bar(message: String, fg: Color, bg: Color, glyph: &'static Icon) -> El {
+    row()
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(crate::ui::RADIUS_OVERLAY)
+        .fill(bg)
+        .border_sides([0.0, 0.0, 0.0, 3.0], fg)
+        .child(icon(glyph, 15.0).color(fg).mt(1.0))
+        .child(text(message).font(type_::body()).color(fg).wrap().grow(1.0))
 }
 
-pub fn danger_alert(message: impl Into<String>, _t: AwTheme) -> El {
-    el().w_full()
-        .px(20.0)
-        .py(12.0)
-        .radius(4.0)
-        .fill(rgb(248, 215, 218))
-        .border(1.0, rgb(245, 198, 203))
-        .border_layout()
-        .child(
-            text(message.into())
-                .font(type_::body())
-                .color(rgb(114, 28, 36)),
-        )
+pub fn warning_alert(message: impl Into<String>, t: AwTheme) -> El {
+    alert_bar(
+        message.into(),
+        t.warning,
+        t.warning.alpha(0.10),
+        &crate::ui::icons::WARNING,
+    )
+}
+
+pub fn danger_alert(message: impl Into<String>, t: AwTheme) -> El {
+    alert_bar(
+        message.into(),
+        t.danger,
+        t.danger.alpha(0.10),
+        &crate::ui::icons::ERROR,
+    )
 }
 
 pub fn info_alert(message: impl Into<String>, t: AwTheme) -> El {
-    el().w_full()
-        .px(20.0)
-        .py(12.0)
-        .radius(4.0)
-        .fill(t.info)
-        .border(1.0, t.border_light)
-        .child(text(message.into()).font(type_::body()).color(t.text))
+    alert_bar(
+        message.into(),
+        t.primary,
+        t.primary.alpha(0.10),
+        &crate::ui::icons::INFO,
+    )
 }
 
 pub fn checkbox_row(
@@ -911,21 +867,15 @@ pub fn checkbox_row(
         .cursor(Cursor::Pointer)
         .center_y()
         .gap(7.0)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
             el().size(16.0, 16.0)
-                .radius(3.0)
+                .radius(2.0)
                 .fill(if checked { t.primary } else { t.surface })
-                .border(
-                    1.0,
-                    if checked {
-                        t.primary
-                    } else {
-                        rgb(206, 212, 218)
-                    },
-                )
+                .border(1.0, if checked { t.primary } else { t.border })
                 .center()
                 .child(if checked {
-                    text("✓").font(type_::label()).color(Color::WHITE)
+                    icon(&crate::ui::icons::CHECK, 12.0).color(t.on_selection)
                 } else {
                     text("").font(type_::label())
                 }),

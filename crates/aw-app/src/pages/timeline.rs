@@ -16,7 +16,8 @@ use rune_kit::{DateField, DateFieldState, DateValue, TimeField, TimeFieldState, 
 use crate::AppState;
 use crate::model::{CoreData, Load, event_seconds};
 use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
-use crate::shell::{page_card, page_title};
+use crate::shell::page_card;
+use crate::ui;
 use crate::theme::{AwTheme, rgb};
 use viz::{
     FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, all_category_options, button,
@@ -127,7 +128,9 @@ pub struct State {
     pub view_mode: TimelineViewMode,
     pub list_limit: usize,
     pub list_key: String,
+    pub hover_event: Option<String>,
     pub selected_event: Option<String>,
+    pub selected_event_key: Option<String>,
     pub edit: Option<EditDraft>,
     /// Shared EventEditor datetime-picker state: which endpoint is open and
     /// the month its inline calendar is browsing.
@@ -213,7 +216,9 @@ impl Default for State {
             view_mode: TimelineViewMode::Timeline,
             list_limit: 100,
             list_key: String::new(),
+            hover_event: None,
             selected_event: None,
+            selected_event_key: None,
             edit: None,
             edit_datetime_picker: None,
             edit_load_loader: Latest::default(),
@@ -2126,14 +2131,14 @@ fn timeline_canvas(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     swimlane: Swimlane,
-    state_selected: &Option<String>,
+    selected_key: Option<&str>,
     width: f32,
     t: AwTheme,
     locale: &str,
 ) -> El {
-    const LABEL_W: f32 = 98.0;
-    const AXIS_H: f32 = 60.0;
-    const ROW_H: f32 = 44.0;
+    const LABEL_W: f32 = 108.0;
+    const AXIS_H: f32 = 62.0;
+    const ROW_H: f32 = 40.0;
     let width = width.max(360.0);
     // vis-timeline subgroups are dynamic per row. The category option keys subgroups by
     // event color; the bucket-type option keys them by app/domain/language/label.
@@ -2163,20 +2168,18 @@ fn timeline_canvas(
         })
         .collect::<Vec<_>>();
     let lanes = lane_maps.iter().map(HashMap::len).max().unwrap_or(1).max(1);
+    let lane_h = if lanes == 1 { 32.0 } else { 21.0 };
     let row_h = if lanes == 1 {
         ROW_H
     } else {
-        lanes as f32 * 25.0 + 12.0
+        lanes as f32 * (lane_h + 3.0) + 12.0
     };
-    // An empty vis-timeline still leaves a one-row-high center panel. Measured from
-    // the oracle DOM raster: 31 px center plus a 60 px bottom time axis.
     let plot_h = if rows.is_empty() {
         31.0
     } else {
         rows.len() as f32 * row_h
     };
     let height = plot_h + AXIS_H;
-    // Empty vis-timeline instances have no label column; rows reserve it only when present.
     let label_w = if rows.is_empty() { 0.0 } else { LABEL_W };
     let plot_x = label_w;
     let plot_w = width - label_w - 2.0;
@@ -2185,13 +2188,10 @@ fn timeline_canvas(
         plot_x + (((ts - start).num_milliseconds() as f64 / 1000.0) / range_seconds) as f32 * plot_w
     };
 
-    let axis_line = crate::theme::rgb(191, 191, 191);
-    let minor_grid = crate::theme::rgb(229, 229, 229);
-    let axis_text = crate::theme::rgb(77, 77, 77);
-    let mut shape = Shape::new();
-    shape = shape.rect([0.0, 0.0, width, height], t.surface);
-    // vis-timeline panels use a #bfbfbf outer border, independent of the app's card border.
-    shape = shape.line([0.0, 0.0], [width, 0.0], 1.0, LineCap::Butt, axis_line);
+    let axis_line = t.border;
+    let minor_grid = t.border_light;
+    let axis_text = t.quiet;
+    let mut shape = Shape::new().rect([0.0, 0.0, width, height], t.surface);
     shape = shape.line(
         [0.0, height - 1.0],
         [width, height - 1.0],
@@ -2199,48 +2199,47 @@ fn timeline_canvas(
         LineCap::Butt,
         axis_line,
     );
-    shape = shape.line([0.0, 0.0], [0.0, height], 1.0, LineCap::Butt, axis_line);
-    shape = shape.line(
-        [width - 1.0, 0.0],
-        [width - 1.0, height],
-        1.0,
-        LineCap::Butt,
-        axis_line,
-    );
-    if rows.len() > 0 {
-        shape = shape.line(
-            [plot_x, 0.0],
-            [plot_x, plot_h],
-            0.7,
-            LineCap::Butt,
-            axis_line,
-        );
+    if !rows.is_empty() {
+        shape = shape.line([plot_x, 0.0], [plot_x, plot_h], 1.0, LineCap::Butt, axis_line);
     }
     for r in 1..rows.len() {
         let y = r as f32 * row_h;
         shape = shape.line([0.0, y], [width, y], 1.0, LineCap::Butt, minor_grid);
     }
 
-    // Time-grid verticals continue through the bottom axis, exactly as the absolutely
-    // positioned vis-grid lines do upstream. Hour boundaries use the darker major color.
     let step = time_axis_step(range_seconds);
     let first_tick = start.timestamp().div_euclid(step as i64) * step as i64;
+    let tick_spacing = (step / range_seconds) as f32 * plot_w;
+    let label_every = if tick_spacing >= 42.0 {
+        1
+    } else {
+        (42.0 / tick_spacing.max(1.0)).ceil() as i64
+    };
+    let mut labeled_ticks: Vec<(f32, DateTime<Utc>)> = Vec::new();
     let mut tick = first_tick;
     while tick <= end.timestamp() + step as i64 {
         if tick >= start.timestamp() {
             let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(start);
             let x = x_for(ts);
-            // vis-timeline clips its absolutely positioned grid at the panel edge;
-            // omit the first out-of-range line rather than letting it escape the card.
-            if x <= width - 1.0 {
-                let major = ts.with_timezone(&Local).minute() == 0;
+            if x <= width - 1.0 && x >= plot_x {
                 shape = shape.line(
                     [x, 0.0],
-                    [x, height - 1.0],
+                    [x, plot_h],
                     1.0,
                     LineCap::Butt,
-                    if major { axis_line } else { minor_grid },
+                    minor_grid,
                 );
+                let index = (tick - first_tick) / step as i64;
+                if index.rem_euclid(label_every) == 0 {
+                    shape = shape.line(
+                        [x, plot_h],
+                        [x, plot_h + 4.0],
+                        1.0,
+                        LineCap::Butt,
+                        axis_line,
+                    );
+                    labeled_ticks.push((x, ts));
+                }
             }
         }
         tick += step as i64;
@@ -2259,6 +2258,7 @@ fn timeline_canvas(
         .key("timeline-visualization")
         .focusable(true)
         .focus_on_press()
+        .focus_ring(2.0, 2.0, t.primary)
         .label("Timeline visualization");
     overlay = overlay.child(
         canvas(shape.view_box(width, height))
@@ -2266,20 +2266,38 @@ fn timeline_canvas(
             .absolute(0.0, 0.0),
     );
 
-    // Row labels.
     for (row_index, row) in rows.iter().enumerate() {
-        let y = row_index as f32 * row_h + 11.0;
+        let base_y = row_index as f32 * row_h;
+        let label_y = if lanes == 1 { base_y + 12.0 } else { base_y + 10.0 };
         overlay = overlay.child(
             text(row.label.clone())
-                .font(type_::body())
-                .color(t.text)
-                .absolute(7.0, y)
+                .font(type_::label())
+                .color(t.text_muted)
+                .absolute(6.0, label_y)
                 .w(LABEL_W - 12.0)
                 .truncate(),
         );
     }
 
-    // Bars and hit targets.
+    let visible_count = rows
+        .iter()
+        .map(|row| {
+            row.events
+                .iter()
+                .filter(|event| {
+                    event.event.timestamp.max(start) < event_end(&event.event).min(end)
+                })
+                .count()
+        })
+        .sum::<usize>();
+    let dense = visible_count > 240;
+    let mut label_budget = if dense { 24usize } else { usize::MAX };
+    let label_threshold = if dense { 92.0 } else { 38.0 };
+    let mut bars = Shape::new();
+    let mut labels: Vec<El> = Vec::new();
+    let mut hits: Vec<El> = Vec::new();
+    let mut selected_rect: Option<[f32; 4]> = None;
+
     for (row_index, row) in rows.iter().enumerate() {
         let base_y = row_index as f32 * row_h;
         for (event_index, event) in row.events.iter().enumerate() {
@@ -2290,6 +2308,9 @@ fn timeline_canvas(
             }
             let x = x_for(ev_start).max(plot_x);
             let x2 = x_for(ev_end).min(plot_x + plot_w);
+            if x2 <= x {
+                continue;
+            }
             let bar_width = (x2 - x).max(2.0);
             let lane_key = if swimlane == Swimlane::None
                 || row.bucket_type == "categorized"
@@ -2303,47 +2324,54 @@ fn timeline_canvas(
                 .get(row_index)
                 .and_then(|lanes| lanes.get(&lane_key).copied())
                 .unwrap_or(0);
-            let lane_h = if lanes == 1 { 36.0 } else { 22.0 };
             let y = base_y + 4.0 + lane as f32 * (lane_h + 3.0);
             let color = event.color;
-            let mut bar = Shape::new().rounded_rect([x, y, bar_width, lane_h], 2.0, color);
-            let border = Color {
-                r: color.r * 0.65,
-                g: color.g * 0.65,
-                b: color.b * 0.65,
-                a: 1.0,
-            };
-            bar = bar.stroke_with(
-                vec![
-                    [x, y],
-                    [x + bar_width, y],
-                    [x + bar_width, y + lane_h],
-                    [x, y + lane_h],
-                    [x, y],
-                ],
-                true,
-                0.8,
-                LineCap::Butt,
-                border,
-            );
-            overlay = overlay.child(
-                canvas(bar.view_box(width, height))
-                    .size(width, height)
-                    .absolute(0.0, 0.0),
-            );
+            bars = bars.rounded_rect([x, y, bar_width, lane_h], 2.0, color);
+            if bar_width >= 4.0 {
+                let border = Color {
+                    r: color.r * 0.62,
+                    g: color.g * 0.62,
+                    b: color.b * 0.62,
+                    a: 0.9,
+                };
+                bars = bars.stroke_with(
+                    vec![
+                        [x, y],
+                        [x + bar_width, y],
+                        [x + bar_width, y + lane_h],
+                        [x, y + lane_h],
+                        [x, y],
+                    ],
+                    true,
+                    0.8,
+                    LineCap::Butt,
+                    border,
+                );
+            }
 
             let label = if row.bucket_type == "categorized" {
                 event.category.join(" > ")
             } else {
                 event.title.clone()
             };
-            if bar_width > 42.0 {
-                overlay = overlay.child(
+            let key = format!(
+                "timeline-hit-{}-{}-{}",
+                row.id,
+                event_index,
+                event.event.timestamp.timestamp_millis()
+            );
+            let is_selected = selected_key == Some(key.as_str());
+            if is_selected {
+                selected_rect = Some([x, y, bar_width, lane_h]);
+            }
+            if bar_width > label_threshold && label_budget > 0 {
+                label_budget -= 1;
+                labels.push(
                     text(label.clone())
                         .font(type_::label())
-                        .color(t.text)
-                        .absolute(x + 5.0, y + lane_h / 2.0 - 7.0)
-                        .w(bar_width - 8.0)
+                        .color(crate::theme::ink_on(color))
+                        .absolute(x + 5.0, y + lane_h / 2.0 - 8.0)
+                        .w(bar_width - 10.0)
                         .truncate(),
                 );
             }
@@ -2385,32 +2413,31 @@ fn timeline_canvas(
             };
             let hover_detail = detail.clone();
             let press_detail = detail.clone();
+            let press_key = key.clone();
             let editable = row.bucket_type != "categorized";
             let group_id = event.group_id.clone();
             let edit_bucket_id = event.bucket_id.clone();
             let edit_event = event.event.clone();
             let edit_event_id = event.event.id;
-            let key = format!(
-                "timeline-hit-{}-{}-{}",
-                row.id,
-                event_index,
-                event.event.timestamp.timestamp_millis()
-            );
-            overlay = overlay.child(
+            hits.push(
                 el().key(key)
                     .role("button")
                     .label(label)
+                    .checked(is_selected)
                     .focusable(true)
                     .focus_on_press()
                     .press_on_return()
+                    .focus_ring(2.0, 2.0, t.primary)
+                    .focus_ring_radius(2.0)
                     .cursor(Cursor::Pointer)
                     .absolute(x, y)
                     .size(bar_width, lane_h)
                     .on_hover_change(move |s: &mut AppState, inside, _tx: &mut Tx| {
-                        s.pages.timeline.selected_event = inside.then(|| hover_detail.clone());
+                        s.pages.timeline.hover_event = inside.then(|| hover_detail.clone());
                     })
                     .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                         s.pages.timeline.selected_event = Some(press_detail.clone());
+                        s.pages.timeline.selected_event_key = Some(press_key.clone());
                         if let Some(group_id) = group_id.clone() {
                             if !s.pages.timeline.expanded_groups.contains(&group_id) {
                                 s.pages.timeline.expanded_groups.push(group_id);
@@ -2427,70 +2454,74 @@ fn timeline_canvas(
             );
         }
     }
-
-    // Time labels along the axis. vis-time-axis inherits the document's 16px
-    // sans-serif type and uses #4d4d4d, rather than Bootstrap's muted form-label size.
-    let step = time_axis_step(range_seconds);
-    let first_tick = start.timestamp().div_euclid(step as i64) * step as i64;
-    let mut tick = first_tick;
-    while tick <= end.timestamp() {
-        if tick >= start.timestamp() {
-            let ts = DateTime::<Utc>::from_timestamp(tick, 0).unwrap_or(start);
-            let x = x_for(ts);
-            overlay = overlay.child(
-                text(format_clock(ts))
-                    .font(type_::body())
-                    .color(axis_text)
-                    .absolute(x - 18.0, plot_h + 7.0)
-                    .w(42.0),
-            );
-        }
-        tick += step as i64;
+    if let Some([x, y, w, h]) = selected_rect {
+        let pad = 2.0;
+        bars = bars.stroke_with(
+            vec![
+                [x - pad, y - pad],
+                [x + w + pad, y - pad],
+                [x + w + pad, y + h + pad],
+                [x - pad, y + h + pad],
+                [x - pad, y - pad],
+            ],
+            true,
+            2.0,
+            LineCap::Butt,
+            t.primary,
+        );
+    }
+    overlay = overlay.child(
+        canvas(bars.view_box(width, height))
+            .size(width, height)
+            .absolute(0.0, 0.0),
+    );
+    for label in labels {
+        overlay = overlay.child(label);
+    }
+    for hit in hits {
+        overlay = overlay.child(hit);
     }
 
-    // Day labels are major-tick labels: the first visible day begins at the left edge,
-    // and following days begin at their midnight gridline (not at the right edge).
+    for (x, ts) in &labeled_ticks {
+        overlay = overlay.child(
+            text(format_clock(*ts))
+                .font(type_::micro())
+                .color(axis_text)
+                .absolute(*x - 20.0, plot_h + 7.0)
+                .w(40.0)
+                .align(rune::Align::Center),
+        );
+    }
+
     let start_day = start.with_timezone(&Local).date_naive();
     let end_day = end.with_timezone(&Local).date_naive();
     let mut day = start_day;
+    let mut last_day_right = f32::NEG_INFINITY;
     while day <= end_day {
         let midnight = day
             .and_hms_opt(0, 0, 0)
             .and_then(|naive| Local.from_local_datetime(&naive).single())
             .map(|dt| dt.with_timezone(&Utc));
         let x = if day == start_day {
-            plot_x + 3.0
+            plot_x + 4.0
         } else if let Some(midnight) = midnight {
-            x_for(midnight) + 3.0
+            x_for(midnight) + 4.0
         } else {
             f32::NAN
         };
-        if x.is_finite() && x < width - 20.0 {
+        if x.is_finite() && x >= plot_x && x <= width - 60.0 && x >= last_day_right + 2.0 {
+            let label = day.format("%a %-d %b").to_string();
+            last_day_right = x + (label.chars().count() as f32 * 5.4).clamp(52.0, 120.0);
             overlay = overlay.child(
-                text(day.format("%a %-d %B").to_string())
-                    .font(type_::body())
+                text(label)
+                    .font(type_::micro())
                     .color(axis_text)
-                    .absolute(x, plot_h + 36.0),
+                    .absolute(x, plot_h + 31.0),
             );
         }
         day += Duration::days(1);
     }
 
-    if let Some(selected) = state_selected {
-        overlay = overlay.child(
-            el().absolute(110.0, height - 36.0)
-                .max_w(720.0)
-                .padding(8.0)
-                .radius(4.0)
-                .fill(t.surface)
-                .border(1.0, t.border)
-                .child(
-                    text(selected.clone())
-                        .font(type_::mono_caption())
-                        .color(t.text),
-                ),
-        );
-    }
     overlay
         .on_wheel(move |s: &mut AppState, ev, _| {
             let state = &mut s.pages.timeline;
@@ -2532,12 +2563,16 @@ fn timeline_canvas(
                 Key::Right => pan_timeline_window(state, step),
                 Key::Up => zoom_timeline_window(state, 0.82, 0.5),
                 Key::Down => zoom_timeline_window(state, 1.22, 0.5),
+                Key::Escape => {
+                    state.selected_event = None;
+                    state.selected_event_key = None;
+                    state.hover_event = None;
+                }
                 _ => return false,
             }
             true
         })
 }
-
 fn filter_select_row(
     label: &'static str,
     value: String,
@@ -3083,10 +3118,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         _ => None,
     }) else {
         return page_card("page-timeline-loading", t)
-            .child(page_title(crate::i18n::tr(locale, "timeline.title"), t))
+            .gap(0.0)
+            .child(ui::page_header(
+                crate::i18n::tr(locale, "timeline.title"),
+                None,
+                el(),
+                t,
+            ))
             .child(
                 text(crate::i18n::tr(locale, "common.loading"))
-                    .font(type_::section())
+                    .font(type_::body())
                     .color(t.text_muted)
                     .mt(20.0),
             );
@@ -3184,14 +3225,38 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
     let range_analysis = analyze_timeline_range(state);
 
+    let range_text = format!(
+        "{} – {}",
+        view_start
+            .with_timezone(&Local)
+            .format("%b %-d, %H:%M"),
+        view_end.with_timezone(&Local).format("%b %-d, %H:%M")
+    );
+    let subtitle = if state.last_duration_mode {
+        format!(
+            "{} {} · {range_text}",
+            crate::i18n::tr(locale, "ui.timeInterval.lastDuration"),
+            duration_label(state.duration_hours)
+        )
+    } else {
+        format!(
+            "{} · {range_text}",
+            crate::i18n::tr(locale, "ui.timeInterval.dateRange")
+        )
+    };
     let mut root = page_card("page-timeline", t).gap(0.0);
-    root = root.child(page_title(crate::i18n::tr(locale, "timeline.title"), t));
+    root = root.child(ui::page_header(
+        crate::i18n::tr(locale, "timeline.title"),
+        Some(subtitle),
+        el(),
+        t,
+    ));
 
     // input-timeinterval port: the mode/range grid is flush left while Refresh and
     // the update timestamp form a separate right-aligned column, as upstream.
     let mode_buttons = row()
         .center_y()
-        .gap(0.0)
+        .gap(4.0)
         .child(
             button(
                 "timeline-mode-last",
@@ -3206,8 +3271,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     }
                     load_timeline_server_queries(s);
                 },
-            )
-            .w(190.0),
+            ),
         )
         .child(
             button(
@@ -3228,8 +3292,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         load_timeline_server_queries(s);
                     }
                 },
-            )
-            .w(173.0),
+            ),
         );
     let mut refresh_column = col().items_end().child(icon_button_dark(
         "timeline-refresh",
@@ -3273,21 +3336,21 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .child(
             text(crate::i18n::tr(locale, "ui.timeInterval.mode"))
                 .font(type_::label())
-                .color(t.text)
-                .w(64.0),
+                .color(t.quiet)
+                .w(52.0),
         )
-        .child(el().w(12.0))
+        .child(el().w(8.0))
         .child(mode_buttons);
     let mut range_row = row()
         .center_y()
-        .gap(0.0)
+        .gap(4.0)
         .child(
             text(crate::i18n::tr(locale, "ui.timeInterval.range"))
                 .font(type_::label())
-                .color(t.text)
-                .w(64.0),
+                .color(t.quiet)
+                .w(52.0),
         )
-        .child(el().w(12.0));
+        .child(el().w(8.0));
     if state.last_duration_mode {
         for hours in DURATIONS {
             range_row = range_row.child(
@@ -3306,8 +3369,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         }
                         load_timeline_server_queries(s);
                     },
-                )
-                .mb(8.0),
+                ),
             );
         }
     } else {
@@ -3378,14 +3440,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 },
             ));
     }
-    let mut interval_rows = col().gap(8.0).child(mode_row).child(range_row);
+    let mut interval_rows = col().gap(6.0).child(mode_row).child(range_row);
 
     if !state.last_duration_mode {
         let mut shifts = row()
             .center_y()
-            .gap(0.0)
-            .child(text("Shift").font(type_::label()).color(t.text).w(64.0))
-            .child(el().w(12.0));
+            .gap(4.0)
+            .child(text("Shift").font(type_::label()).color(t.quiet).w(52.0))
+            .child(el().w(8.0));
         for (label, days) in [("-1w", -7), ("-1d", -1), ("+1d", 1), ("+1w", 7)] {
             shifts = shifts.child(button(
                 format!("timeline-shift-{label}"),
@@ -3429,7 +3491,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     root = root.child(
         row()
             .w_full()
-            .mt(8.0)
+            .mt(12.0)
             .items_start()
             .child(interval_rows)
             .child(spacer())
@@ -3453,71 +3515,64 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         Swimlane::Category => crate::i18n::tr(locale, "ui.timeline.groupByCategory"),
         Swimlane::BucketType => crate::i18n::tr(locale, "ui.timeline.groupByBucketType"),
     };
-    let bold_chip = rune::tok::TextStyle::new(14.0, 700.0).lh(21.0);
+    let filter_label = format!(
+        "{}: {filter_summary}",
+        crate::i18n::tr(locale, "ui.timeline.filters")
+    );
+    let mut filter_text = text(filter_label.clone())
+        .font(type_::control())
+        .color(t.text_muted);
+    if filter_label.chars().count() > 28 {
+        filter_text = filter_text.w(220.0).truncate();
+    }
     let filter_chip = row()
         .key("timeline-filters-toggle")
         .role("button")
-        .label(format!(
-            "{}: {filter_summary}",
-            crate::i18n::tr(locale, "ui.timeline.filters")
-        ))
+        .label(filter_label)
         .focusable(true)
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
         .center_y()
-        .h(31.5)
-        .px(10.0)
-        .w(131.688)
-        .radius(4.0)
-        .fill(Color::WHITE)
+        .h(32.0)
+        .px(9.0)
+        .radius(ui::RADIUS_CONTROL)
+        .fill(t.surface)
         .hover_fill(t.surface_muted)
-        .border(1.0, rgb(222, 226, 230))
+        .press_fill(t.recess)
+        .border(1.0, t.border)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
             row()
                 .center_y()
-                .gap(5.0)
-                .child(icon(&FILTER_ICON, 16.0).color(t.text))
-                .child(
-                    text(format!(
-                        "{}: {filter_summary}",
-                        crate::i18n::tr(locale, "ui.timeline.filters")
-                    ))
-                    .font(bold_chip)
-                    .color(t.text),
-                ),
+                .gap(6.0)
+                .child(icon(&FILTER_ICON, 14.0).color(t.text_muted))
+                .child(filter_text),
         )
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             s.pages.timeline.filters_open = !s.pages.timeline.filters_open;
         });
     let view_buttons = row()
         .center_y()
-        .gap(0.0)
-        .child(
-            button(
-                "timeline-view-timeline",
-                crate::i18n::tr(locale, "timeline.title"),
-                state.view_mode == TimelineViewMode::Timeline,
-                t,
-                |s, _| {
-                    s.pages.timeline.view_mode = TimelineViewMode::Timeline;
-                },
-            )
-            .w(72.344),
-        )
-        .child(
-            button(
-                "timeline-view-list",
-                crate::i18n::tr(locale, "ui.timeline.list"),
-                state.view_mode == TimelineViewMode::List,
-                t,
-                |s, _| {
-                    s.pages.timeline.view_mode = TimelineViewMode::List;
-                },
-            )
-            .w(41.156)
-            .ml(-1.0),
-        );
+        .gap(4.0)
+        .child(button(
+            "timeline-view-timeline",
+            crate::i18n::tr(locale, "timeline.title"),
+            state.view_mode == TimelineViewMode::Timeline,
+            t,
+            |s, _| {
+                s.pages.timeline.view_mode = TimelineViewMode::Timeline;
+            },
+        ))
+        .child(button(
+            "timeline-view-list",
+            crate::i18n::tr(locale, "ui.timeline.list"),
+            state.view_mode == TimelineViewMode::List,
+            t,
+            |s, _| {
+                s.pages.timeline.view_mode = TimelineViewMode::List;
+            },
+        ));
     let kebab = el()
         .key("timeline-swimlanes")
         .role("button")
@@ -3529,20 +3584,24 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .w(30.0)
-        .h(29.0)
-        .px(6.0)
+        .w(32.0)
+        .h(32.0)
         .center()
+        .radius(ui::RADIUS_CONTROL)
         .fill(Color::TRANSPARENT)
+        .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(text("⋮").font(type_::body()).color(t.text_muted))
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             s.pages.timeline.swimlane_menu_open = !s.pages.timeline.swimlane_menu_open;
         });
     let mut toolbar = row()
         .w_full()
-        .mt(16.0)
+        .mt(14.0)
         .center_y()
         .gap(8.0)
+        .flex_wrap()
         .child(filter_chip)
         .child(view_buttons)
         .child(kebab)
@@ -3643,7 +3702,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 view_start,
                 view_end,
                 state.swimlane,
-                &state.selected_event,
+                state.selected_event_key.as_deref(),
                 visual_width,
                 t,
                 locale,
@@ -3654,7 +3713,24 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 }
             });
         // vis-timeline still renders its axis/grid when the query is empty.
-        root = root.child(visual_frame.mt(8.0));
+        root = root.child(visual_frame.mt(10.0));
+        if let Some(selected) = &state.selected_event {
+            root = root.child(
+                el().key("timeline-inspector")
+                    .role("status")
+                    .w_full()
+                    .mt(10.0)
+                    .pt(10.0)
+                    .pb(10.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+                    .child(
+                        text(selected.clone())
+                            .font(type_::mono_small())
+                            .color(t.text)
+                            .wrap(),
+                    ),
+            );
+        }
         if crate::pages::settings::categories::effective_bool(s, "devmode", false) {
             root = root.child(
                 calendar::calendar_view(
