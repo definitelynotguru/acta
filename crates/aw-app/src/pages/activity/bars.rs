@@ -2,25 +2,23 @@
 //! name and duration inside, plus Show more / Show less controls.
 
 use crate::theme::awtype as type_;
-use rune::tok::TextStyle;
-use rune::{Color, Cursor, El, Tx, col, el, icon, row, text};
+use rune::{Align, Color, Cursor, El, Tx, col, el, icon, row, text};
 
 use super::{ANGLE_DOUBLE_DOWN_ICON, ANGLE_DOUBLE_UP_ICON};
 use crate::AppState;
 use crate::model::{Usage, format_duration};
 use crate::theme::AwTheme;
 
-const SUMMARY_NAME: TextStyle = TextStyle::new(14.0, 400.0).lh(21.0);
-const SUMMARY_DURATION: TextStyle = TextStyle::new(11.0, 400.0).lh(13.0);
-const BAR_WIDTH: f32 = 340.0;
-const BAR_HEIGHT: f32 = 46.0;
 
+
+#[cfg(test)]
 fn luminance(color: Color) -> f32 {
     // Rune stores linear-light channels, which is exactly the luminance input
     // used by the WCAG contrast calculation in upstream's `Color.contrast`.
     0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
 }
 
+#[cfg(test)]
 fn contrast(a: Color, b: Color) -> f32 {
     let la = luminance(a);
     let lb = luminance(b);
@@ -28,6 +26,7 @@ fn contrast(a: Color, b: Color) -> f32 {
     (light + 0.05) / (dark + 0.05)
 }
 
+#[cfg(test)]
 fn label_colors(color: Color) -> (Color, Color) {
     // Upstream draws the base copies in #333/#444, then chooses whichever of
     // #333 or white contrasts better for the copies clipped inside the bar.
@@ -79,88 +78,75 @@ pub fn summary_bars(
         .map(|(_, usage)| usage.seconds)
         .fold(0.0, f64::max)
         .max(1.0);
+    let total_seconds: f64 = bars.usage.iter().map(|usage| usage.seconds).sum();
     let total = bars.usage.len();
     let shown = bars.usage.iter().take(bars.limit).count();
-    let mut list = col().key(bars.key).w_full().gap(5.0);
+    let mut list = col().key(bars.key).w_full().gap(0.0);
     for (index, item) in visible {
         let color = bars.colors.get(index).copied().unwrap_or(t.uncategorized);
-        // Upstream's SVG bars use the full visualization width for the longest
-        // entry. Every label is painted twice: a page-colored copy outside the
-        // bar and a contrast-colored copy clipped to the bar, so long labels
-        // remain legible when they continue past a short bar.
-        let width = BAR_WIDTH * (item.seconds / max) as f32;
-        let (name_color, duration_color) = label_colors(color);
+        let ratio = (item.seconds / max).clamp(0.0, 1.0) as f32;
+        let share = if total_seconds > 0.0 {
+            format!("{:.0}%", item.seconds / total_seconds * 100.0)
+        } else {
+            String::new()
+        };
         let name = truncate_label(&item.key);
         let duration = crate::model::format_duration_locale(item.seconds, locale);
+        let mut track = row().grow(1.0).min_w(52.0).h(8.0);
+        if ratio >= 0.999 {
+            track = track.child(el().grow(1.0).h(8.0).fill(color));
+        } else {
+            track = track.child(el().grow(ratio.max(0.002)).h(8.0).fill(color)).child(
+                el().grow((1.0 - ratio).max(0.002))
+                    .h(8.0)
+                    .fill(t.surface_muted),
+            );
+        }
         list = list.child(
-            el().w_full()
-                .h(BAR_HEIGHT)
-                .clip_x()
-                // Base copies, visible only outside the bar once the bar is
-                // painted over their left-hand portion.
+            row()
+                .w_full()
+                .min_h(28.0)
+                .center_y()
+                .gap(10.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
-                    text(name.clone())
-                        .font(SUMMARY_NAME)
-                        .color(crate::theme::rgb(51, 51, 51))
-                        .absolute(5.0, 4.0),
+                    text(name)
+                        .font(type_::strong())
+                        .color(t.text)
+                        .w(132.0)
+                        .truncate(),
+                )
+                .child(track)
+                .child(
+                    text(duration)
+                        .font(type_::figure_small())
+                        .color(t.text)
+                        .w(66.0)
+                        .align(Align::End),
                 )
                 .child(
-                    text(duration.clone())
-                        .font(SUMMARY_DURATION)
-                        .color(crate::theme::rgb(68, 68, 68))
-                        .absolute(5.0, 26.0),
-                )
-                .child(
-                    el().w(width)
-                        .h(BAR_HEIGHT)
-                        .radius(5.0)
-                        .fill(color)
-                        .hover_fill(color.mix(crate::theme::rgb(0, 0, 0), 0.1))
-                        .absolute(0.0, 0.0),
-                )
-                .child(
-                    el().w(width)
-                        .h(BAR_HEIGHT)
-                        .clip_x()
-                        .absolute(0.0, 0.0)
-                        .child(
-                            el().size(BAR_WIDTH, BAR_HEIGHT)
-                                .child(
-                                    text(name)
-                                        .font(SUMMARY_NAME)
-                                        .color(name_color)
-                                        .absolute(5.0, 4.0),
-                                )
-                                .child(
-                                    text(duration)
-                                        .font(SUMMARY_DURATION)
-                                        .color(duration_color)
-                                        .absolute(5.0, 26.0),
-                                ),
-                        ),
+                    text(share)
+                        .font(type_::label())
+                        .color(t.quiet)
+                        .w(36.0)
+                        .align(Align::End),
                 ),
         );
     }
     if no_visible_rows {
-        // Upstream uses the localized empty-data label when no rows were
-        // supplied, but intentionally keeps its hardcoded fallback when all
-        // supplied rows have zero duration.
-        let empty_label = if bars.usage.is_empty() {
-            crate::i18n::tr(locale, "visualizations.noData")
-        } else {
-            "No data"
-        };
         list = list.child(
-            el().w_full().h(100.0).child(
-                text(empty_label)
-                    .font(TextStyle::new(20.0, 400.0).lh(24.0))
-                    .color(crate::theme::rgb(153, 153, 153))
-                    .absolute(0.0, 4.0),
-            ),
+            text(if bars.usage.is_empty() {
+                crate::i18n::tr(locale, "visualizations.noData")
+            } else {
+                "No data"
+            })
+            .font(type_::subtitle())
+            .color(t.text_muted)
+            .py(10.0),
         );
     }
     if bars.with_limit && total > 0 {
-        let mut buttons = row().gap(8.0).mt(4.0);
+        let mut buttons = row().gap(8.0).mt(6.0);
         if shown < total {
             buttons = buttons.child(limit_button(
                 &format!("{}-more", bars.key),
@@ -188,7 +174,7 @@ fn limit_button(
     key: &str,
     glyph: &'static rune::Icon,
     label: &'static str,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     el().key(key.to_string())
@@ -198,22 +184,22 @@ fn limit_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(30.0)
-        .min_w(105.0)
-        .px(8.0)
+        .h(28.0)
+        .px(6.0)
         .center()
-        .radius(4.0)
-        .border(1.0, crate::theme::rgb(108, 117, 125))
+        .radius(crate::ui::RADIUS_CONTROL)
+        .hover_fill(t.surface_muted)
+        .focus_ring(2.0, 2.0, t.primary)
         .self_start()
         .child(
             row()
                 .center_y()
                 .gap(5.0)
-                .child(icon(glyph, 10.0).color(crate::theme::rgb(73, 80, 87)))
+                .child(icon(glyph, 10.0).color(t.quiet))
                 .child(
                     text(label)
                         .font(type_::label())
-                        .color(crate::theme::rgb(73, 80, 87)),
+                        .color(t.primary),
                 ),
         )
         .on_press(on_press)

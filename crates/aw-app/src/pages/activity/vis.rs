@@ -34,7 +34,7 @@ use super::transform::Categorized;
 use super::tree::{CatNode, category_tree, sunburst};
 use super::views::{self, View, ViewElement};
 use super::{
-    browser_events, category_period_barchart, editor_events, hourly_barchart, keyed_usage,
+    browser_events, category_period_barchart_width, editor_events, hourly_barchart_width, keyed_usage,
     last_path_component, missing_watcher_note, query_events, query_usage, vis_title,
 };
 
@@ -3128,17 +3128,31 @@ fn visualization_body(
         ),
         "category_sunburst" => sunburst(data.cat_nodes, data.classes, data.locale, t),
         "timeline_barchart" => {
-            if data.core.category_by_period.is_empty() {
-                hourly_barchart(
+            let width = if state.hourly_width > 10.0 {
+                state.hourly_width
+            } else {
+                480.0
+            };
+            let chart = if data.core.category_by_period.is_empty() {
+                hourly_barchart_width(
                     data.category_events,
                     data.classes,
                     data.start_hour,
                     data.locale,
+                    width,
                     t,
                 )
             } else {
-                category_period_barchart(data.core, data.classes, data.locale, t)
-            }
+                category_period_barchart_width(data.core, data.classes, data.locale, width, t)
+            };
+            el().key("activity-hourly-frame")
+                .w_full()
+                .child(chart)
+                .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
+                    if (s.pages.activity.hourly_width - w).abs() > 0.5 {
+                        s.pages.activity.hourly_width = w;
+                    }
+                })
         }
         "sunburst_clock" => sunburst_clock_body(data, t),
         "custom_vis" => custom_vis_body(element, view_id, index, data, state, t),
@@ -3404,15 +3418,18 @@ fn visualization_card(
     }
     let mut card = col()
         .key(format!("vis-{view_id}-{index}-{}", element.kind))
-        .gap(8.0);
-    // Bootstrap's visualization columns occupy the full row for large
-    // visualizations and one third for small ones. The fixed desktop width is
-    // retained, but small cards may shrink once wrapping has put them alone
-    // on a narrow row.
+        .pt(10.0)
+        .pb(12.0)
+        .gap(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light);
     if large {
         card = card.w_full();
     } else {
-        card = card.w(341.33334).shrink().min_w(240.0);
+        card = card
+            .grow(1.0)
+            .shrink()
+            .min_w(300.0)
+            .max_w(540.0);
     }
     let rect_key = card_rect_key(view_id, index);
     card.on_layout(move |s: &mut AppState, rect| {
@@ -3488,9 +3505,9 @@ pub fn render_activity_view(
         .get("hideUnsupportedVisualizations")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut current_row = row().w_full().items_start().gap(32.0).flex_wrap();
+    out = out.gap(20.0);
+    let mut current_row = row().w_full().items_start().gap(28.0).flex_wrap();
     let mut columns = 0usize;
-    let mut row_count = 0usize;
     let mut active_custom_vis_keys = std::collections::HashSet::new();
     for (index, element) in view.elements.iter().enumerate() {
         if !editing && hide_unsupported && !visualization_available(&element.kind, data) {
@@ -3500,28 +3517,22 @@ pub fn render_activity_view(
             active_custom_vis_keys.insert(format!("{}-{index}", view.id));
         }
         let large = views::is_large(&element.kind);
-        if columns == 3 || (large && columns > 0) {
-            out = out.child(current_row);
-            out = out.child(el().h(45.0));
-            current_row = row().w_full().items_start().gap(32.0).flex_wrap();
-            columns = 0;
-            row_count += 1;
-        }
         let card = visualization_card(
             element, &view.id, index, editing, data, state, t, kit, overlays,
         );
         if large {
-            out = out.child(current_row);
-            out = out.child(el().h(if columns == 0 && row_count == 0 {
-                0.0
-            } else {
-                20.0
-            }));
+            if columns > 0 {
+                out = out.child(current_row);
+                current_row = row().w_full().items_start().gap(28.0).flex_wrap();
+                columns = 0;
+            }
             out = out.child(card);
-            out = out.child(el().h(25.0));
-            current_row = row().w_full().items_start().gap(32.0).flex_wrap();
-            columns = 0;
         } else {
+            if columns == 2 {
+                out = out.child(current_row);
+                current_row = row().w_full().items_start().gap(28.0).flex_wrap();
+                columns = 0;
+            }
             current_row = current_row.child(card);
             columns += 1;
         }

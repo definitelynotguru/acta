@@ -28,6 +28,7 @@ use crate::model::{
 };
 use crate::routes::Route;
 use crate::shell::page_card;
+use crate::ui;
 use crate::theme::AwTheme;
 
 use bars::{Bars, summary_bars};
@@ -90,31 +91,35 @@ static ANGLE_DOUBLE_UP_ICON: Icon = Icon::svg(
     r#"<svg viewBox="0 0 320 512"><path d="M177 255.7l136 136c9.4 9.4 9.4 24.6 0 33.9l-22.6 22.6c-9.4 9.4-24.6 9.4-33.9 0l-96.5-96.3-96.4 96.4c-9.4 9.4-24.6 9.4-33.9 0l-22.7-22.6c-9.4-9.4-24.6-9.4-33.9 0l-22.7-22.6c-9.4-9.4-24.6-9.4-33.9 0l-22.6-22.6c-9.4-9.3-9.4-24.5 0-33.9l136-136c9.4-9.5 24.6-9.5 34-0.1zM143 63.7c9.4-9.4 24.6-9.4 33.8 0l136 136c9.4 9.3 9.4 24.5 0 33.9l-22.6 22.6c-9.3 9.4-24.5 9.4-33.9 0l-96.4-96.4-96.4 96.4c-9.3 9.4-24.5 9.4-33.9 0l-22.6-22.6c-9.4-9.3-9.4-24.5 0-33.9z" fill="currentColor"/></svg>"#,
 );
 
-const META: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
-const META_BOLD: TextStyle = TextStyle::new(14.4, 700.0).lh(21.6);
-const NAV_TAB: TextStyle = TextStyle::new(16.0, 500.0)
-    .lh(19.2)
-    .family(type_::HEADING_FAMILY);
-const TICK: TextStyle = TextStyle::new(11.5, 400.0).lh(14.0);
+const META: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
+const META_BOLD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+const NAV_TAB: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
+const TICK: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
 
 fn vis_title(title: impl Into<String>, t: AwTheme) -> El {
-    text(title.into()).font(type_::h5()).color(t.text)
+    text(title.into()).font(type_::section()).color(t.text)
 }
 
 fn activity_heading(locale: &str, detail: impl Into<String>, t: AwTheme) -> El {
-    row()
-        .items_baseline()
-        .flex_wrap()
+    col()
+        .w_full()
+        .gap(4.0)
+        .pb(10.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(
+            text(crate::i18n::tr(locale, "activity.title"))
+                .font(type_::display())
+                .color(t.text),
+        )
         .child(
             text(format!(
-                "{} {} ",
-                crate::i18n::tr(locale, "activity.title"),
-                crate::i18n::tr(locale, "activity.for")
+                "{} {}",
+                crate::i18n::tr(locale, "activity.for"),
+                detail.into()
             ))
-            .font(type_::h3())
-            .color(t.text),
+            .font(type_::subtitle())
+            .color(t.text_muted),
         )
-        .child(text(detail.into()).font(type_::h3()).color(t.text_muted))
 }
 
 fn outline_color() -> Color {
@@ -144,6 +149,7 @@ pub struct State {
     pub limit_stopwatches: usize,
     pub limit_bucket_data: usize,
     pub expanded_categories: Vec<String>,
+    pub hourly_width: f32,
 
     /// Draft view list. Upstream's Pinia views store is likewise mutated in
     /// edit mode and only persisted when Save succeeds.
@@ -231,6 +237,7 @@ impl Default for State {
             limit_stopwatches: 5,
             limit_bucket_data: 5,
             expanded_categories: Vec::new(),
+            hourly_width: 0.0,
             views: defaults.clone(),
             confirmed_views: defaults,
             views_loaded: false,
@@ -280,24 +287,17 @@ fn control_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(31.0)
-        .px(12.0)
+        .h(30.0)
+        .px(10.0)
         .center()
-        .fill(if selected {
-            rgb_button_dark()
-        } else {
-            t.surface
-        })
-        .hover_fill(if selected {
-            rgb_button_dark()
-        } else {
-            t.surface_muted
-        })
-        .border(1.0, t.border)
+        .radius(crate::ui::RADIUS_CONTROL)
+        .fill(if selected { t.primary } else { rune::Color::TRANSPARENT })
+        .hover_fill(if selected { t.primary.alpha(0.9) } else { t.surface_muted })
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
             text(label)
-                .font(type_::label())
-                .color(if selected { Color::WHITE } else { t.text }),
+                .font(type_::tab())
+                .color(if selected { t.on_selection } else { t.text_muted }),
         )
         .on_press(on_press)
 }
@@ -312,7 +312,7 @@ fn group_button(
     key: &'static str,
     a11y_label: impl Into<String>,
     selected: bool,
-    trailing_border: bool,
+    _trailing_border: bool,
     t: AwTheme,
     content: El,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
@@ -324,30 +324,20 @@ fn group_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(31.0)
+        .h(30.0)
         .center()
-        .fill(if selected {
-            rgb_button_dark()
-        } else {
-            t.surface
-        })
-        .hover_fill(if selected {
-            rgb_button_dark()
-        } else {
-            t.surface_muted
-        })
-        .border_sides(
-            [0.0, if trailing_border { 1.0 } else { 0.0 }, 0.0, 0.0],
-            outline_color(),
-        )
+        .fill(if selected { t.primary } else { t.surface })
+        .hover_fill(if selected { t.primary.alpha(0.9) } else { t.surface_muted })
+        .border_sides([0.0, 0.0, 0.0, 0.0], rune::Color::TRANSPARENT)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(content)
         .on_press(on_press)
 }
 
 fn button_text(label: impl Into<String>, selected: bool, t: AwTheme) -> El {
     text(label.into())
-        .font(type_::label())
-        .color(if selected { Color::WHITE } else { t.text })
+        .font(type_::tab())
+        .color(if selected { t.on_selection } else { t.text_muted })
 }
 
 fn button_icon_text(
@@ -356,20 +346,21 @@ fn button_icon_text(
     selected: bool,
     t: AwTheme,
 ) -> El {
-    let color = if selected { Color::WHITE } else { t.text };
+    let color = if selected { t.on_selection } else { t.text_muted };
     row()
         .center_y()
         .gap(5.0)
-        .child(icon(icon_glyph, 13.0).color(color))
-        .child(text(label.into()).font(type_::label()).color(color))
+        .px(2.0)
+        .child(icon(icon_glyph, 14.0).color(color))
+        .child(text(label.into()).font(type_::tab()).color(color))
 }
 
-fn button_group(children: Vec<El>) -> El {
+fn button_group(children: Vec<El>, t: AwTheme) -> El {
     let mut group = row()
-        .h(31.0)
-        .radius(4.0)
-        .clip_rounded(4.0)
-        .border(1.0, outline_color());
+        .h(30.0)
+        .radius(crate::ui::RADIUS_CONTROL)
+        .clip_rounded(crate::ui::RADIUS_CONTROL)
+        .border(1.0, t.border);
     for child in children {
         group = group.child(child);
     }
@@ -407,12 +398,23 @@ fn hourly_barchart(
     locale: &str,
     t: AwTheme,
 ) -> El {
-    const WIDTH: f32 = 341.33334;
-    const HEIGHT: f32 = 320.0;
-    const LEFT: f32 = 38.0;
-    const TOP: f32 = 8.0;
-    const PLOT_W: f32 = 302.0;
-    const PLOT_H: f32 = 286.0;
+    hourly_barchart_width(events, classes, start_hour, locale, 341.33334, t)
+}
+
+fn hourly_barchart_width(
+    events: &[Event],
+    classes: &[ClassRule],
+    start_hour: i64,
+    locale: &str,
+    width: f32,
+    t: AwTheme,
+) -> El {
+    let width = width.max(320.0);
+    let height: f32 = 226.0;
+    let left: f32 = 34.0;
+    let top: f32 = 12.0;
+    let plot_w = width - left - 4.0;
+    let plot_h: f32 = 170.0;
 
     // Chart.js category buckets for one day. Events are split at wall-clock
     // hour boundaries and grouped by their canonical `$category` label.
@@ -435,11 +437,11 @@ fn hourly_barchart(
     }
 
     if by_category.is_empty() {
-        return col().key("activity-timeline-barchart").w(WIDTH).child(
+        return col().key("activity-timeline-barchart").w_full().child(
             text(crate::i18n::tr(locale, "visualizations.noData"))
-                .font(TextStyle::new(21.3, 400.0).lh(32.0))
-                .color(crate::theme::rgb(170, 170, 170))
-                .py(8.0),
+                .font(type_::subtitle())
+                .color(t.text_muted)
+                .py(12.0),
         );
     }
 
@@ -455,21 +457,22 @@ fn hourly_barchart(
         }
     }
 
-    let grid = crate::theme::rgb(229, 229, 229);
-    let axis = crate::theme::rgb(206, 206, 206);
-    let tick_color = crate::theme::rgb(102, 102, 102);
+    let grid = t.border_light;
+    let axis = t.border;
     let mut shape = Shape::new();
-    let slot = PLOT_W / 24.0;
-    for step in 0..=24 {
-        let x = LEFT + step as f32 * slot;
-        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 0.7, LineCap::Butt, grid);
+    let slot = plot_w / 24.0;
+    if slot >= 12.0 {
+        for step in 0..=24 {
+            let x = (left + step as f32 * slot).round();
+            shape = shape.line([x, top], [x, top + plot_h], 1.0, LineCap::Butt, grid);
+        }
     }
     for minutes in [0, 15, 30, 45, 60] {
-        let y = TOP + PLOT_H - minutes as f32 / 60.0 * PLOT_H;
+        let y = (top + plot_h - minutes as f32 / 60.0 * plot_h).round();
         shape = shape.line(
-            [LEFT, y],
-            [LEFT + PLOT_W, y],
-            if minutes == 0 { 1.0 } else { 0.7 },
+            [left, y],
+            [left + plot_w, y],
+            if minutes == 0 { 1.0 } else { 1.0 },
             LineCap::Butt,
             if minutes == 0 { axis } else { grid },
         );
@@ -478,7 +481,7 @@ fn hourly_barchart(
     // Stacked datasets in upstream's alphabetical label order. Overfull hour
     // buckets are proportionally clamped to one hour (`clampStackedHours`).
     let mut stacked = [0.0f32; 24];
-    let bar_w = 8.2;
+    let bar_w = (slot * 0.56).clamp(2.0, 18.0);
     for (_, path, hours) in &series {
         let color = color_for_category(classes, path, t.uncategorized);
         for hour in 0..24 {
@@ -491,46 +494,53 @@ fn hourly_barchart(
             } else {
                 1.0
             };
-            let h = ((seconds * clamp_scale / 3600.0).min(1.0) * PLOT_H as f64) as f32;
-            let x = LEFT + hour as f32 * slot + (slot - bar_w) * 0.5;
-            let y = TOP + PLOT_H - stacked[hour] - h;
-            shape = shape.fill(rect(x, y, bar_w, h), color);
+            let h = ((seconds * clamp_scale / 3600.0).min(1.0) * plot_h as f64) as f32;
+            let x = left + hour as f32 * slot + (slot - bar_w) * 0.5;
+            let y = top + plot_h - stacked[hour] - h;
+            shape = shape.rect([x, y, bar_w, h], color);
             stacked[hour] += h;
         }
     }
 
     let mut chart = el()
         .key("activity-timeline-barchart")
-        .size(WIDTH, HEIGHT)
+        .size(width, height)
         .child(
-            canvas(shape.view_box(WIDTH, HEIGHT))
-                .size(WIDTH, HEIGHT)
+            canvas(shape.view_box(width, height))
+                .size(width, height)
                 .absolute(0.0, 0.0),
         );
     for (label, minutes) in [("1h", 60), ("45m", 45), ("30m", 30), ("15m", 15), ("0", 0)] {
-        let y = TOP + PLOT_H - minutes as f32 / 60.0 * PLOT_H;
+        let y = top + plot_h - minutes as f32 / 60.0 * plot_h;
         chart = chart.child(
             text(label)
                 .font(TICK)
-                .color(tick_color)
-                .w(29.0)
+                .color(t.quiet)
+                .w(28.0)
                 .h(14.0)
                 .align(Align::End)
                 .absolute(0.0, y - 7.0),
         );
     }
-    for idx in (0..24).step_by(2) {
+    let label_step = if slot * 2.0 >= 34.0 {
+        2usize
+    } else if slot * 4.0 >= 34.0 {
+        4
+    } else {
+        6
+    };
+    for idx in (0..24).step_by(label_step) {
         let hour = (start_hour + idx as i64).rem_euclid(24);
-        let center = LEFT + (idx as f32 + 0.5) * slot;
+        let x = left + idx as f32 * slot;
+        let label_w = slot * label_step as f32;
         chart = chart.child(
-            text(hour.to_string())
+            text(format!("{hour:02}"))
                 .font(TICK)
-                .color(tick_color)
-                .w(16.0)
-                .h(14.0)
+                .color(t.quiet)
+                .w(label_w)
+                .h(16.0)
                 .align(Align::Center)
-                .rotate(-std::f32::consts::FRAC_PI_4)
-                .absolute(center - 8.0, TOP + PLOT_H + 5.0),
+                .absolute(x, top + plot_h + 6.0),
         );
     }
     chart
@@ -538,9 +548,9 @@ fn hourly_barchart(
 
 fn tab_button(view_id: String, label: impl Into<String>, selected: bool, t: AwTheme) -> El {
     let label = label.into();
-    let button = text(label.clone())
+    text(label.clone())
         .font(NAV_TAB)
-        .color(if selected { t.primary } else { t.text })
+        .color(if selected { t.text } else { t.quiet })
         .key(format!("activity-tab-{view_id}"))
         .role("tab")
         .label(label)
@@ -548,10 +558,12 @@ fn tab_button(view_id: String, label: impl Into<String>, selected: bool, t: AwTh
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .px(16.0)
-        .py(8.0)
+        .px(2.0)
+        .pt(5.0)
+        .pb(8.0)
+        .mb(-1.0)
         .border_sides(
-            [0.0, 0.0, 3.0, 0.0],
+            [0.0, 0.0, 2.0, 0.0],
             if selected {
                 t.primary
             } else {
@@ -559,6 +571,7 @@ fn tab_button(view_id: String, label: impl Into<String>, selected: bool, t: AwTh
             },
         )
         .border_layout()
+        .focus_ring(2.0, 2.0, t.primary)
         .on_press(move |s: &mut AppState, _tx: &mut Tx| {
             if let Route::Activity {
                 view_id: route_view,
@@ -572,8 +585,7 @@ fn tab_button(view_id: String, label: impl Into<String>, selected: bool, t: AwTh
             s.pages.activity.editing = false;
             s.pages.activity.confirm_remove = false;
             s.pages.activity.custom_vis_open = false;
-        });
-    button
+        })
 }
 
 fn checkbox_row(
@@ -1285,18 +1297,19 @@ fn category_path_from_event(event: &Event) -> Vec<String> {
 /// Server-driven upstream `TimelineBarChart`: each input period already has
 /// canonical `cat_events` aggregated by `$category`, so unlike the fallback
 /// raw-event chart no merged event can smear duration across the wrong hour.
-fn category_period_barchart(
+fn category_period_barchart_width(
     core: &CoreData,
     classes: &[ClassRule],
     locale: &str,
+    width: f32,
     t: AwTheme,
 ) -> El {
-    const WIDTH: f32 = 341.33334;
-    const HEIGHT: f32 = 320.0;
-    const LEFT: f32 = 38.0;
-    const TOP: f32 = 8.0;
-    const PLOT_W: f32 = 302.0;
-    const PLOT_H: f32 = 286.0;
+    let width = width.max(320.0);
+    let height: f32 = 212.0;
+    let left: f32 = 34.0;
+    let top: f32 = 8.0;
+    let plot_w = width - left - 4.0;
+    let plot_h: f32 = 152.0;
 
     let periods = &core.category_by_period;
     let bucket_count = periods.len();
@@ -1317,10 +1330,10 @@ fn category_period_barchart(
         }
     }
     if by_category.is_empty() {
-        return col().key("activity-timeline-barchart").w(WIDTH).child(
+        return col().key("activity-timeline-barchart").w_full().child(
             text(crate::i18n::tr(locale, "visualizations.noData"))
-                .font(TextStyle::new(21.3, 400.0).lh(32.0))
-                .color(crate::theme::rgb(170, 170, 170))
+                .font(type_::body())
+                .color(t.text_muted)
                 .py(8.0),
         );
     }
@@ -1340,11 +1353,11 @@ fn category_period_barchart(
         bucket_totals.iter().copied().fold(0.0, f64::max).max(1.0)
     };
 
-    let grid = crate::theme::rgb(229, 229, 229);
-    let axis = crate::theme::rgb(206, 206, 206);
-    let tick_color = crate::theme::rgb(102, 102, 102);
+    let grid = t.border_light;
+    let axis = t.border;
+    let tick_color = t.quiet;
     let mut shape = Shape::new();
-    let slot = PLOT_W / bucket_count.max(1) as f32;
+    let slot = plot_w / bucket_count.max(1) as f32;
     let grid_lines = if hourly {
         bucket_count
     } else if bucket_count <= 24 {
@@ -1353,31 +1366,31 @@ fn category_period_barchart(
         6
     };
     for step in 0..=grid_lines {
-        let x = LEFT + step as f32 / grid_lines as f32 * PLOT_W;
-        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 0.7, LineCap::Butt, grid);
+        let x = (left + step as f32 / grid_lines as f32 * plot_w).round();
+        shape = shape.line([x, top], [x, top + plot_h], 1.0, LineCap::Butt, grid);
     }
     for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let y = TOP + PLOT_H - fraction * PLOT_H;
+        let y = (top + plot_h - fraction * plot_h).round();
         shape = shape.line(
-            [LEFT, y],
-            [LEFT + PLOT_W, y],
-            if fraction == 0.0 { 1.0 } else { 0.7 },
+            [left, y],
+            [left + plot_w, y],
+            1.0,
             LineCap::Butt,
             if fraction == 0.0 { axis } else { grid },
         );
     }
 
     let mut stacked = vec![0.0f32; bucket_count];
-    let bar_w = (slot * 0.65).clamp(3.0, 10.0);
+    let bar_w = (slot * 0.62).clamp(3.0, 14.0);
     for (_, (path, values)) in &series {
         let color = color_for_category(classes, path, t.uncategorized);
         for (index, seconds) in values.iter().copied().enumerate() {
             if seconds <= 0.0 {
                 continue;
             }
-            let h = ((seconds / y_max).min(1.0) * PLOT_H as f64) as f32;
-            let x = LEFT + index as f32 * slot + (slot - bar_w) * 0.5;
-            let y = TOP + PLOT_H - stacked[index] - h;
+            let h = ((seconds / y_max).min(1.0) * plot_h as f64) as f32;
+            let x = left + index as f32 * slot + (slot - bar_w) * 0.5;
+            let y = top + plot_h - stacked[index] - h;
             shape = shape.fill(rect(x, y, bar_w, h), color);
             stacked[index] += h;
         }
@@ -1385,10 +1398,10 @@ fn category_period_barchart(
 
     let mut chart = el()
         .key("activity-timeline-barchart")
-        .size(WIDTH, HEIGHT)
+        .size(width, height)
         .child(
-            canvas(shape.view_box(WIDTH, HEIGHT))
-                .size(WIDTH, HEIGHT)
+            canvas(shape.view_box(width, height))
+                .size(width, height)
                 .absolute(0.0, 0.0),
         );
     for fraction in [1.0, 0.75, 0.5, 0.25, 0.0] {
@@ -1400,18 +1413,25 @@ fn category_period_barchart(
         } else {
             format!("{}m", (seconds / 60.0).round() as i64)
         };
-        let y = TOP + PLOT_H - fraction * PLOT_H;
+        let y = top + plot_h - fraction * plot_h;
         chart = chart.child(
             text(label)
                 .font(TICK)
                 .color(tick_color)
-                .w(29.0)
+                .w(28.0)
                 .h(14.0)
                 .align(Align::End)
                 .absolute(0.0, y - 7.0),
         );
     }
     let label_step = (bucket_count / 12).max(1);
+    let label_room: f32 = 30.0;
+    let max_labels = ((plot_w / label_room.max(1.0)).floor() as usize).max(1);
+    let label_step = if bucket_count.div_ceil(label_step) > max_labels {
+        bucket_count.div_ceil(max_labels).max(1)
+    } else {
+        label_step
+    };
     for (index, period) in periods.iter().enumerate().step_by(label_step) {
         let local = period.start.with_timezone(&Local);
         let label = match core.period_length.as_str() {
@@ -1421,7 +1441,7 @@ fn category_period_barchart(
             "year" => local.format("%b").to_string(),
             _ => local.format("%d").to_string(),
         };
-        let center = LEFT + (index as f32 + 0.5) * slot;
+        let center = left + (index as f32 + 0.5) * slot;
         chart = chart.child(
             text(label)
                 .font(TICK)
@@ -1430,12 +1450,12 @@ fn category_period_barchart(
                 .h(14.0)
                 .align(Align::Center)
                 .rotate(-std::f32::consts::FRAC_PI_4)
-                .absolute(center - 12.0, TOP + PLOT_H + 5.0),
+                .absolute(center - 12.0, top + plot_h + 5.0),
         );
     }
     col()
         .key("activity-timeline-barchart")
-        .w(WIDTH)
+        .w_full()
         .child(chart)
 }
 
@@ -1447,9 +1467,9 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
     const W: f32 = 1088.0;
     const H: f32 = 53.0;
     let mut shape = Shape::new();
-    let normal = crate::theme::rgb(170, 170, 170);
-    let selected = crate::theme::rgb(255, 204, 85);
-    let stroke = crate::theme::rgb(34, 34, 34);
+    let normal = t.surface_muted;
+    let selected = t.primary;
+    let stroke = t.border_light;
     let periods = &core.active_history;
     let mut today_x = None;
     let mut click_targets = Vec::new();
@@ -1496,13 +1516,13 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
             let y = H * (101.0 - height_pct as f32) / 100.0;
             let h = H * (height_pct as f32 + 50.0) / 100.0;
             let color = if index == center { selected } else { normal };
-            let bar_points = rounded_rect_points(x, y, bar_w, h, 3.0);
+            let bar_points = rounded_rect_points(x, y, bar_w, h, 2.0);
             shape = shape.fill(bar_points.clone(), color).stroke_with(
                 bar_points,
                 true,
                 1.0,
                 LineCap::Butt,
-                stroke,
+                if index == center { t.primary } else { stroke },
             );
             if now >= period.start && now < period.end {
                 today_x = Some(x + 1.5 * bar_w);
@@ -1514,7 +1534,7 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
                         [center_x, (dash_y + 2.0).min(H)],
                         1.3,
                         LineCap::Butt,
-                        crate::theme::rgb(136, 136, 136),
+                        t.quiet,
                     );
                     dash_y += 4.0;
                 }
@@ -1526,9 +1546,9 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
         .w_full()
         .h(H)
         .mt(8.0)
-        .radius(8.0)
-        .clip_rounded(8.0)
-        .border_sides([1.0, 1.0, 0.0, 1.0], t.border)
+        .radius(2.0)
+        .clip_rounded(2.0)
+        .border(1.0, t.border_light)
         .child(canvas(shape.view_box(W, H)).w_full().h(H));
     let ruler_period_length = core.period_length.clone();
     for (index, (x, bar_w, date)) in click_targets.into_iter().enumerate() {
@@ -1570,14 +1590,14 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
         root = root.child(
             text(crate::i18n::tr(locale, "visualizations.noData"))
                 .font(TextStyle::new(21.3, 400.0).lh(32.0))
-                .color(crate::theme::rgb(170, 170, 170))
+                .color(t.text_muted)
                 .absolute(W * 0.5 - 42.0, 10.0),
         );
     } else if let Some(x) = today_x {
         root = root.child(
             text(crate::i18n::tr(locale, "common.today"))
-                .font(type_::body())
-                .color(crate::theme::rgb(51, 51, 51))
+                .font(type_::label())
+                .color(t.text_muted)
                 .absolute(0.0, 15.0)
                 .left_frac(x / W),
         );
@@ -2240,7 +2260,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 })
                 .child({
                     let color = if host_selection.all {
-                        Color::WHITE
+                        t.on_selection
                     } else {
                         t.text
                     };
@@ -2388,22 +2408,22 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(4.0)
                 .mb(2.0)
                 .radius(4.0)
-                .fill(crate::theme::rgb(209, 236, 241))
-                .border(1.0, crate::theme::rgb(190, 229, 235))
+                .fill(t.primary_soft)
+                .border_sides([0.0, 0.0, 0.0, 3.0], t.primary)
                 .px(10.0)
-                .py(5.0)
+                .py(6.0)
                 .center_y()
                 .child(
                     text(crate::i18n::tr(&locale, "activity.multideviceNote"))
                         .font(type_::small())
-                        .color(crate::theme::rgb(12, 84, 96))
+                        .color(t.text)
                         .w_full()
                         .wrap(),
                 )
                 .child(
                     text("×")
                         .font(type_::body())
-                        .color(crate::theme::rgb(12, 84, 96))
+                        .color(t.text_muted)
                         .key("multidevice-note-dismiss")
                         .role("button")
                         .label("Dismiss")
@@ -2430,10 +2450,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .w_full()
                 .mb(16.0)
                 .radius(4.0)
-                .fill(crate::theme::rgb(255, 243, 205))
-                .border(1.0, crate::theme::rgb(255, 238, 186))
-                .px(20.0)
-                .py(12.0)
+                .fill(t.warning.alpha(0.10))
+                .border_sides([0.0, 0.0, 0.0, 3.0], t.warning)
+                .px(12.0)
+                .py(9.0)
                 .child(
                     text(crate::i18n::tr(
                         &locale,
@@ -2444,7 +2464,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         },
                     ))
                     .font(type_::body())
-                    .color(crate::theme::rgb(133, 100, 4)),
+                    .color(t.warning),
                 ),
         );
     }
@@ -2457,16 +2477,16 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .mt(4.0)
                 .mb(8.0)
                 .radius(4.0)
-                .fill(crate::theme::rgb(255, 243, 205))
-                .border(1.0, crate::theme::rgb(255, 238, 186))
+                .fill(t.warning.alpha(0.10))
+                .border_sides([0.0, 0.0, 0.0, 3.0], t.warning)
                 .px(12.0)
-                .py(8.0)
+                .py(9.0)
                 .center_y()
                 .flex_wrap()
                 .child(
                     text(message)
                         .font(type_::body())
-                        .color(crate::theme::rgb(133, 100, 4))
+                        .color(t.warning)
                         .wrap(),
                 )
                 .child(
@@ -2558,7 +2578,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             set_period("day"),
         ));
     }
-    let period_group = button_group(period_buttons);
+    let period_group = button_group(period_buttons, t);
     let kebab = el()
         .key("period-kebab")
         .role("button")
@@ -2580,11 +2600,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .px(8.0)
         .child(
             text(date_display.clone())
-                .font(type_::label())
-                .color(crate::theme::rgb(73, 80, 87)),
+                .font(type_::control())
+                .color(t.text_muted),
         )
         .child(spacer())
-        .child(icon(&CALENDAR_ICON, 12.0).color(crate::theme::rgb(73, 80, 87)));
+        .child(icon(&CALENDAR_ICON, 12.0).color(t.quiet));
     let next_content =
         icon(&ARROW_RIGHT_ICON, 13.0).color(if next_disabled { t.text_muted } else { t.text });
     let next_button = if next_disabled {
@@ -2641,7 +2661,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         )
         .w(150.0),
         next_button,
-    ]);
+    ], t);
     let filter_content = {
         let mut content = button_icon_text(
             &FILTER_ICON,
@@ -2656,11 +2676,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .h(16.0)
                     .center()
                     .radius(8.0)
-                    .fill(crate::theme::rgb(108, 117, 125))
+                    .fill(t.quiet)
                     .child(
                         text(filters_set.to_string())
-                            .font(TextStyle::new(10.5, 700.0).lh(12.0))
-                            .color(Color::WHITE),
+                            .font(TextStyle::new(10.5, 600.0).lh(12.0))
+                            .color(t.surface),
                     ),
             );
         }
@@ -2696,7 +2716,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 s.force_earliest_refresh = true;
             },
         ),
-    ]);
+    ], t);
     let mut controls = row()
         .w_full()
         .flex_wrap()
@@ -2716,9 +2736,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .key("activity-period-menu")
             .mt(4.0)
             .w(132.0)
-            .radius(4.0)
+            .radius(crate::ui::RADIUS_OVERLAY)
             .fill(t.surface)
-            .border(1.0, t.border)
+            .border(1.0, t.rule_strong)
             .py(4.0);
         for (value, label) in [
             (
@@ -2762,7 +2782,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .fill(if active { t.primary } else { t.surface })
                     .hover_fill(if active { t.primary } else { t.surface_muted })
                     .child(text(label).font(type_::label()).color(if active {
-                        Color::WHITE
+                        t.on_selection
                     } else {
                         t.text
                     }))
@@ -2886,8 +2906,9 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .w_full()
                 .mt(12.0)
                 .mb(12.0)
-                .fill(crate::theme::rgb(238, 238, 238))
-                .px(15.0)
+                .radius(crate::ui::RADIUS_OVERLAY)
+                .fill(t.surface_muted)
+                .px(14.0)
                 .py(12.0)
                 .gap(8.0)
                 .child(vis_title(
@@ -2948,10 +2969,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .key("uncategorized-notification")
                 .w_full()
                 .my(8.0)
-                .radius(4.0)
-                .fill(crate::theme::rgb(209, 236, 241))
-                .border(1.0, crate::theme::rgb(190, 229, 235))
-                .px(15.0)
+                .radius(crate::ui::RADIUS_OVERLAY)
+                .fill(t.primary_soft)
+                .border_sides([0.0, 0.0, 0.0, 3.0], t.primary)
+                .px(14.0)
                 .py(10.0)
                 .child(
                     row()
@@ -2963,13 +2984,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .center_y()
                                 .child(
                                     text(crate::i18n::tr(&locale, "uncategorized.title"))
-                                        .font(TextStyle::new(16.0, 700.0).lh(24.0))
-                                        .color(crate::theme::rgb(12, 84, 96)),
+                                        .font(type_::section())
+                                        .color(t.text),
                                 )
                                 .child(
                                     text("⚙")
                                         .font(type_::small())
-                                        .color(crate::theme::rgb(12, 84, 96))
+                                        .color(t.text_muted)
                                         .key("uncategorized-notification-settings")
                                         .role("link")
                                         .label(crate::i18n::tr(
@@ -2993,7 +3014,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(
                             text("×")
                                 .font(type_::body())
-                                .color(crate::theme::rgb(12, 84, 96))
+                                .color(t.text_muted)
                                 .key("uncategorized-notification-dismiss")
                                 .role("button")
                                 .label("Dismiss")
@@ -3030,7 +3051,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 crate::i18n::tr(&locale, "uncategorized.hint")
                             ))
                             .font(type_::body())
-                            .color(crate::theme::rgb(12, 84, 96))
+                            .color(t.text)
                             .wrap(),
                         )
                         .child(
@@ -3051,7 +3072,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(
                             text(".")
                                 .font(type_::body())
-                                .color(crate::theme::rgb(12, 84, 96)),
+                                .color(t.text),
                         ),
                 ),
         );
@@ -3062,10 +3083,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // spans the card padding while the first label still starts at the edge.
     let mut tabs = row()
         .w_full()
-        .mx(-15.0)
-        .mt(24.0)
-        .mb(15.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light);
+        .mt(16.0)
+        .mb(12.0)
+        .gap(18.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border);
     for view in display_views.iter() {
         let selected = current_view_id.as_deref() == Some(view.id.as_str());
         tabs = tabs.child(tab_button(view.id.clone(), view.name.clone(), selected, t));
@@ -3073,11 +3094,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let new_view = row()
         .center_y()
         .gap(5.0)
-        .child(icon(&PLUS_ICON, 11.0).color(t.text))
+        .child(icon(&PLUS_ICON, 12.0).color(t.primary))
         .child(
             text(crate::i18n::tr(&locale, "activity.newView"))
-                .font(NAV_TAB)
-                .color(t.text),
+                .font(type_::tab())
+                .color(t.primary),
         )
         .key("activity-new-view")
         .role("button")
@@ -3086,9 +3107,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .px(16.0)
-        .py(8.0)
-        .mr(16.0)
+        .px(4.0)
+        .py(6.0)
+        .mb(2.0)
+        .focus_ring(2.0, 2.0, t.primary)
         .on_press(|s: &mut AppState, _tx: &mut Tx| {
             if s.pages.activity.new_view_saving || s.pages.activity.saving {
                 return;
@@ -3102,6 +3124,40 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             }
         });
     root = root.child(tabs.child(spacer()).child(new_view));
+
+    let share_note = |seconds: f64| -> Option<String> {
+        if active_seconds > 0.0 && seconds > 0.0 {
+            Some(format!(
+                "{:.0}% active",
+                (seconds / active_seconds * 100.0).min(100.0)
+            ))
+        } else {
+            None
+        }
+    };
+    let mut stats = vec![ui::stat(
+        crate::i18n::tr(&locale, "ui.trends.activeTime"),
+        crate::model::format_duration_locale(active_seconds, &locale),
+        None,
+        t,
+    )];
+    if let Some((usage, path)) = category_usage.first() {
+        stats.push(ui::stat(
+            views::visualization_title(&locale, "top_categories"),
+            categorize::category_path_label(&locale, path),
+            share_note(usage.seconds),
+            t,
+        ));
+    }
+    if let Some(usage) = app_usage.first() {
+        stats.push(ui::stat(
+            views::visualization_title(&locale, "top_apps"),
+            usage.key.clone(),
+            share_note(usage.seconds),
+            t,
+        ));
+    }
+    root = root.child(ui::stat_strip("activity-stats", t, stats).mt(2.0));
 
     // Routed view content. `default` and an absent id mean the first view; a
     // stale explicit id renders upstream's warning rather than wrong content.

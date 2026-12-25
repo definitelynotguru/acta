@@ -10,11 +10,10 @@ use rune::{Align, Color, Cursor, El, Icon, Shape, Tx, canvas, col, el, hairline,
 use crate::AppState;
 use crate::model::format_duration;
 use crate::theme::AwTheme;
+use crate::ui;
 
 use super::categorize::{ClassRule, color_for_category};
 use super::transform::Categorized;
-
-const TREE_TEXT: TextStyle = TextStyle::new(14.4, 400.0).lh(21.6);
 
 pub(crate) static PLUS_SQUARE_ICON: Icon = Icon::svg(
     "regular/plus-square",
@@ -90,14 +89,14 @@ pub fn build_tree(events: &[Categorized<'_>]) -> Vec<CatNode> {
 }
 
 fn checkbox(checked: bool, t: AwTheme) -> El {
-    let box_el = el().size(14.0, 14.0).radius(2.0).border(1.0, t.border);
+    let box_el = el()
+        .size(16.0, 16.0)
+        .radius(2.0)
+        .border(1.0, if checked { t.primary } else { t.border })
+        .fill(if checked { t.primary } else { t.surface })
+        .center();
     if checked {
-        box_el.fill(t.primary).child(
-            text("✓")
-                .font(type_::label())
-                .color(Color::WHITE)
-                .absolute(2.0, -3.0),
-        )
+        box_el.child(icon(&ui::icons::CHECK, 12.0).color(t.on_selection))
     } else {
         box_el
     }
@@ -117,36 +116,40 @@ pub fn category_tree(
     if nodes.is_empty() {
         list = list.child(
             text(crate::i18n::tr(locale, "visualizations.noData"))
-                .font(TextStyle::new(20.0, 400.0).lh(24.0))
-                .color(crate::theme::rgb(153, 153, 153))
+                .font(type_::body())
+                .color(t.text_muted)
                 .py(6.0),
         );
     }
     for node in nodes {
         list = render_node(list, node, 0, total, show_percent, expanded, locale, t);
     }
-    list.child(hairline(crate::theme::rgb(229, 229, 229)).w_full().mt(16.0))
+    list.child(ui::soft_rule(t).mt(12.0))
         .child(
             row()
-                .gap(6.0)
-                .mt(16.0)
+                .key("cat-tree-show-percent")
+                .role("checkbox")
+                .label(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
+                .checked(show_percent)
+                .gap(8.0)
+                .mt(12.0)
+                .py(4.0)
                 .center_y()
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .focus_ring(2.0, 2.0, t.primary)
+                .radius(2.0)
                 .child(checkbox(show_percent, t))
                 .child(
                     text(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
-                        .font(TREE_TEXT)
-                        .color(t.text)
-                        .key("cat-tree-show-percent")
-                        .role("checkbox")
-                        .label(crate::i18n::tr(locale, "ui.categoryTree.showPercent"))
-                        .focusable(true)
-                        .focus_on_press()
-                        .press_on_return()
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.activity.show_percent = !s.pages.activity.show_percent;
-                        }),
-                ),
+                        .font(type_::body())
+                        .color(t.text),
+                )
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.activity.show_percent = !s.pages.activity.show_percent;
+                }),
         )
 }
 
@@ -170,69 +173,81 @@ fn render_node(
     };
     let key = format!("cat-tree-{path_key}");
     let display_name = super::categorize::category_segment_label(locale, &node.name);
-    let mut label = row().items_start();
+    let mut label = row()
+        .items_start()
+        .gap(6.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
     if has_children {
-        label = label
-            .child(
-                icon(
-                    if is_expanded {
-                        &MINUS_SQUARE_ICON
-                    } else {
-                        &PLUS_SQUARE_ICON
-                    },
-                    11.5,
-                )
-                .color(t.text.alpha(0.8)),
+        label = label.child(
+            icon(
+                if is_expanded {
+                    &ui::icons::CHEVRON_DOWN
+                } else {
+                    &ui::icons::CHEVRON_RIGHT
+                },
+                12.0,
             )
-            .child(el().w(4.0));
+            .color(t.text_muted)
+            .mt(3.0),
+        );
     } else {
-        // Upstream uses a tiny solid circle with 1em/1.22em side margins,
-        // which creates the characteristic leaf indentation.
-        label = label
-            .child(el().w(14.4))
-            .child(icon(&CIRCLE_ICON, 5.8).color(t.text.alpha(0.6)))
-            .child(el().w(17.6));
+        label = label.child(
+            el().w(12.0).child(
+                el().size(4.0, 4.0).fill(t.quiet).mt(7.0).ml(4.0),
+            ),
+        );
     }
     label = label.child(
         text(display_name.clone())
-            .font(TREE_TEXT)
+            .font(type_::body())
             .color(t.text)
-            .w((232.0 - depth as f32 * 20.2).max(70.0))
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
             .wrap(),
     );
-    list = list.child(
-        row()
-            .w_full()
-            .min_h(21.6)
-            .items_start()
-            .justify_between()
-            .gap(12.0)
-            .pl(depth as f32 * 20.2)
-            .key(key)
-            .role(if has_children { "button" } else { "text" })
-            .label(display_name)
-            .focusable(has_children)
-            .focus_on_press()
-            .press_on_return()
-            .cursor(if has_children {
-                Cursor::Pointer
+    let mut category_row = row()
+        .w_full()
+        .min_h(32.0)
+        .items_start()
+        .py(5.0)
+        .justify_between()
+        .gap(12.0)
+        .pl(depth as f32 * 16.0)
+        .pr(2.0)
+        .key(key)
+        .role(if has_children { "button" } else { "text" })
+        .label(display_name)
+        .focusable(has_children)
+        .focus_on_press()
+        .press_on_return()
+        .radius(2.0)
+        .focus_ring(2.0, 2.0, t.primary)
+        .cursor(if has_children {
+            Cursor::Pointer
+        } else {
+            Cursor::Default
+        })
+        .child(label)
+        .child(
+            text(value)
+                .font(type_::figure_small())
+                .color(t.text)
+                .align(Align::End),
+        );
+    if has_children {
+        category_row = category_row.on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            let expanded = &mut s.pages.activity.expanded_categories;
+            if let Some(pos) = expanded.iter().position(|p| p == &path_key) {
+                expanded.remove(pos);
             } else {
-                Cursor::Default
-            })
-            .child(label)
-            .child(text(value).font(TREE_TEXT).color(t.text).align(Align::End))
-            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                if !has_children {
-                    return;
-                }
-                let expanded = &mut s.pages.activity.expanded_categories;
-                if let Some(pos) = expanded.iter().position(|p| p == &path_key) {
-                    expanded.remove(pos);
-                } else {
-                    expanded.push(path_key.clone());
-                }
-            }),
-    );
+                expanded.push(path_key.clone());
+            }
+        });
+    }
+    list = list.child(category_row);
     if is_expanded {
         for child in &node.children {
             list = render_node(
@@ -284,6 +299,7 @@ struct SunburstLabel {
     width: f32,
     font_px: f32,
     rotate_deg: f32,
+    ink: Color,
 }
 
 fn sunburst_label_font_px(relative_depth: usize) -> f32 {
@@ -334,6 +350,8 @@ fn collect_sunburst_labels(
     depth: usize,
     partition_depth: usize,
     start_deg: f32,
+    classes: &[ClassRule],
+    inherited: Color,
     out: &mut Vec<SunburstLabel>,
 ) -> f32 {
     const CX: f32 = 170.0;
@@ -342,6 +360,7 @@ fn collect_sunburst_labels(
     const MAX_LABEL_OVERFLOW: f32 = 45.0;
     let mut angle = start_deg;
     for node in nodes {
+        let node_color = color_for_category(classes, &node.path, inherited);
         let sweep = (node.seconds / total) as f32 * 360.0;
         let rings = partition_depth as f32;
         let inner = RADIUS * (depth as f32 / rings).sqrt();
@@ -377,6 +396,7 @@ fn collect_sunburst_labels(
                     width,
                     font_px,
                     rotate_deg,
+                    ink: crate::theme::ink_on(node_color),
                 });
             }
         }
@@ -386,6 +406,8 @@ fn collect_sunburst_labels(
             depth + 1,
             partition_depth,
             angle,
+            classes,
+            node_color,
             out,
         );
         angle += sweep;
@@ -398,10 +420,10 @@ fn collect_sunburst_labels(
 /// hole and the radially-oriented fitted category labels.
 pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwTheme) -> El {
     if nodes.is_empty() {
-        return col().key("cat-sunburst").child(
+        return col().key("cat-sunburst").w_full().child(
             text(crate::i18n::tr(locale, "visualizations.noData"))
-                .font(TextStyle::new(20.0, 400.0).lh(24.0))
-                .color(crate::theme::rgb(153, 153, 153))
+                .font(type_::body())
+                .color(t.text_muted)
                 .py(6.0),
         );
     }
@@ -421,6 +443,7 @@ pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwThe
         total: f64,
         inherited: Color,
         classes: &[ClassRule],
+        separator: Color,
     ) -> (Shape, f32) {
         const CX: f32 = 170.0;
         const CY: f32 = 160.0;
@@ -437,7 +460,7 @@ pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwThe
         if sweep > 0.286 {
             let path = ring_segment(CX, CY, outer, inner, start_deg, start_deg + sweep);
             shape = shape.fill_path(&path, color);
-            shape = shape.stroke_path(&path, 1.0, rune::LineCap::Butt, Color::WHITE);
+            shape = shape.stroke_path(&path, 1.5, rune::LineCap::Butt, separator);
         }
         let mut child_start = start_deg;
         for child in &node.children {
@@ -450,6 +473,7 @@ pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwThe
                 total,
                 color,
                 classes,
+                separator,
             );
             shape = next_shape;
             child_start = child_end;
@@ -472,20 +496,30 @@ pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwThe
             total,
             t.uncategorized,
             classes,
+            t.surface,
         );
         shape = next_shape;
         angle = end;
     }
     let mut labels = Vec::new();
-    collect_sunburst_labels(nodes, total, 1, partition_depth, -90.0, &mut labels);
+    collect_sunburst_labels(
+        nodes,
+        total,
+        1,
+        partition_depth,
+        -90.0,
+        classes,
+        t.uncategorized,
+        &mut labels,
+    );
     let mut chart = el()
         .size(340.0, 320.0)
         .child(canvas(shape.view_box(340.0, 320.0)).size(340.0, 320.0));
     for label in labels {
         chart = chart.child(
             text(label.text)
-                .font(TextStyle::new(label.font_px, 400.0).lh(label.font_px * 1.2))
-                .color(t.text)
+                .font(TextStyle::new(label.font_px, 500.0).lh(label.font_px * 1.2))
+                .color(label.ink)
                 .w(label.width.max(1.0))
                 .h(label.font_px * 1.2)
                 .align(Align::Center)
@@ -493,7 +527,7 @@ pub fn sunburst(nodes: &[CatNode], classes: &[ClassRule], locale: &str, t: AwThe
                 .absolute(label.x, label.y),
         );
     }
-    col().key("cat-sunburst").w_full().child(chart)
+    col().key("cat-sunburst").w_full().items_center().child(chart)
 }
 
 #[cfg(test)]
@@ -528,7 +562,7 @@ mod tests {
             }],
         }];
         let mut labels = Vec::new();
-        collect_sunburst_labels(&nodes, 60.0, 1, 3, -90.0, &mut labels);
+        collect_sunburst_labels(&nodes, 60.0, 1, 3, -90.0, &[], crate::theme::rgb(204, 204, 204), &mut labels);
         assert_eq!(labels.len(), 2);
         assert_eq!(labels[0].font_px, 11.0);
         assert_eq!(labels[1].font_px, 10.0);
