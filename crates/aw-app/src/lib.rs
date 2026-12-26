@@ -308,12 +308,20 @@ impl AppState {
         self.force_refresh = false;
         self.force_earliest_refresh = false;
         self.next_refresh = now + REFRESH_SECONDS;
-        let input = (self.server_url.clone(), self.core_request(), force);
-        self.core_loader
-            .request(input, |(server_url, request, force)| {
-                api::fetch_core_with_force(&server_url, &request, force)
+        let include_active_history = matches!(self.route, Route::Activity { .. });
+        let input = (
+            self.server_url.clone(),
+            self.core_request(),
+            force,
+            include_active_history,
+        );
+        self.core_loader.request(
+            input,
+            |(server_url, request, force, include_active_history)| {
+                api::fetch_core_with_force(&server_url, &request, force, include_active_history)
                     .map_err(|err| err.to_string())
-            });
+            },
+        );
     }
 }
 
@@ -1029,7 +1037,14 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if crate::pages::graph::poll_graph_physics(s, tx) {
         changed = true;
     }
-    if now >= s.next_refresh {
+    if matches!(s.route, Route::Activity { .. })
+        && !s.core_loader.is_busy()
+        && s.core_ready()
+            .is_some_and(|core| !core.active_history_loaded)
+    {
+        s.begin_refresh(now);
+        changed = true;
+    } else if now >= s.next_refresh {
         s.begin_refresh(now);
         changed = true;
     }
@@ -1744,6 +1759,66 @@ mod tests {
         assert!(!state.pages.settings.builder_mounted);
         assert!(state.pages.category_builder.editor.collapsed.is_empty());
         assert!(state.pages.category_builder.editor.expanded.is_empty());
+    }
+
+    #[test]
+    fn activity_route_refreshes_unloaded_history_without_duplicate_queries() {
+        let mut core = crate::fixtures::core_fixture();
+        core.active_history.clear();
+        core.active_history_loaded = false;
+        let mut state = AppState::default();
+        state.server_url = "http://127.0.0.1:9".into();
+        state.route = Route::Home;
+        state.core = crate::model::Load::Ready(core);
+        state.next_refresh = f64::MAX;
+        let mut rt = rune::Runtime::new(
+            state,
+            |_: &AppState, _: &mut rune::Cx<AppState>| rune::el(),
+            (200.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+
+        rt.update(|s, tx| {
+            super::poll(s, 10.0, tx);
+        });
+        assert!(!rt.state.core_loader.is_busy());
+        assert_eq!(rt.state.next_refresh, f64::MAX);
+
+        rt.update(|s, tx| {
+            s.route = Route::Activity {
+                host: "oracle-host".into(),
+                period_length: Some("day".into()),
+                date: None,
+                view_id: None,
+                category: None,
+            };
+            super::poll(s, 10.0, tx);
+        });
+        assert!(rt.state.core_loader.is_busy());
+        assert_eq!(rt.state.next_refresh, 10.0 + crate::REFRESH_SECONDS);
+        rt.state.core_loader.cancel();
+
+        let mut state = AppState::default();
+        state.route = Route::Activity {
+            host: "oracle-host".into(),
+            period_length: Some("day".into()),
+            date: None,
+            view_id: None,
+            category: None,
+        };
+        state.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
+        state.next_refresh = f64::MAX;
+        let mut rt = rune::Runtime::new(
+            state,
+            |_: &AppState, _: &mut rune::Cx<AppState>| rune::el(),
+            (200.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.update(|s, tx| {
+            super::poll(s, 10.0, tx);
+        });
+        assert!(!rt.state.core_loader.is_busy());
+        assert_eq!(rt.state.next_refresh, f64::MAX);
     }
 
     #[test]

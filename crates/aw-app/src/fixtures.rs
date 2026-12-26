@@ -300,6 +300,7 @@ pub fn core_fixture() -> CoreData {
         editor_query: serde_json::Value::Null,
         active_history,
         active_history_error: None,
+        active_history_loaded: true,
         category_by_period,
         category_by_period_error: None,
         period_length: "day".into(),
