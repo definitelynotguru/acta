@@ -29,7 +29,7 @@ impl CoreRequest {
             host: None,
             start,
             end,
-            period_length: None,
+            period_length: Some("day".into()),
             period_date: None,
             filter_afk: true,
             include_audible: false,

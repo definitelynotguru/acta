@@ -2005,7 +2005,7 @@ pub(crate) fn fetch_core_with_force(
                 .ok()
                 .flatten()
         } else {
-            bucket.metadata.start
+            None
         };
         let event_start = widened_event_start(day_start, earliest);
         match client.get_events(&bucket.id, Some(event_start), Some(day_end), None) {
