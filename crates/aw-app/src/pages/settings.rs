@@ -1782,6 +1782,7 @@ fn builder_section(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         crate::i18n::tr(&locale, "settings.categorization.openBuilder")
     };
+    let scroll_ready = st.builder_scroll_pending && matches!(s.core, crate::model::Load::Ready(_));
     let mut section = col()
         .key("settings-builder-section")
         .w_full()
@@ -1842,6 +1843,19 @@ fn builder_section(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 tx.scroll_into_view_in("main-scroll", "settings-builder-section");
             }
         });
+    if scroll_ready {
+        section = section.child(
+            el().key("settings-builder-scroll-anchor")
+                .absolute(0.0, 0.0)
+                .size(0.0, 0.0)
+                .on_layout_tx(|s: &mut AppState, _rect, tx: &mut Tx| {
+                    if s.pages.settings.builder_scroll_pending {
+                        s.pages.settings.builder_scroll_pending = false;
+                        tx.scroll_into_view_in("main-scroll", "settings-builder-section");
+                    }
+                }),
+        );
+    }
     if st.builder_open && st.builder_mounted {
         section = section.child(
             el().mt(8.0)
