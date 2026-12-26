@@ -9,7 +9,7 @@ use icu_locale::{Locale, locale};
 use rune::{Color, Cursor, El, Icon, Key, ScrollSpec, TextEdit, Tx, col, el, row, spacer, text};
 
 use crate::AppState;
-use crate::theme::{AwTheme, awtype as type_, rgb};
+use crate::theme::{AwTheme, awtype as type_};
 
 pub(crate) static CALENDAR: Icon = Icon::svg(
     "calendar",
@@ -47,6 +47,10 @@ type MonthFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::M>;
 type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::E>;
 type MediumDateTimeFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDT>;
 type MonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
+type LongDateFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDE>;
+type WeekdayYearMonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDE>;
+type ShortDateFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
+type YearMonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMD>;
 
 thread_local! {
     static MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> = RefCell::new(HashMap::new());
@@ -56,6 +60,15 @@ thread_local! {
     static MONTH_DAY_FORMATTERS: RefCell<HashMap<String, MonthDayFormatter>> =
         RefCell::new(HashMap::new());
     static SHORT_MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> =
+        RefCell::new(HashMap::new());
+    static LONG_DATE_FORMATTERS: RefCell<HashMap<String, LongDateFormatter>> =
+        RefCell::new(HashMap::new());
+    static WEEKDAY_YEAR_MONTH_DAY_FORMATTERS: RefCell<
+        HashMap<String, WeekdayYearMonthDayFormatter>,
+    > = RefCell::new(HashMap::new());
+    static SHORT_DATE_FORMATTERS: RefCell<HashMap<String, ShortDateFormatter>> =
+        RefCell::new(HashMap::new());
+    static YEAR_MONTH_DAY_FORMATTERS: RefCell<HashMap<String, YearMonthDayFormatter>> =
         RefCell::new(HashMap::new());
 }
 
@@ -134,6 +147,94 @@ pub(crate) fn localized_short_month_name(date: NaiveDate, locale_tag: &str) -> S
                     .map(|date| formatter.format(&date).to_string())
             })
             .unwrap_or_else(|| date.format("%b").to_string())
+    })
+}
+
+pub(crate) fn localized_long_date(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    LONG_DATE_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                LongDateFormatter::try_new(locale.into(), fieldsets::YMDE::long())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%A, %B %-d, %Y").to_string())
+    })
+}
+
+pub(crate) fn localized_short_date(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    SHORT_DATE_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                ShortDateFormatter::try_new(locale.into(), fieldsets::MD::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%b %-d").to_string())
+    })
+}
+
+pub(crate) fn localized_weekday_year_month_day(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    WEEKDAY_YEAR_MONTH_DAY_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                WeekdayYearMonthDayFormatter::try_new(locale.into(), fieldsets::YMDE::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%a, %b %-d, %Y").to_string())
+    })
+}
+
+pub(crate) fn localized_year_month_day(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    YEAR_MONTH_DAY_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                YearMonthDayFormatter::try_new(locale.into(), fieldsets::YMD::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%b %-d, %Y").to_string())
     })
 }
 
@@ -264,7 +365,7 @@ pub(crate) fn parse_editor_datetime(text: &str) -> Result<DateTime<Utc>, String>
 fn new_popup_local_datetime() -> DateTime<Local> {
     // vue-datetime seeds an empty/invalid popup from the current time with
     // seconds and milliseconds cleared (`newPopupDatetime`).
-    let now = Local::now();
+    let now = crate::clock::now_local();
     let whole_minute = now.with_second(0).unwrap_or(now);
     whole_minute.with_nanosecond(0).unwrap_or(whole_minute)
 }
@@ -584,19 +685,12 @@ pub(crate) fn apply_action<D: EditorDateTimeDraft>(
     }
 }
 
-fn popup_indigo() -> Color {
-    rgb(63, 81, 181)
-}
-
-fn popup_text() -> Color {
-    rgb(68, 68, 68)
-}
-
 fn picker_button(
     key: String,
     label: String,
     accessibility_label: Option<String>,
     enabled: bool,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut button = el()
@@ -612,12 +706,13 @@ fn picker_button(
         .px(5.0)
         .py(1.0)
         .radius(3.0)
-        .child(text(label).font(type_::small()).color(popup_text()));
+        .focus_ring(2.0, 2.0, t.primary)
+        .child(text(label).font(type_::small()).color(t.text_muted));
     if enabled {
         button = button
             .focus_on_press()
             .press_on_return()
-            .hover_fill(rgb(238, 238, 238))
+            .hover_fill(t.surface_muted)
             .on_press(on_press);
     }
     button
@@ -632,7 +727,7 @@ fn input_shell(child: El, width: f32, t: AwTheme) -> El {
         .px(2.0)
         .center_y()
         .fill(t.surface)
-        .border(2.0, rgb(118, 118, 118))
+        .border(1.0, t.border)
         .child(child)
 }
 
@@ -714,18 +809,16 @@ fn list_item(
     selected: bool,
     enabled: bool,
     width: f32,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let size = if selected { 32.0 } else { 20.0 };
     let color = if selected {
-        popup_indigo()
+        t.primary
     } else if enabled {
-        popup_text()
+        t.text
     } else {
-        Color {
-            a: 0.4,
-            ..popup_text()
-        }
+        t.text.alpha(0.4)
     };
     let mut item = el()
         .key(key)
@@ -740,6 +833,8 @@ fn list_item(
         .w(width)
         .py(10.0)
         .center()
+        .hover_fill(t.surface_muted)
+        .radius(2.0)
         .child(
             text(label)
                 .font(rune::tok::TextStyle::new(size, 400.0))
@@ -755,6 +850,7 @@ fn year_picker(
     key_prefix: &str,
     picker: EditorDateTimePickerState,
     busy: bool,
+    t: AwTheme,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
     let current_year = picker.datetime.year();
@@ -766,6 +862,7 @@ fn year_picker(
             year == current_year,
             !busy,
             340.0,
+            t,
             move |s, _tx| action(s, EditorDateTimeAction::ChooseYear(year)),
         ));
     }
@@ -779,6 +876,7 @@ fn month_picker(
     key_prefix: &str,
     picker: EditorDateTimePickerState,
     busy: bool,
+    t: AwTheme,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
     let selected = picker.datetime.month();
@@ -794,6 +892,7 @@ fn month_picker(
             month == selected,
             !busy,
             340.0,
+            t,
             move |s, _tx| action(s, EditorDateTimeAction::ChooseMonth(month)),
         ));
     }
@@ -807,6 +906,7 @@ fn calendar_step(
     key_prefix: &str,
     picker: EditorDateTimePickerState,
     busy: bool,
+    t: AwTheme,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
     let month = picker
@@ -826,6 +926,7 @@ fn calendar_step(
                 "‹".into(),
                 Some("Previous month".into()),
                 !busy,
+                t,
                 move |s, _tx| action(s, EditorDateTimeAction::ShiftMonth(-1)),
             ))
             .child(spacer())
@@ -836,7 +937,7 @@ fn calendar_step(
                     month.year()
                 ))
                 .font(rune::tok::TextStyle::new(15.0, 400.0))
-                .color(popup_text()),
+                .color(t.text),
             )
             .child(spacer())
             .child(picker_button(
@@ -844,6 +945,7 @@ fn calendar_step(
                 "›".into(),
                 Some("Next month".into()),
                 !busy,
+                t,
                 move |s, _tx| action(s, EditorDateTimeAction::ShiftMonth(1)),
             )),
     );
@@ -855,7 +957,7 @@ fn calendar_step(
             el().w(cell_w).h(36.0).center().child(
                 text(weekday)
                     .font(rune::tok::TextStyle::new(15.0, 700.0))
-                    .color(popup_text()),
+                    .color(t.text_muted),
             ),
         );
     }
@@ -899,14 +1001,14 @@ fn calendar_step(
                         .center()
                         .radius(cell_w / 2.0)
                         .fill(if selected {
-                            popup_indigo()
+                            t.primary
                         } else {
                             Color::TRANSPARENT
                         })
                         .child(
                             text(label)
                                 .font(rune::tok::TextStyle::new(15.0, 300.0))
-                                .color(if selected { Color::WHITE } else { popup_text() }),
+                                .color(if selected { t.on_selection } else { t.text }),
                         ),
                 );
             if enabled {
@@ -929,6 +1031,7 @@ fn time_list(
     values: impl Iterator<Item = u32> + Clone + 'static,
     selected: u32,
     busy: bool,
+    t: AwTheme,
     make_action: impl Fn(u32) -> EditorDateTimeAction + Copy + 'static,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
@@ -940,6 +1043,7 @@ fn time_list(
             value == selected,
             !busy,
             170.0,
+            t,
             move |s, _tx| action(s, make_action(value)),
         ));
     }
@@ -953,6 +1057,7 @@ fn time_picker(
     key_prefix: &str,
     picker: EditorDateTimePickerState,
     busy: bool,
+    t: AwTheme,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
     row()
@@ -965,6 +1070,7 @@ fn time_picker(
             0..24,
             picker.datetime.hour(),
             busy,
+            t,
             EditorDateTimeAction::ChooseHour,
             action,
         ))
@@ -974,6 +1080,7 @@ fn time_picker(
             0..60,
             picker.datetime.minute(),
             busy,
+            t,
             EditorDateTimeAction::ChooseMinute,
             action,
         ))
@@ -983,6 +1090,7 @@ fn action_text_button(
     key: String,
     label: &'static str,
     busy: bool,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let mut button = el()
@@ -995,13 +1103,12 @@ fn action_text_button(
         } else {
             Cursor::Pointer
         })
-        .px(20.0)
-        .py(10.0)
-        .child(
-            text(label)
-                .font(rune::tok::TextStyle::new(16.0, 400.0))
-                .color(popup_indigo()),
-        );
+        .px(12.0)
+        .py(8.0)
+        .radius(2.0)
+        .hover_fill(t.surface_muted)
+        .focus_ring(2.0, 2.0, t.primary)
+        .child(text(label).font(type_::control()).color(t.primary));
     if !busy {
         button = button.focus_on_press().press_on_return().on_press(on_press);
     }
@@ -1061,16 +1168,16 @@ pub(crate) fn datetime_popup(
     key_prefix: &str,
     picker: EditorDateTimePickerState,
     busy: bool,
+    t: AwTheme,
     action: impl Fn(&mut AppState, EditorDateTimeAction) + Copy + 'static,
 ) -> El {
-    let white = rgb(255, 255, 255);
     let year = picker.datetime.year();
     let date_label = localized_month_day(picker.datetime.date_naive(), &system_picker_locale());
     let mut header = col()
         .w_full()
-        .px(30.0)
-        .py(18.0)
-        .fill(popup_indigo())
+        .px(24.0)
+        .py(16.0)
+        .fill(t.primary)
         .child(
             el().key(format!("{key_prefix}-show-year"))
                 .role("button")
@@ -1080,10 +1187,7 @@ pub(crate) fn datetime_popup(
                 .child(
                     text(year.to_string())
                         .font(rune::tok::TextStyle::new(14.0, 300.0))
-                        .color(Color {
-                            a: 0.7,
-                            ..Color::WHITE
-                        }),
+                        .color(t.on_selection.alpha(0.75)),
                 )
                 .focus_on_press()
                 .press_on_return()
@@ -1100,7 +1204,7 @@ pub(crate) fn datetime_popup(
                 .child(
                     text(date_label)
                         .font(rune::tok::TextStyle::new(32.0, 400.0))
-                        .color(Color::WHITE),
+                        .color(t.on_selection),
                 )
                 .focus_on_press()
                 .press_on_return()
@@ -1115,14 +1219,13 @@ pub(crate) fn datetime_popup(
     }
 
     let body = match picker.step {
-        EditorDateTimeStep::Year => year_picker(key_prefix, picker, busy, action),
-        EditorDateTimeStep::Month => month_picker(key_prefix, picker, busy, action),
-        EditorDateTimeStep::Date => calendar_step(key_prefix, picker, busy, action),
-        EditorDateTimeStep::Time => time_picker(key_prefix, picker, busy, action),
+        EditorDateTimeStep::Year => year_picker(key_prefix, picker, busy, t, action),
+        EditorDateTimeStep::Month => month_picker(key_prefix, picker, busy, t, action),
+        EditorDateTimeStep::Date => calendar_step(key_prefix, picker, busy, t, action),
+        EditorDateTimeStep::Time => time_picker(key_prefix, picker, busy, t, action),
     };
 
-    let panel = col()
-        .key(format!("{key_prefix}-datetime-popup"))
+    let panel = crate::ui::picker_motion(col().key(format!("{key_prefix}-datetime-popup")))
         .role("dialog")
         .label("Choose date and time")
         .modal(true, move |s: &mut AppState| {
@@ -1157,18 +1260,15 @@ pub(crate) fn datetime_popup(
             },
         )
         .w(340.0)
-        .fill(white)
+        .fill(t.surface)
+        .border(1.0, t.border)
+        .radius(4.0)
         .box_shadow(rune::Shadow {
             x: 0.0,
-            y: 1.0,
-            blur: 3.0,
+            y: 8.0,
+            blur: 24.0,
             spread: 0.0,
-            color: Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.3,
-            },
+            color: t.shadow,
             inset: false,
         })
         .child(header)
@@ -1180,32 +1280,32 @@ pub(crate) fn datetime_popup(
                 .pl(30.0)
                 .pr(20.0)
                 .pb(10.0)
+                .gap(4.0)
                 .child(action_text_button(
                     format!("{key_prefix}-cancel"),
                     "Cancel",
                     busy,
+                    t,
                     move |s, _tx| action(s, EditorDateTimeAction::Cancel),
                 ))
                 .child(action_text_button(
                     format!("{key_prefix}-confirm"),
                     "Ok",
                     busy,
+                    t,
                     move |s, _tx| {
                         action(s, EditorDateTimeAction::Confirm);
                     },
                 )),
         );
 
-    el().key(format!("{key_prefix}-datetime-overlay"))
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.5,
-        })
-        .center()
-        .child(panel)
+    crate::ui::picker_scrim_motion(
+        el().key(format!("{key_prefix}-datetime-overlay"))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .center()
+    .child(panel)
 }
 
 #[cfg(test)]

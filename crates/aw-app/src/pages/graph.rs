@@ -4,7 +4,7 @@ use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{Local, NaiveDate, TimeZone, Utc};
 use rune::{
-    Color, Cx, El, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row, spacer, text,
+    Color, Cx, El, Latest, LineCap, Shape, TextEdit, Tx, canvas, col, el, icon, row, text,
     text_input,
 };
 
@@ -12,10 +12,11 @@ use crate::AppState;
 use crate::model::{Load, event_seconds};
 use crate::pages::timeline::viz::{
     ANGLE_DOUBLE_DOWN_ICON, ANGLE_DOUBLE_UP_ICON, SEARCH_ICON, button_dark, category_color,
-    checkbox_row, danger_alert, select_menu, warning_alert,
+    checkbox_row, danger_alert, select_menu,
 };
-use crate::shell::{page_card, page_title, section_title};
-use crate::theme::{AwTheme, rgb};
+use crate::shell::page_card;
+use crate::theme::AwTheme;
+use crate::ui;
 
 pub struct State {
     pub max_depth_edit: TextEdit,
@@ -38,6 +39,7 @@ pub struct State {
     /// Current force-simulation energy. Kept outside the worker snapshot so input handlers can
     /// reheat the already-rendered arrangement exactly like d3's `alphaTarget(0.3).restart()`.
     pub physics_alpha: f32,
+    pub selected_node: Option<usize>,
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
@@ -47,7 +49,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         Self {
             max_depth_edit: TextEdit::new("3"),
             exclude_uncategorized: false,
@@ -73,6 +75,7 @@ impl Default for State {
             error: None,
             drag_origin: None,
             physics_alpha: 0.0,
+            selected_node: None,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -247,6 +250,7 @@ pub fn generate_graph_query(s: &mut AppState) {
     // Graph.vue leaves the previous events/graphdata in place while a
     // replacement request is searching; only its answer replaces or clears them.
     s.pages.graph.error = None;
+    s.pages.graph.selected_node = None;
     s.pages.graph.zoom = 1.0;
     s.pages.graph.pan_x = 0.0;
     s.pages.graph.pan_y = 0.0;
@@ -608,6 +612,10 @@ fn reheat_physics(
 /// poll; it advances one frame and rearms a 60 Hz wake while the simulation is warm.
 pub fn poll_graph_physics(s: &mut AppState, tx: &mut Tx) -> bool {
     let state = &mut s.pages.graph;
+    if crate::theme::active_reduced_motion() {
+        state.physics_alpha = 0.0;
+        return false;
+    }
     if state.nodes.is_empty() || state.physics_alpha < ALPHA_MIN {
         return false;
     }
@@ -690,7 +698,7 @@ fn force_graph(
             [screen_x(b.x), screen_y(b.y)],
             1.5 * (link.value as f32).sqrt() * zoom.clamp(0.55, 2.0),
             LineCap::Round,
-            rgb(153, 153, 153).alpha(0.6),
+            t.text_muted.alpha(0.35),
         );
     }
     for node in &laid_out {
@@ -703,7 +711,7 @@ fn force_graph(
             true,
             1.5 * zoom.clamp(0.55, 1.8),
             LineCap::Round,
-            Color::WHITE,
+            t.surface,
         );
     }
 
@@ -711,7 +719,8 @@ fn force_graph(
         .key("force-graph")
         .w(w)
         .h(H)
-        .border(1.0, rgb(85, 85, 85));
+        .radius(ui::RADIUS_CONTROL)
+        .border(1.0, t.border);
     root = root.child(canvas(shape.view_box(w, H)).size(w, H).absolute(0.0, 0.0));
 
     // Empty-graph drags pan the viewport. Node handles are later siblings and therefore win
@@ -778,14 +787,29 @@ fn force_graph(
                 .label(format!("Drag {}", node.title))
                 .help(node.title.clone())
                 .cursor(rune::Cursor::Pointer)
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .focus_ring(2.0, 2.0, t.primary)
                 .size(radius * 2.0, radius * 2.0)
                 .absolute(cx - radius, cy - radius)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    let state = &mut s.pages.graph;
+                    state.selected_node = if state.selected_node == Some(index) {
+                        None
+                    } else {
+                        Some(index)
+                    };
+                })
                 .on_drag(
                     move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut Tx| match drag.phase {
                         rune::Phase::Down => {
                             if let Some(node) = s.pages.graph.nodes.get(index) {
                                 s.pages.graph.drag_origin = Some((index, node.x, node.y));
-                                s.pages.graph.physics_alpha = s.pages.graph.physics_alpha.max(0.3);
+                                if !crate::theme::active_reduced_motion() {
+                                    s.pages.graph.physics_alpha =
+                                        s.pages.graph.physics_alpha.max(0.3);
+                                }
                                 tx.instant();
                             }
                         }
@@ -800,16 +824,18 @@ fn force_graph(
                                     node.vx = 0.0;
                                     node.vy = 0.0;
                                 }
-                                reheat_physics(
-                                    &mut state.nodes,
-                                    &state.links,
-                                    Some(index),
-                                    &mut state.physics_alpha,
-                                    2,
-                                );
+                                if !crate::theme::active_reduced_motion() {
+                                    reheat_physics(
+                                        &mut state.nodes,
+                                        &state.links,
+                                        Some(index),
+                                        &mut state.physics_alpha,
+                                        2,
+                                    );
+                                    tx.wake_after(std::time::Duration::from_millis(16));
+                                    tx.request_poll();
+                                }
                                 tx.instant();
-                                tx.wake_after(std::time::Duration::from_millis(16));
-                                tx.request_poll();
                             }
                         }
                         rune::Phase::Up => {
@@ -828,15 +854,20 @@ fn force_graph(
                                 // A release removes the pin but leaves alpha warm. The short burst
                                 // gives immediate neighbor separation; `poll_graph_physics` can
                                 // continue the same state at frame rate when centrally wired.
-                                reheat_physics(
-                                    &mut state.nodes,
-                                    &state.links,
-                                    None,
-                                    &mut state.physics_alpha,
-                                    8,
-                                );
-                                tx.wake_after(std::time::Duration::from_millis(16));
-                                tx.request_poll();
+                                // Reduced motion keeps the node where the pointer left it.
+                                if !crate::theme::active_reduced_motion() {
+                                    reheat_physics(
+                                        &mut state.nodes,
+                                        &state.links,
+                                        None,
+                                        &mut state.physics_alpha,
+                                        8,
+                                    );
+                                    tx.wake_after(std::time::Duration::from_millis(16));
+                                    tx.request_poll();
+                                } else {
+                                    state.physics_alpha = 0.0;
+                                }
                             }
                             state.drag_origin = None;
                             tx.instant();
@@ -868,12 +899,13 @@ fn force_graph(
 
 fn input_shell(child: El, t: AwTheme) -> El {
     el().w_full()
-        .h(38.0)
-        .px(11.0)
+        .h(32.0)
+        .px(8.0)
         .center_y()
-        .radius(4.0)
+        .radius(2.0)
         .fill(t.surface)
-        .border(1.0, rgb(206, 212, 218))
+        .border(1.0, t.border)
+        .focus_within_ring(2.0, 2.0, t.primary)
         .child(child)
 }
 
@@ -884,13 +916,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         _ => None,
     }) else {
         return page_card("page-graph", t)
-            .child(page_title(crate::i18n::tr(&locale, "nav.graph"), t))
-            .child(
-                text(crate::i18n::tr(&locale, "common.loading"))
-                    .font(type_::section())
-                    .color(t.text_muted)
-                    .mt(20.0),
-            );
+            .gap(0.0)
+            .child(ui::page_header(
+                crate::i18n::tr(&locale, "nav.graph"),
+                None,
+                rune::spacer(),
+                t,
+            ))
+            .child(ui::empty_state(
+                "graph-loading",
+                crate::i18n::tr(&locale, "common.loading"),
+                None,
+                t,
+            ));
     };
     let state = &s.pages.graph;
     let hosts = graph_hosts(core);
@@ -900,143 +938,118 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .cloned()
         .unwrap_or_else(|| core.hostname.clone());
     let mut root = page_card("page-graph", t)
-        .child(page_title(crate::i18n::tr(&locale, "nav.graph"), t))
-        .child(warning_alert(crate::i18n::tr(&locale, "ui.graph.earlyDev"), t).mt(8.0))
-        .child(
-            text(crate::i18n::tr(&locale, "ui.graph.description"))
-                .font(type_::body())
-                .color(t.text)
-                .mt(18.0),
-        )
-        .child(if let Some(error) = &state.error {
-            danger_alert(error.clone(), t).mt(10.0)
-        } else {
-            el().h(0.0)
-        })
-        .child(
-            text(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
-                .font(type_::body())
-                .color(t.text)
-                .mt(18.0)
-                .mb(6.0),
-        )
-        .child(input_shell(
-            text_input(&state.max_depth_edit, type_::body())
-                .key("graph-max-depth")
-                .label(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
-                .single_line()
-                .color(t.text)
-                .on_edit(|s: &mut AppState| &mut s.pages.graph.max_depth_edit)
-                .on_input_change(|s: &mut AppState, _| {
-                    let shaped =
-                        crate::number_input::shape_number_text(&s.pages.graph.max_depth_edit.text);
-                    s.pages.graph.max_depth_edit.amend_text(shaped);
-                }),
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "nav.graph"),
+            Some(crate::i18n::tr(&locale, "ui.graph.description").to_string()),
+            rune::spacer(),
             t,
         ))
-        .child(
-            text(crate::i18n::tr(&locale, "ui.graph.excludeUncategorized"))
-                .font(type_::body())
-                .color(t.text)
-                .mt(18.0)
-                .mb(6.0),
-        )
-        .child(checkbox_row(
-            "graph-exclude-uncat",
-            "",
-            state.exclude_uncategorized,
+        .child(row().w_full().mt(10.0).child(ui::notice(
+            "graph-early-dev",
+            ui::NoticeTone::Warning,
+            crate::i18n::tr(&locale, "ui.graph.earlyDev").to_string(),
             t,
-            |s, _| {
-                s.pages.graph.exclude_uncategorized = !s.pages.graph.exclude_uncategorized;
-            },
-        ))
-        .child(
-            row().w_full().mt(16.0).justify_end().child(
-                el().key("graph-generate")
-                    .role("button")
-                    .label(crate::i18n::tr(&locale, "report.generate"))
-                    .focusable(true)
-                    .focus_on_press()
-                    .press_on_return()
-                    .cursor(rune::Cursor::Pointer)
-                    .h(38.0)
-                    .px(12.0)
-                    .center_y()
-                    .radius(4.0)
-                    .fill(rgb(40, 167, 69))
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(8.0)
-                            .child(icon(&SEARCH_ICON, 15.0).color(Color::WHITE))
-                            .child(
-                                text(crate::i18n::tr(&locale, "report.generate"))
-                                    .font(type_::body())
-                                    .color(Color::WHITE),
-                            ),
-                    )
-                    .on_press(|s: &mut AppState, _: &mut Tx| {
-                        generate_graph_query(s);
-                    }),
-            ),
-        )
+        )));
+    if let Some(error) = &state.error {
+        root = root.child(
+            row()
+                .w_full()
+                .mt(10.0)
+                .child(danger_alert(error.clone(), t)),
+        );
+    }
+
+    let mut config = col()
+        .w_full()
+        .gap(10.0)
+        .mt(12.0)
+        .px(12.0)
+        .py(12.0)
+        .fill(t.surface_muted)
+        .border(1.0, t.border_light)
+        .radius(ui::RADIUS_CONTROL)
         .child(
             row()
                 .w_full()
-                .mt(4.0)
-                .center_y()
+                .items_end()
+                .flex_wrap()
+                .gap(12.0)
                 .child(
-                    text(format!(
-                        "{}: {hostname}",
-                        crate::i18n::tr(&locale, "ui.search.hostname")
-                    ))
-                    .font(type_::small())
-                    .color(t.text_muted),
+                    col()
+                        .w(180.0)
+                        .shrink()
+                        .gap(0.0)
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
+                                .font(type_::label())
+                                .color(t.text_muted)
+                                .mb(4.0),
+                        )
+                        .child(input_shell(
+                            text_input(&state.max_depth_edit, type_::control())
+                                .key("graph-max-depth")
+                                .label(crate::i18n::tr(&locale, "ui.graph.maxDepth"))
+                                .single_line()
+                                .color(t.text)
+                                .on_edit(|s: &mut AppState| &mut s.pages.graph.max_depth_edit)
+                                .on_input_change(|s: &mut AppState, _| {
+                                    let shaped = crate::number_input::shape_number_text(
+                                        &s.pages.graph.max_depth_edit.text,
+                                    );
+                                    s.pages.graph.max_depth_edit.amend_text(shaped);
+                                }),
+                            t,
+                        )),
                 )
-                .child(spacer())
                 .child(
-                    el().key("graph-show-options")
+                    col()
+                        .gap(4.0)
+                        .child(
+                            text(crate::i18n::tr(&locale, "ui.graph.excludeUncategorized"))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                        )
+                        .child(checkbox_row(
+                            "graph-exclude-uncat",
+                            "",
+                            state.exclude_uncategorized,
+                            t,
+                            |s, _| {
+                                s.pages.graph.exclude_uncategorized =
+                                    !s.pages.graph.exclude_uncategorized;
+                            },
+                        )),
+                )
+                .child(rune::spacer())
+                .child(
+                    el().key("graph-generate")
                         .role("button")
-                        .label(if state.show_options {
-                            crate::i18n::tr(&locale, "ui.search.hideOptions")
-                        } else {
-                            crate::i18n::tr(&locale, "ui.search.showOptions")
-                        })
+                        .label(crate::i18n::tr(&locale, "report.generate"))
                         .focusable(true)
                         .focus_on_press()
                         .press_on_return()
                         .cursor(rune::Cursor::Pointer)
-                        .h(31.0)
-                        .px(8.0)
+                        .h(32.0)
+                        .px(12.0)
                         .center_y()
-                        .fill(Color::TRANSPARENT)
+                        .radius(ui::RADIUS_CONTROL)
+                        .fill(t.primary)
+                        .hover_fill(t.primary.alpha(0.9))
+                        .focus_ring(2.0, 2.0, t.primary)
                         .child(
                             row()
                                 .center_y()
-                                .gap(5.0)
+                                .gap(6.0)
+                                .child(icon(&SEARCH_ICON, 13.0).color(t.on_selection))
                                 .child(
-                                    icon(
-                                        if state.show_options {
-                                            &ANGLE_DOUBLE_UP_ICON
-                                        } else {
-                                            &ANGLE_DOUBLE_DOWN_ICON
-                                        },
-                                        10.0,
-                                    )
-                                    .color(rgb(52, 58, 64)),
-                                )
-                                .child(
-                                    text(if state.show_options {
-                                        crate::i18n::tr(&locale, "ui.search.hideOptions")
-                                    } else {
-                                        crate::i18n::tr(&locale, "ui.search.showOptions")
-                                    })
-                                    .font(type_::label())
-                                    .color(rgb(52, 58, 64)),
+                                    text(crate::i18n::tr(&locale, "report.generate"))
+                                        .font(type_::control())
+                                        .color(t.on_selection),
                                 ),
                         )
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.pages.graph.show_options = !s.pages.graph.show_options;
+                        .on_press(|s: &mut AppState, _: &mut Tx| {
+                            generate_graph_query(s);
                         }),
                 ),
         );
@@ -1047,120 +1060,215 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .enumerate()
             .map(|(index, host)| (index.to_string(), host.clone()))
             .collect::<Vec<_>>();
-        let options = col()
-            .key("graph-options")
+        config = config.child(
+            col()
+                .key("graph-options")
+                .w_full()
+                .gap(8.0)
+                .pt(8.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+                .child(
+                    row()
+                        .w_full()
+                        .items_end()
+                        .flex_wrap()
+                        .gap(10.0)
+                        .child(
+                            col()
+                                .w(200.0)
+                                .shrink()
+                                .gap(0.0)
+                                .child(
+                                    text(crate::i18n::tr(&locale, "ui.queryOptions.hostname"))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .mb(4.0),
+                                )
+                                .child(select_menu(
+                                    "graph-host-select",
+                                    hostname.clone(),
+                                    200.0,
+                                    host_options,
+                                    state.host_index.to_string(),
+                                    t,
+                                    |s, picked, _tx| {
+                                        if let Some(index) =
+                                            picked.and_then(|id| id.parse::<usize>().ok())
+                                        {
+                                            s.pages.graph.host_index = index;
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            col()
+                                .w(160.0)
+                                .shrink()
+                                .gap(0.0)
+                                .child(
+                                    text(crate::i18n::tr(&locale, "query.start"))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .mb(4.0),
+                                )
+                                .child(input_shell(
+                                    text_input(&state.start_edit, type_::control())
+                                        .key("graph-start-date")
+                                        .label(crate::i18n::tr(&locale, "query.start"))
+                                        .single_line()
+                                        .color(t.text)
+                                        .on_edit(|s: &mut AppState| &mut s.pages.graph.start_edit),
+                                    t,
+                                )),
+                        )
+                        .child(
+                            col()
+                                .w(160.0)
+                                .shrink()
+                                .gap(0.0)
+                                .child(
+                                    text(crate::i18n::tr(&locale, "query.end"))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .mb(4.0),
+                                )
+                                .child(input_shell(
+                                    text_input(&state.stop_edit, type_::control())
+                                        .key("graph-stop-date")
+                                        .label(crate::i18n::tr(&locale, "query.end"))
+                                        .single_line()
+                                        .color(t.text)
+                                        .on_edit(|s: &mut AppState| &mut s.pages.graph.stop_edit),
+                                    t,
+                                )),
+                        )
+                        .child(checkbox_row(
+                            "graph-filter-afk",
+                            crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp"),
+                            state.filter_afk,
+                            t,
+                            |s, _| {
+                                s.pages.graph.filter_afk = !s.pages.graph.filter_afk;
+                            },
+                        )),
+                ),
+        );
+    }
+    root = root.child(ui::disclosure_motion(config));
+
+    root = root.child(
+        row()
             .w_full()
-            .mt(12.0)
+            .flex_wrap()
+            .center_y()
             .gap(8.0)
-            .child(section_title(crate::i18n::tr(&locale, "report.options"), t))
+            .mt(10.0)
             .child(
                 row()
                     .center_y()
-                    .gap(8.0)
+                    .gap(5.0)
+                    .child(icon(&ui::icons::HOST, 13.0).color(t.quiet))
                     .child(
-                        text(crate::i18n::tr(&locale, "ui.queryOptions.hostname"))
-                            .font(type_::body())
-                            .color(t.text)
-                            .w(90.0),
-                    )
-                    .child(select_menu(
-                        "graph-host-select",
-                        hostname.clone(),
-                        220.0,
-                        host_options,
-                        state.host_index.to_string(),
-                        t,
-                        |s, picked, _tx| {
-                            if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
-                                s.pages.graph.host_index = index;
-                            }
-                        },
-                    )),
+                        text(format!(
+                            "{}: {hostname}",
+                            crate::i18n::tr(&locale, "ui.search.hostname")
+                        ))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                    ),
             )
+            .child(rune::spacer())
             .child(
-                text(crate::i18n::tr(&locale, "query.start"))
-                    .font(type_::body())
-                    .color(t.text),
-            )
-            .child(input_shell(
-                text_input(&state.start_edit, type_::body())
-                    .key("graph-start-date")
-                    .label(crate::i18n::tr(&locale, "query.start"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.graph.start_edit),
-                t,
-            ))
-            .child(
-                text(crate::i18n::tr(&locale, "query.end"))
-                    .font(type_::body())
-                    .color(t.text),
-            )
-            .child(input_shell(
-                text_input(&state.stop_edit, type_::body())
-                    .key("graph-stop-date")
-                    .label(crate::i18n::tr(&locale, "query.end"))
-                    .single_line()
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.pages.graph.stop_edit),
-                t,
-            ))
-            .child(
-                text(crate::i18n::tr(&locale, "ui.queryOptions.toggles"))
-                    .font(type_::body())
-                    .color(t.text),
-            )
-            .child(checkbox_row(
-                "graph-filter-afk",
-                crate::i18n::tr(&locale, "ui.queryOptions.excludeAfkHelp"),
-                state.filter_afk,
-                t,
-                |s, _| {
-                    s.pages.graph.filter_afk = !s.pages.graph.filter_afk;
-                },
-            ));
-        root = root.child(options);
-    }
+                ui::pressable(
+                    "graph-show-options",
+                    if state.show_options {
+                        crate::i18n::tr(&locale, "ui.search.hideOptions")
+                    } else {
+                        crate::i18n::tr(&locale, "ui.search.showOptions")
+                    },
+                )
+                .h(28.0)
+                .px(8.0)
+                .center_y()
+                .radius(ui::RADIUS_CONTROL)
+                .fill(rune::Color::TRANSPARENT)
+                .hover_fill(t.surface_muted)
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(
+                    row()
+                        .center_y()
+                        .gap(5.0)
+                        .child(
+                            icon(
+                                if state.show_options {
+                                    &ANGLE_DOUBLE_UP_ICON
+                                } else {
+                                    &ANGLE_DOUBLE_DOWN_ICON
+                                },
+                                10.0,
+                            )
+                            .color(t.text_muted),
+                        )
+                        .child(
+                            text(if state.show_options {
+                                crate::i18n::tr(&locale, "ui.search.hideOptions")
+                            } else {
+                                crate::i18n::tr(&locale, "ui.search.showOptions")
+                            })
+                            .font(type_::label())
+                            .color(t.text_muted),
+                        ),
+                )
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.graph.show_options = !s.pages.graph.show_options;
+                }),
+            ),
+    );
 
     if state.loader.is_busy() {
         root = root.child(
-            row()
-                .center_y()
-                .gap(8.0)
-                .mt(16.0)
-                .child(text("◌").font(type_::body()).color(t.text_muted))
-                .child(
-                    text(crate::i18n::tr(&locale, "ui.search.searching"))
-                        .font(type_::label())
-                        .color(t.text_muted),
-                ),
+            row().w_full().center_y().gap(8.0).mt(10.0).child(
+                text(crate::i18n::tr(&locale, "ui.search.searching"))
+                    .font(type_::label())
+                    .color(t.text_muted),
+            ),
         );
+    } else if !state.generated && state.error.is_none() {
+        root = root.child(ui::empty_state(
+            "graph-generate-hint",
+            crate::i18n::tr(&locale, "ui.graph.generateHint"),
+            None,
+            t,
+        ));
     }
 
     if state.generated && state.error.is_none() {
         let events = &state.events;
         let nodes = &state.nodes;
         let links = &state.links;
-        root = root.child(crate::shell::divider(t).w_full().mt(16.0).mb(12.0));
+        root = root.child(ui::rule(t).mt(14.0).mb(8.0));
         root = root.child(
-            text({
-                let count = events.len().to_string();
-                let seconds = format!("{:.3}", state.query_time_seconds);
-                crate::i18n::interpolate(
-                    crate::i18n::tr(&locale, "report.foundEvents"),
-                    &[("count", &count), ("seconds", &seconds)],
-                )
-            })
-            .font(type_::body())
-            .color(t.text)
-            .mb(10.0),
+            row().w_full().gap(8.0).center_y().flex_wrap().child(
+                text({
+                    let count = events.len().to_string();
+                    let seconds = format!("{:.3}", state.query_time_seconds);
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "report.foundEvents"),
+                        &[("count", &count), ("seconds", &seconds)],
+                    )
+                })
+                .font(type_::label())
+                .color(t.text_muted)
+                .grow(1.0),
+            ),
         );
         if nodes.is_empty() {
-            root = root.child(
-                text(crate::i18n::tr(&locale, "extraViews.search.noResults"))
-                    .font(type_::body())
-                    .color(t.text_muted),
-            );
+            root = root.child(ui::empty_state(
+                "graph-empty",
+                crate::i18n::tr(&locale, "extraViews.search.noResults"),
+                None,
+                t,
+            ));
         } else {
             let width = if state.graph_width > 10.0 {
                 state.graph_width.min(640.0)
@@ -1184,22 +1292,260 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         s.pages.graph.graph_width = w;
                     }
                 });
-            root = root.child(graph_frame);
+
+            let mut side = col().w(290.0).shrink().gap(10.0);
+            side = side.child(
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .fill(t.surface_muted)
+                    .border(1.0, t.border_light)
+                    .radius(ui::RADIUS_CONTROL)
+                    .child(
+                        text(crate::i18n::tr(&locale, "ui.graph.legend"))
+                            .font(type_::label())
+                            .color(t.text_muted),
+                    )
+                    .child(
+                        text(crate::i18n::tr(&locale, "ui.graph.nodesLabel"))
+                            .font(type_::label())
+                            .color(t.text)
+                            .wrap(),
+                    )
+                    .child(
+                        text(crate::i18n::tr(&locale, "ui.graph.edgesLabel"))
+                            .font(type_::label())
+                            .color(t.text)
+                            .wrap(),
+                    ),
+            );
+            if let Some(index) = state.selected_node {
+                if let Some(node) = nodes.get(index) {
+                    let incoming = links.iter().filter(|link| link.target == index).count();
+                    let outgoing = links.iter().filter(|link| link.source == index).count();
+                    side = side.child(
+                        col()
+                            .key("graph-inspector")
+                            .w_full()
+                            .gap(5.0)
+                            .px(12.0)
+                            .py(10.0)
+                            .fill(t.surface)
+                            .border(1.0, t.primary.alpha(0.45))
+                            .radius(ui::RADIUS_CONTROL)
+                            .child(
+                                text(crate::i18n::tr(&locale, "ui.graph.inspector"))
+                                    .font(type_::label())
+                                    .color(t.text_muted),
+                            )
+                            .child(
+                                text(node.title.clone())
+                                    .font(type_::h5())
+                                    .color(t.text)
+                                    .wrap(),
+                            )
+                            .child(
+                                text(format!(
+                                    "{}: {}",
+                                    crate::i18n::tr(&locale, "ui.graph.time"),
+                                    crate::model::format_duration(node.seconds)
+                                ))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                            )
+                            .child(
+                                text(format!(
+                                    "{}: {} · {}: {}",
+                                    crate::i18n::tr(&locale, "ui.graph.incoming"),
+                                    incoming,
+                                    crate::i18n::tr(&locale, "ui.graph.outgoing"),
+                                    outgoing
+                                ))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                            ),
+                    );
+                }
+            } else {
+                side = side.child(
+                    text(crate::i18n::tr(&locale, "ui.graph.selectHint"))
+                        .font(type_::label())
+                        .color(t.quiet)
+                        .wrap(),
+                );
+            }
+
+            side = side.child(
+                col()
+                    .w_full()
+                    .gap(0.0)
+                    .child(ui::section_head(
+                        crate::i18n::tr(&locale, "ui.graph.nodes"),
+                        Some(nodes.len().to_string()),
+                        t,
+                    ))
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(0.0)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .h(26.0)
+                                    .center_y()
+                                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                                    .child(
+                                        text(crate::i18n::tr(&locale, "ui.graph.node"))
+                                            .font(type_::label())
+                                            .color(t.text_muted)
+                                            .grow(1.0),
+                                    )
+                                    .child(
+                                        text(crate::i18n::tr(&locale, "ui.graph.time"))
+                                            .font(type_::label())
+                                            .color(t.text_muted),
+                                    ),
+                            )
+                            .child({
+                                let mut table = col().w_full().gap(0.0);
+                                for (index, node) in nodes.iter().enumerate().take(12) {
+                                    let selected = state.selected_node == Some(index);
+                                    table = table.child(
+                                        row()
+                                            .key(format!("graph-table-node-{index}"))
+                                            .w_full()
+                                            .min_h(27.0)
+                                            .center_y()
+                                            .gap(4.0)
+                                            .role("button")
+                                            .label(format!("Select {}", node.title))
+                                            .focusable(true)
+                                            .focus_on_press()
+                                            .press_on_return()
+                                            .cursor(rune::Cursor::Pointer)
+                                            .focus_ring(2.0, 2.0, t.primary)
+                                            .fill(if selected {
+                                                t.primary_soft
+                                            } else {
+                                                Color::TRANSPARENT
+                                            })
+                                            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                                            .child(
+                                                row()
+                                                    .center_y()
+                                                    .gap(5.0)
+                                                    .grow(1.0)
+                                                    .shrink()
+                                                    .min_w(0.0)
+                                                    .child(el().size(7.0, 7.0).fill(node.color))
+                                                    .child(
+                                                        text(node.title.clone())
+                                                            .font(type_::label())
+                                                            .color(t.text)
+                                                            .truncate(),
+                                                    ),
+                                            )
+                                            .child(
+                                                text(crate::model::format_duration(node.seconds))
+                                                    .font(type_::label())
+                                                    .color(t.text_muted)
+                                                    .ml(6.0),
+                                            )
+                                            .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                                                let state = &mut s.pages.graph;
+                                                state.selected_node =
+                                                    if state.selected_node == Some(index) {
+                                                        None
+                                                    } else {
+                                                        Some(index)
+                                                    };
+                                            }),
+                                    );
+                                }
+                                table
+                            }),
+                    ),
+            );
+            if !links.is_empty() {
+                side = side.child(
+                    col()
+                        .w_full()
+                        .gap(0.0)
+                        .mt(4.0)
+                        .child(ui::section_head(
+                            crate::i18n::tr(&locale, "ui.graph.edges"),
+                            Some(links.len().to_string()),
+                            t,
+                        ))
+                        .child({
+                            let mut table = col().w_full().gap(0.0);
+                            for (index, link) in links.iter().enumerate().take(10) {
+                                let source = nodes
+                                    .get(link.source)
+                                    .map(|node| node.title.clone())
+                                    .unwrap_or_default();
+                                let target = nodes
+                                    .get(link.target)
+                                    .map(|node| node.title.clone())
+                                    .unwrap_or_default();
+                                table = table.child(
+                                    row()
+                                        .key(format!("graph-table-link-{index}"))
+                                        .w_full()
+                                        .min_h(28.0)
+                                        .center_y()
+                                        .gap(6.0)
+                                        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                                        .child(
+                                            text(format!("{source} → {target}"))
+                                                .font(type_::label())
+                                                .color(t.text)
+                                                .grow(1.0)
+                                                .shrink()
+                                                .min_w(0.0)
+                                                .wrap(),
+                                        )
+                                        .child(
+                                            text(link.value.to_string())
+                                                .font(type_::label())
+                                                .color(t.quiet),
+                                        ),
+                                );
+                            }
+                            table
+                        }),
+                );
+            }
+
+            root = root.child(
+                row()
+                    .w_full()
+                    .items_start()
+                    .flex_wrap()
+                    .gap(16.0)
+                    .mt(10.0)
+                    .child(col().grow(1.0).shrink().min_w(300.0).child(graph_frame))
+                    .child(side),
+            );
         }
-        root = root.child(crate::shell::divider(t).w_full().mt(16.0).mb(12.0));
+        root = root.child(ui::rule(t).mt(14.0).mb(10.0));
         root = root.child(
             row()
+                .w_full()
                 .center_y()
-                .gap(5.0)
+                .flex_wrap()
+                .gap(8.0)
                 .child(
                     text(crate::i18n::tr(&locale, "search.notFound"))
-                        .font(type_::body())
-                        .color(t.text),
+                        .font(type_::label())
+                        .color(t.text_muted),
                 )
                 .child(
                     text(crate::i18n::tr(&locale, "search.addWeek"))
-                        .font(type_::body())
-                        .color(t.text),
+                        .font(type_::label())
+                        .color(t.text_muted),
                 )
                 .child(button_dark(
                     "graph-add-week",
@@ -1239,7 +1585,7 @@ mod tests {
         let mut app = crate::AppState::new("http://server".into());
         app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
         app.pages.graph.events.push(aw_models::Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(1),
             serde_json::Map::new(),
         ));

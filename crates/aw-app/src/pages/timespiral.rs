@@ -1,13 +1,16 @@
+use std::collections::BTreeMap;
+
 use crate::theme::awtype as type_;
 use aw_models::Event;
-use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike, Utc};
-use rune::{Cx, El, Latest, LineCap, Shape, TextPath, Tx, canvas, el, row, text};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
+use rune::{Cx, El, Latest, LineCap, Shape, TextPath, Tx, canvas, col, el, icon, row, text};
 
 use crate::AppState;
 use crate::model::{Load, data_string};
-use crate::pages::timeline::viz::{polar, ring_segment, warning_alert};
-use crate::shell::{page_card, page_title};
-use crate::theme::{AwTheme, rgb};
+use crate::pages::timeline::viz::{polar, ring_segment};
+use crate::shell::page_card;
+use crate::theme::AwTheme;
+use crate::ui;
 
 #[derive(Default)]
 pub struct State {
@@ -315,6 +318,40 @@ fn localized_duration(locale: &str, seconds: f64) -> String {
     parts.join(" ")
 }
 
+fn daily_status_rows(events: &[Event]) -> Vec<(NaiveDate, f64, f64, usize)> {
+    let mut rows: BTreeMap<NaiveDate, (f64, f64, usize)> = BTreeMap::new();
+    for event in events {
+        let start_date = event.timestamp.with_timezone(&Local).date_naive();
+        rows.entry(start_date).or_insert((0.0, 0.0, 0)).2 += 1;
+        let mut cursor = event.timestamp;
+        let end = event.timestamp + event.duration;
+        let active = data_string(event, "status") == Some("not-afk");
+        while cursor < end {
+            let day_end = next_local_midnight(cursor).unwrap_or(end);
+            let seg_end = end.min(day_end);
+            let secs = (seg_end - cursor).num_milliseconds().max(0) as f64 / 1000.0;
+            let day = cursor.with_timezone(&Local).date_naive();
+            let entry = rows.entry(day).or_insert((0.0, 0.0, 0));
+            if active {
+                entry.0 += secs;
+            } else {
+                entry.1 += secs;
+            }
+            if seg_end <= cursor {
+                break;
+            }
+            cursor = seg_end;
+        }
+    }
+    rows.into_iter()
+        .map(|(date, (active, afk, count))| (date, active, afk, count))
+        .collect()
+}
+
+fn format_spiral_duration(seconds: f64) -> String {
+    crate::model::format_duration(seconds)
+}
+
 fn timespiral_event_detail(locale: &str, event: &Event) -> String {
     let start = event.timestamp.with_timezone(&Local);
     let end = (event.timestamp + event.duration).with_timezone(&Local);
@@ -378,6 +415,10 @@ fn upstream_date_label(date: DateTime<Utc>) -> String {
     )
 }
 
+fn afk_arc_color(t: AwTheme) -> rune::Color {
+    t.quiet.alpha(0.45)
+}
+
 fn timespiral_shape(
     events: &[Event],
     width: f32,
@@ -426,13 +467,7 @@ fn timespiral_shape(
         let radius = scales.y_scale(ts) - scales.thick_scale(ts) / 4.0;
         points.push(polar(cx, cy, radius, angle - std::f32::consts::FRAC_PI_2));
     }
-    shape = shape.stroke_with(
-        points,
-        false,
-        1.0 * scale,
-        LineCap::Butt,
-        rgb(204, 204, 204),
-    );
+    shape = shape.stroke_with(points, false, 1.0 * scale, LineCap::Butt, t.border);
 
     // Event arcs, split on hour boundaries and thickened by their position on the spiral.
     // Probes are rectangular hit targets sampled along the curved arc; native path hit-testing
@@ -445,9 +480,9 @@ fn timespiral_shape(
         let radius = scales.y_scale(hour);
         let thickness = scales.thick_scale(hour);
         let color = if data_string(event, "status") == Some("not-afk") {
-            rgb(0, 221, 0).alpha(0.7)
+            t.primary.alpha(0.82)
         } else {
-            rgb(204, 204, 204).alpha(0.7)
+            afk_arc_color(t)
         };
         let path = ring_segment(
             cx,
@@ -469,7 +504,7 @@ fn timespiral_shape(
         }
         let detail = timespiral_event_detail(locale, event);
         if selected == Some(detail.as_str()) {
-            shape = shape.stroke_path(&path, 1.8 * scale, LineCap::Round, rgb(255, 45, 146));
+            shape = shape.stroke_path(&path, 1.8 * scale, LineCap::Round, t.text);
         }
         for (point, size) in
             arc_hit_probes(cx, cy, radius, start_angle, end_angle, thickness, scale)
@@ -488,19 +523,19 @@ fn timespiral_shape(
             polar(cx, cy, max_radius + 5.0 * scale, angle),
             2.0 * scale,
             LineCap::Butt,
-            rgb(204, 204, 204),
+            t.border,
         );
         if matches!(hour, 0.0 | 6.0 | 12.0 | 18.0) {
             shape = shape.line(
                 polar(cx, cy, 0.0, angle),
                 polar(cx, cy, max_radius - 5.0 * scale, angle),
-                2.0 * scale,
+                1.0 * scale,
                 LineCap::Butt,
-                rgb(255, 255, 255),
+                t.surface,
             );
         }
     }
-    let now = Local::now();
+    let now = crate::clock::now_local();
     let now_hour = now.hour() as f32;
     let now_minute = now.minute() as f32;
     let (_, _, now_angle) = clock_label_geometry(now_hour, now_minute, max_radius, scale);
@@ -509,7 +544,7 @@ fn timespiral_shape(
         polar(cx, cy, max_radius + 5.0 * scale, now_angle),
         2.0 * scale,
         LineCap::Butt,
-        rgb(204, 204, 204),
+        t.border,
     );
 
     let mut root = el().key("timespiral-visualization").w(width).h(height);
@@ -568,7 +603,7 @@ fn timespiral_shape(
         root = root.child(
             text(label)
                 .font(rune::tok::TextStyle::new(clock_font, 400.0))
-                .color(rgb(136, 136, 136))
+                .color(t.text_muted)
                 .absolute(x, cy + point[1] - clock_font * 0.55),
         );
     }
@@ -584,7 +619,7 @@ fn timespiral_shape(
     root = root.child(
         text("Now")
             .font(rune::tok::TextStyle::new(clock_font, 400.0))
-            .color(rgb(136, 136, 136))
+            .color(t.text_muted)
             .absolute(x, cy + point[1] - clock_font * 0.55),
     );
 
@@ -601,23 +636,10 @@ fn timespiral_shape(
                     16.0 * font_scale * font_factor,
                     400.0,
                 ))
-                .color(rgb(85, 85, 85))
+                .color(t.text_muted)
                 .absolute(0.0, 0.0)
                 .size(width, height)
                 .text_path(TextPath::new(path)),
-        );
-    }
-
-    if let Some(selected) = selected {
-        root = root.child(
-            el().key("timespiral-selection")
-                .absolute(8.0, height - 62.0)
-                .max_w(width - 16.0)
-                .padding(7.0)
-                .radius(4.0)
-                .fill(t.surface)
-                .border(1.0, t.border)
-                .child(text(selected).font(type_::mono_caption()).color(t.text)),
         );
     }
 
@@ -676,7 +698,7 @@ pub fn refresh_timespiral(s: &mut AppState) {
     s.pages.timespiral.events.clear();
     s.pages.timespiral.selected_event = None;
     s.pages.timespiral.error = None;
-    let start = local_minus_calendar_days(Utc::now(), 7);
+    let start = local_minus_calendar_days(crate::clock::now_utc(), 7);
     s.pages.timespiral.loader.request(
         (s.server_url.clone(), bucket_id, start),
         |(server_url, bucket_id, start)| match crate::api::client_for(&server_url).and_then(
@@ -702,13 +724,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         _ => None,
     }) else {
         return page_card("page-timespiral", t)
-            .child(page_title(crate::i18n::tr(&locale, "timespiral.title"), t))
-            .child(
-                text(crate::i18n::tr(&locale, "common.loading"))
-                    .font(type_::section())
-                    .color(t.text_muted)
-                    .mt(20.0),
-            );
+            .gap(0.0)
+            .child(ui::page_header(
+                crate::i18n::tr(&locale, "timespiral.title"),
+                None,
+                rune::spacer(),
+                t,
+            ))
+            .child(ui::empty_state(
+                "timespiral-loading",
+                crate::i18n::tr(&locale, "common.loading"),
+                None,
+                t,
+            ));
     };
 
     // TimespiralView deliberately queries only bucketsAFK(hosts[0]): an AFK bucket on
@@ -725,8 +753,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     });
 
     let mut root = page_card("page-timespiral", t)
-        .child(page_title(crate::i18n::tr(&locale, "timespiral.title"), t))
-        .child(warning_alert(crate::i18n::tr(&locale, "timespiral.wip"), t).mt(8.0));
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "timespiral.title"),
+            None,
+            rune::spacer(),
+            t,
+        ))
+        .child(row().w_full().mt(10.0).child(ui::notice(
+            "timespiral-wip",
+            ui::NoticeTone::Warning,
+            crate::i18n::tr(&locale, "timespiral.wip").to_string(),
+            t,
+        )));
 
     if let Some(bucket) = bucket {
         let loaded = s.pages.timespiral.events_bucket.as_deref() == Some(bucket.id.as_str());
@@ -737,70 +776,239 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         };
         root = root.child(
             row()
-                .mt(15.0)
-                .gap(4.0)
+                .w_full()
+                .flex_wrap()
+                .center_y()
+                .gap(8.0)
+                .mt(10.0)
                 .child(
-                    text(crate::i18n::tr(&locale, "timespiral.bucketLabel"))
-                        .font(type_::small())
-                        .color(t.text_muted),
+                    row()
+                        .center_y()
+                        .gap(5.0)
+                        .child(icon(&ui::icons::DATABASE, 13.0).color(t.quiet))
+                        .child(
+                            text(crate::i18n::tr(&locale, "timespiral.bucketLabel"))
+                                .font(type_::label())
+                                .color(t.text_muted),
+                        )
+                        .child(
+                            text(bucket.id.clone())
+                                .font(type_::mono_small())
+                                .color(t.text),
+                        ),
                 )
-                .child(
-                    text(bucket.id.clone())
-                        .font(type_::small())
-                        .color(rgb(255, 45, 146)),
-                )
+                .child(ui::legend_sep(t))
                 .child(
                     text(format!(
-                        "· {}",
-                        crate::i18n::tr(&locale, "timespiral.eventsLabel")
+                        "{} {}",
+                        crate::i18n::tr(&locale, "timespiral.eventsLabel"),
+                        events.len()
                     ))
-                    .font(type_::small())
+                    .font(type_::label())
                     .color(t.text_muted),
-                )
-                .child(
-                    text(events.len().to_string())
-                        .font(type_::small())
-                        .color(t.text_muted),
                 ),
         );
         if let Some(error) = &s.pages.timespiral.error {
-            root = root.child(
-                warning_alert(
-                    crate::i18n::interpolate(
-                        crate::i18n::tr(&locale, "timespiral.loadError"),
-                        &[("error", error.as_str())],
-                    ),
-                    t,
-                )
-                .mt(8.0),
-            );
+            root = root.child(row().w_full().mt(10.0).child(ui::notice(
+                "timespiral-load-error",
+                ui::NoticeTone::Warning,
+                crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "timespiral.loadError"),
+                    &[("error", error.as_str())],
+                ),
+                t,
+            )));
         }
         if s.pages.timespiral.loader.is_busy() {
             root = root.child(
-                row()
-                    .center_y()
-                    .gap(8.0)
-                    .mt(8.0)
-                    .child(text("◌").font(type_::body()).color(t.text_muted))
-                    .child(
-                        text(crate::i18n::tr(&locale, "timespiral.loading"))
-                            .font(type_::label())
-                            .color(t.text_muted),
-                    ),
+                row().w_full().center_y().gap(8.0).mt(8.0).child(
+                    text(crate::i18n::tr(&locale, "timespiral.loading"))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                ),
             );
         }
-        // Timespiral.vue's svg is max-width:600px but otherwise left-aligned in
-        // the card; it is not centered in the available content width.
-        if loaded {
-            let width = if s.pages.timespiral.width > 10.0 {
-                s.pages.timespiral.width.min(600.0)
-            } else {
-                600.0
-            };
-            let frame = el()
-                .key("timespiral-width-frame")
+
+        let mut side = col().w(300.0).shrink().gap(12.0).child(
+            col()
                 .w_full()
+                .gap(8.0)
+                .px(12.0)
+                .py(10.0)
+                .fill(t.surface_muted)
+                .border(1.0, t.border_light)
+                .radius(ui::RADIUS_CONTROL)
                 .child(
+                    text(crate::i18n::tr(&locale, "timespiral.legend"))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(el().size(9.0, 9.0).fill(t.primary))
+                        .child(
+                            text(crate::i18n::tr(&locale, "timespiral.active"))
+                                .font(type_::label())
+                                .color(t.text),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .child(el().size(9.0, 9.0).fill(afk_arc_color(t)))
+                        .child(
+                            text(crate::i18n::tr(&locale, "timespiral.afk"))
+                                .font(type_::label())
+                                .color(t.text),
+                        ),
+                )
+                .child(
+                    text(crate::i18n::tr(&locale, "timespiral.dateScale"))
+                        .font(type_::micro())
+                        .color(t.quiet)
+                        .wrap(),
+                ),
+        );
+        if let Some(selected) = s.pages.timespiral.selected_event.as_deref() {
+            side = side.child(
+                col()
+                    .key("timespiral-selection")
+                    .w_full()
+                    .gap(6.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .fill(t.surface)
+                    .border(1.0, t.primary.alpha(0.45))
+                    .radius(ui::RADIUS_CONTROL)
+                    .child(
+                        text(crate::i18n::tr(&locale, "timespiral.selected"))
+                            .font(type_::label())
+                            .color(t.text_muted),
+                    )
+                    .child(
+                        text(selected.to_string())
+                            .font(type_::mono_small())
+                            .color(t.text)
+                            .wrap(),
+                    ),
+            );
+        } else if loaded {
+            side = side.child(
+                text(crate::i18n::tr(&locale, "timespiral.selectHint"))
+                    .font(type_::label())
+                    .color(t.quiet)
+                    .wrap(),
+            );
+        }
+        let rows = daily_status_rows(events);
+        side = side.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(ui::section_head(
+                    crate::i18n::tr(&locale, "timespiral.rows"),
+                    None,
+                    t,
+                ))
+                .child(if rows.is_empty() {
+                    ui::empty_state(
+                        "timespiral-empty",
+                        crate::i18n::tr(&locale, "timespiral.noEvents"),
+                        None,
+                        t,
+                    )
+                } else {
+                    let mut table = col().w_full().gap(0.0);
+                    table = table.child(
+                        row()
+                            .w_full()
+                            .h(26.0)
+                            .center_y()
+                            .gap(4.0)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+                            .child(
+                                text(crate::i18n::tr(&locale, "timespiral.date"))
+                                    .font(type_::label())
+                                    .color(t.text_muted)
+                                    .grow(1.0),
+                            )
+                            .child(
+                                text(crate::i18n::tr(&locale, "timespiral.activeShort"))
+                                    .font(type_::label())
+                                    .color(t.text_muted)
+                                    .w(58.0)
+                                    .align(rune::Align::End),
+                            )
+                            .child(
+                                text(crate::i18n::tr(&locale, "timespiral.afkShort"))
+                                    .font(type_::label())
+                                    .color(t.text_muted)
+                                    .w(52.0)
+                                    .align(rune::Align::End),
+                            )
+                            .child(
+                                text(crate::i18n::tr(&locale, "timespiral.events"))
+                                    .font(type_::label())
+                                    .color(t.text_muted)
+                                    .w(38.0)
+                                    .align(rune::Align::End),
+                            ),
+                    );
+                    for (date, active, afk, count) in rows {
+                        table = table.child(
+                            row()
+                                .w_full()
+                                .min_h(28.0)
+                                .center_y()
+                                .gap(4.0)
+                                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                                .child(
+                                    text(date.format("%b %-d").to_string())
+                                        .font(type_::label())
+                                        .color(t.text)
+                                        .grow(1.0),
+                                )
+                                .child(
+                                    text(format_spiral_duration(active))
+                                        .font(type_::label())
+                                        .color(t.text)
+                                        .w(58.0)
+                                        .align(rune::Align::End),
+                                )
+                                .child(
+                                    text(format_spiral_duration(afk))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .w(52.0)
+                                        .align(rune::Align::End),
+                                )
+                                .child(
+                                    text(count.to_string())
+                                        .font(type_::label())
+                                        .color(t.quiet)
+                                        .w(38.0)
+                                        .align(rune::Align::End),
+                                ),
+                        );
+                    }
+                    table
+                }),
+        );
+
+        let width = if s.pages.timespiral.width > 10.0 {
+            s.pages.timespiral.width.min(600.0)
+        } else {
+            600.0
+        };
+        let spiral_col = col().grow(1.0).shrink().min_w(280.0).child(
+            el().key("timespiral-width-frame")
+                .w_full()
+                .child(if loaded {
                     timespiral_shape(
                         events,
                         width,
@@ -808,18 +1016,35 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         &locale,
                         t,
                     )
-                    .mt(8.0),
-                )
+                } else {
+                    ui::empty_state(
+                        "timespiral-waiting",
+                        crate::i18n::tr(&locale, "timespiral.loading"),
+                        None,
+                        t,
+                    )
+                })
                 .on_layout(|s: &mut AppState, [_x, _y, width, _height]| {
                     if (s.pages.timespiral.width - width).abs() > 0.5 {
                         s.pages.timespiral.width = width;
                     }
-                });
-            root = root.child(frame);
-        }
+                }),
+        );
+        root = root.child(
+            row()
+                .w_full()
+                .items_start()
+                .flex_wrap()
+                .gap(20.0)
+                .mt(14.0)
+                .child(spiral_col)
+                .child(side),
+        );
     } else {
         root = root.child(
             row()
+                .w_full()
+                .flex_wrap()
                 .center_y()
                 .gap(4.0)
                 .mt(16.0)

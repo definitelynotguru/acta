@@ -5,6 +5,7 @@ pub mod app_config;
 pub mod app_profile;
 pub mod autostart;
 pub mod canonical_queries;
+mod clock;
 mod collation;
 pub mod fixtures;
 pub mod i18n;
@@ -23,6 +24,7 @@ pub mod shell_logging;
 pub mod shell_notifications;
 pub mod sync_integration;
 pub mod theme;
+pub mod ui;
 pub mod updater;
 pub mod updater_install;
 pub mod updater_runtime;
@@ -38,8 +40,20 @@ use crate::theme::theme;
 
 pub const REFRESH_SECONDS: f64 = 10.0;
 
-static VARELA_ROUND: &[u8] = include_bytes!("../assets/varela-round-latin-400.woff2");
-static APP_FONTS: &[&[u8]] = &[VARELA_ROUND];
+static NEWSREADER_400: &[u8] = include_bytes!("../assets/fonts/newsreader-400.woff2");
+static NEWSREADER_500: &[u8] = include_bytes!("../assets/fonts/newsreader-500.woff2");
+static NEWSREADER_400_ITALIC: &[u8] = include_bytes!("../assets/fonts/newsreader-400-italic.woff2");
+static PLEX_SANS_400: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-400.woff2");
+static PLEX_SANS_500: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-500.woff2");
+static PLEX_SANS_600: &[u8] = include_bytes!("../assets/fonts/ibm-plex-sans-600.woff2");
+static APP_FONTS: &[&[u8]] = &[
+    NEWSREADER_400,
+    NEWSREADER_500,
+    NEWSREADER_400_ITALIC,
+    PLEX_SANS_400,
+    PLEX_SANS_500,
+    PLEX_SANS_600,
+];
 
 pub struct AppState {
     pub server_url: String,
@@ -65,7 +79,12 @@ pub struct AppState {
     /// deliberately one-shot so later manual navigation back to Home is not
     /// overridden by a saved preference.
     pub landing_applied: bool,
+    pub popup_menu_request: Option<rune::PopupMenuRequest>,
     pub updater: updater_ui::UpdaterState,
+}
+
+pub fn set_popup_menu_request(s: &mut AppState, request: rune::PopupMenuRequest, _tx: &mut Tx) {
+    s.popup_menu_request = Some(request);
 }
 
 pub(crate) fn category_navigation_guard_needed(from: &Route, to: &Route, dirty: bool) -> bool {
@@ -129,6 +148,7 @@ impl AppState {
             embedded_server: None,
             visible_clock_slot: -1,
             landing_applied: false,
+            popup_menu_request: None,
             updater: updater_ui::UpdaterState::default(),
         }
     }
@@ -436,7 +456,7 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
     else {
         return;
     };
-    let now = chrono::Utc::now();
+    let now = crate::clock::now_utc();
     // The upstream component only contacts GitHub once an existing enabled
     // schedule is due. A missing key is first seeded into the future and does
     // not perform a release lookup on that mount.
@@ -613,6 +633,7 @@ pub fn poll(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some((events, nodes, links, elapsed, error)) = s.pages.graph.loader.take() {
         let state = &mut s.pages.graph;
+        state.selected_node = None;
         state.events = events;
         state.nodes = nodes;
         state.links = links;
@@ -1206,11 +1227,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let text_size = crate::pages::settings::categories::effective_f64(s, "textSize", 100.0);
     crate::theme::awtype::set_root_text_scale(text_size_scale(text_size));
     let setting = crate::pages::settings::categories::effective_str(s, "theme", "auto");
-    let shell = shell::shell(
-        s,
-        cx,
-        theme(resolved_theme_dark(&setting, cx.system_dark())),
-    );
+    let resolved_dark = resolved_theme_dark(&setting, cx.system_dark());
+    crate::theme::set_active_dark(resolved_dark);
+    crate::theme::set_active_reduced_motion(cx.is_reduced_motion());
+    let shell = shell::shell(s, cx, theme(resolved_dark));
     let configured = crate::pages::settings::categories::effective_str(s, "locale", "");
     let locale = resolve_locale(&configured, crate::i18n::detect_system_locale());
     if crate::i18n::is_rtl_locale(&locale) {
@@ -1322,6 +1342,7 @@ fn scene_error(s: &mut AppState) {
 }
 
 pub fn spec() -> AppSpec<AppState> {
+    crate::clock::init_capture_clock();
     AppSpec {
         scenes: &[
             ("loading", scene_loading),
@@ -1350,7 +1371,7 @@ pub fn spec() -> AppSpec<AppState> {
         ],
         fonts: APP_FONTS,
         families: (
-            "System Font, .SF NS, .AppleSystemUIFont, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, sans-serif",
+            "IBM Plex Sans, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Ubuntu, Noto Sans, Noto Color Emoji, sans-serif",
             "ui-monospace",
         ),
         setup: Some(|s: &mut AppState, waker| {
@@ -1652,9 +1673,10 @@ mod tests {
         app.set_route_with_confirmation(crate::routes::Route::Bucket { id: "b".into() }, || true);
         app.pages.bucket_detail.last_duration_mode = false;
         app.pages.bucket_detail.duration_hours = 24.0;
-        app.pages.bucket_detail.range_end = Some(chrono::Utc::now() - chrono::Duration::hours(5));
+        app.pages.bucket_detail.range_end =
+            Some(crate::clock::now_utc() - chrono::Duration::hours(5));
         app.set_route_with_confirmation(crate::routes::Route::Home, || true);
-        let before = chrono::Utc::now();
+        let before = crate::clock::now_utc();
         app.set_route_with_confirmation(crate::routes::Route::Bucket { id: "b".into() }, || true);
         assert!(app.pages.bucket_detail.last_duration_mode);
         assert_eq!(app.pages.bucket_detail.duration_hours, 1.0);

@@ -4,20 +4,19 @@ use std::collections::BTreeMap;
 use crate::theme::awtype as type_;
 use aw_models::Event;
 use chrono::{Datelike, Local, Utc};
-use rune::{Color, Cx, El, Latest, TextEdit, col, el, row, text};
+use rune::{Color, Cx, El, Latest, TextEdit, col, el, icon, row, text};
 use serde_json::json;
 
 use crate::AppState;
 use crate::model::event_seconds;
-use crate::shell::{page_card, page_title};
-use crate::theme::{AwTheme, rgb};
+use crate::theme::AwTheme;
+use crate::ui;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
 use productivity_ui::{
-    alert, billing_duration, download_button, help_text, input, input_fill, number_input,
-    number_input_fill, save_text_file_localized, select_menu_fill_md, small_heading, sync_button,
-    table_header, table_row,
+    alert, billing_duration, download_button, help_text, number_input, number_input_fill,
+    save_text_file_localized, select_menu_fill_md, small_heading, sync_button,
 };
 
 #[derive(Clone)]
@@ -128,7 +127,7 @@ fn period(
 ) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
     let start_of_day = productivity_ui::start_of_day_setting(settings);
     let start_of_week = productivity_ui::start_of_week_setting(settings);
-    let today = productivity_ui::today_with_offset(Local::now(), &start_of_day);
+    let today = productivity_ui::today_with_offset(crate::clock::now_local(), &start_of_day);
     period_for_today(date_range, today, &start_of_day, &start_of_week)
 }
 
@@ -502,6 +501,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .unwrap_or_default();
     let rows = state.rows.borrow().clone();
     let error = state.error.borrow().clone();
+    let has_error = !error.is_empty();
     let loading = *state.loading.borrow();
     let total_duration = *state.total_duration.borrow();
     let period_label = state
@@ -520,7 +520,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let (export_start, export_end) = state
         .period_range
         .borrow()
-        .unwrap_or_else(|| (Utc::now(), Utc::now()));
+        .unwrap_or_else(|| (crate::clock::now_utc(), crate::clock::now_utc()));
     let export_csv = billing_csv(
         &rows,
         total_duration,
@@ -528,290 +528,344 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         |row| effective_rate(state, &row.key, rate),
         export_start,
         export_end,
-        Local::now(),
+        crate::clock::now_local(),
     );
     let export_filename = billing_export_filename(export_start);
-
     let export_locale = locale.clone();
-    let mut page = page_card("page-billing", t)
-        .child(page_title(crate::i18n::tr(&locale, "ui.billing.title"), t))
+    let export_csv_for_button = export_csv.clone();
+    let export_filename_for_button = export_filename.clone();
+    let export_locale_for_button = export_locale.clone();
+
+    let actions = row()
+        .gap(8.0)
+        .child(sync_button(
+            "billing-calculate",
+            crate::i18n::tr(&locale, "ui.billing.calculate"),
+            t,
+            !loading,
+            |s: &mut AppState, _tx| calculate(s),
+        ))
+        .child(download_button(
+            "billing-export-csv",
+            crate::i18n::tr(&locale, "ui.billing.exportCsv"),
+            t,
+            !rows.is_empty(),
+            move |_s, tx| {
+                save_text_file_localized(
+                    tx,
+                    &export_filename_for_button,
+                    "csv",
+                    export_csv_for_button.clone(),
+                    &export_locale_for_button,
+                )
+            },
+        ));
+
+    let mut page = crate::shell::page_card("page-billing", t)
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "ui.billing.title"),
+            if period_label.is_empty() {
+                None
+            } else {
+                Some(period_label.clone())
+            },
+            actions,
+            t,
+        ));
+
+    let hosts_group = {
+        let mut list = col().w_full().gap(1.0);
+        let host_values = host_options
+            .iter()
+            .map(|option| option.value.clone())
+            .collect::<Vec<_>>();
+        let host_enabled = host_options
+            .iter()
+            .map(|option| !option.disabled)
+            .collect::<Vec<_>>();
+        for (index, option) in host_options.iter().enumerate() {
+            let row_options = host_values.clone();
+            let host_name = option.value.clone();
+            let host_label = option.label.clone();
+            let disabled = option.disabled;
+            let selected = state.selected_hosts.iter().any(|h| h == &host_name);
+            let drag_options = row_options.clone();
+            let drag_enabled = host_enabled.clone();
+            let click_enabled = host_enabled.clone();
+            let drag_host = host_name.clone();
+            list = list.child(
+                el().key(format!("billing-host-{index}"))
+                    .w_full()
+                    .h(24.0)
+                    .px(5.0)
+                    .center_y()
+                    .gap(7.0)
+                    .radius(ui::RADIUS_CONTROL)
+                    .role("button")
+                    .label(format!("Toggle host {host_name}"))
+                    .focusable(!disabled)
+                    .focus_on_press()
+                    .press_on_return()
+                    .press_on_down()
+                    .focus_ring(2.0, 2.0, t.primary)
+                    .fill(if selected {
+                        t.primary_soft
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .cursor(if disabled {
+                        rune::Cursor::Default
+                    } else {
+                        rune::Cursor::Pointer
+                    })
+                    .child(
+                        el().size(13.0, 13.0)
+                            .center()
+                            .radius(ui::RADIUS_CONTROL)
+                            .border(1.0, if selected { t.primary } else { t.border })
+                            .fill(if selected { t.primary } else { t.surface })
+                            .child(if selected {
+                                icon(&ui::icons::CHECK, 9.0).color(t.on_selection)
+                            } else {
+                                rune::spacer()
+                            }),
+                    )
+                    .child(text(host_label).font(type_::control()).color(if disabled {
+                        t.quiet
+                    } else {
+                        t.text
+                    }))
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                        if disabled {
+                            return;
+                        }
+                        {
+                            let state = &mut s.pages.billing;
+                            productivity_ui::multiselect_click_with_enabled(
+                                &row_options,
+                                &click_enabled,
+                                &mut state.selected_hosts,
+                                &mut state.host_selection_anchor,
+                                &host_name,
+                                tx.mods().cmd,
+                                tx.mods().shift,
+                            );
+                        }
+                        cancel_pending_query(&mut s.pages.billing);
+                    })
+                    .on_drag(
+                        move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
+                            if disabled || drag.cancelled() || tx.mods().cmd || tx.mods().shift {
+                                return;
+                            }
+                            {
+                                let state = &mut s.pages.billing;
+                                productivity_ui::multiselect_drag_with_enabled(
+                                    &drag_options,
+                                    &drag_enabled,
+                                    &mut state.selected_hosts,
+                                    &mut state.host_selection_anchor,
+                                    &drag_host,
+                                    drag.y,
+                                    24.0,
+                                );
+                            }
+                            cancel_pending_query(&mut s.pages.billing);
+                        },
+                    ),
+            );
+        }
+        col()
+            .grow(1.0)
+            .min_w(220.0)
+            .child(small_heading(
+                crate::i18n::tr(&locale, "ui.billing.hosts"),
+                t,
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .h(88.0)
+                    .px(6.0)
+                    .py(4.0)
+                    .radius(ui::RADIUS_CONTROL)
+                    .border(1.0, t.border)
+                    .fill(t.surface)
+                    .child(list),
+            )
+            .child(help_text(crate::i18n::tr(&locale, "ui.billing.selectDevices"), t).mt(4.0))
+    };
+
+    let date_group = col()
+        .grow(1.0)
+        .min_w(200.0)
+        .child(small_heading(
+            crate::i18n::tr(&locale, "ui.billing.dateRange"),
+            t,
+        ))
+        .child(select_menu_fill_md(
+            "billing-range-select",
+            [
+                crate::i18n::tr(&locale, "common.thisMonth"),
+                crate::i18n::tr(&locale, "common.last30d"),
+                crate::i18n::tr(&locale, "common.thisWeek"),
+                crate::i18n::tr(&locale, "common.last7d"),
+            ][state.date_range.min(3)],
+            vec![
+                (
+                    "0".into(),
+                    crate::i18n::tr(&locale, "common.thisMonth").into(),
+                ),
+                (
+                    "1".into(),
+                    crate::i18n::tr(&locale, "common.last30d").into(),
+                ),
+                (
+                    "2".into(),
+                    crate::i18n::tr(&locale, "common.thisWeek").into(),
+                ),
+                ("3".into(), crate::i18n::tr(&locale, "common.last7d").into()),
+            ],
+            state.date_range.min(3).to_string(),
+            t,
+            |s: &mut AppState, picked, _tx| {
+                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok()) {
+                    s.pages.billing.date_range = index;
+                    cancel_pending_query(&mut s.pages.billing);
+                }
+            },
+        ));
+
+    let rate_group = col()
+        .grow(1.0)
+        .min_w(200.0)
+        .child(small_heading(
+            crate::i18n::tr(&locale, "ui.billing.hourlyRate"),
+            t,
+        ))
         .child(
             row()
                 .w_full()
-                .items_start()
-                .gap(30.0)
-                .mt(16.0)
+                .center_y()
                 .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .pb(16.0)
-                        .child(small_heading(
-                            crate::i18n::tr(&locale, "ui.billing.hosts"),
-                            t,
-                        ))
-                        .child({
-                            let mut list = col().w_full();
-                            let host_values = host_options
-                                .iter()
-                                .map(|option| option.value.clone())
-                                .collect::<Vec<_>>();
-                            let host_enabled = host_options
-                                .iter()
-                                .map(|option| !option.disabled)
-                                .collect::<Vec<_>>();
-                            for (index, option) in host_options.iter().enumerate() {
-                                let row_options = host_values.clone();
-                                let host_name = option.value.clone();
-                                let host_label = option.label.clone();
-                                let disabled = option.disabled;
-                                let selected = state.selected_hosts.iter().any(|h| h == &host_name);
-                                let drag_options = row_options.clone();
-                                let drag_enabled = host_enabled.clone();
-                                let click_enabled = host_enabled.clone();
-                                let drag_host = host_name.clone();
-                                list = list.child(
-                                    el().key(format!("billing-host-{index}"))
-                                        .w_full()
-                                        .h(24.0)
-                                        .px(6.0)
-                                        .center_y()
-                                        .role("button")
-                                        .label(format!("Toggle host {host_name}"))
-                                        .focusable(!disabled)
-                                        .focus_on_press()
-                                        .press_on_return()
-                                        .press_on_down()
-                                        .fill(if selected {
-                                            rgb(222, 222, 222)
-                                        } else {
-                                            t.surface
-                                        })
-                                        .cursor(if disabled {
-                                            rune::Cursor::Default
-                                        } else {
-                                            rune::Cursor::Pointer
-                                        })
-                                        .child(
-                                            text(host_label).font(type_::body()).color(
-                                                if disabled { t.text_muted } else { t.text },
-                                            ),
-                                        )
-                                        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-                                            if disabled {
-                                                return;
-                                            }
-                                            {
-                                                let state = &mut s.pages.billing;
-                                                productivity_ui::multiselect_click_with_enabled(
-                                                    &row_options,
-                                                    &click_enabled,
-                                                    &mut state.selected_hosts,
-                                                    &mut state.host_selection_anchor,
-                                                    &host_name,
-                                                    tx.mods().cmd,
-                                                    tx.mods().shift,
-                                                );
-                                            }
-                                            cancel_pending_query(&mut s.pages.billing);
-                                        })
-                                        .on_drag(
-                                            move |s: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
-                                                if disabled
-                                                    || drag.cancelled()
-                                                    || tx.mods().cmd
-                                                    || tx.mods().shift
-                                                {
-                                                    return;
-                                                }
-                                                {
-                                                    let state = &mut s.pages.billing;
-                                                    productivity_ui::multiselect_drag_with_enabled(
-                                                        &drag_options,
-                                                        &drag_enabled,
-                                                        &mut state.selected_hosts,
-                                                        &mut state.host_selection_anchor,
-                                                        &drag_host,
-                                                        drag.y,
-                                                        24.0,
-                                                    );
-                                                }
-                                                cancel_pending_query(&mut s.pages.billing);
-                                            },
-                                        ),
-                                );
-                            }
-                            col()
-                                .w_full()
-                                .h(90.75)
-                                .px(12.0)
-                                .py(6.0)
-                                .radius(4.0)
-                                .border(1.0, t.border)
-                                .fill(t.surface)
-                                .child(list)
-                        })
-                        .child(
-                            help_text(crate::i18n::tr(&locale, "ui.billing.selectDevices"), t)
-                                .mt(4.0),
-                        ),
+                    el().w(28.0)
+                        .h(ui::CONTROL_HEIGHT)
+                        .center()
+                        .border(1.0, t.border)
+                        .border_sides([1.0, 0.0, 1.0, 1.0], t.border)
+                        .fill(t.surface_muted)
+                        .child(text("$").font(type_::control()).color(t.text_muted)),
                 )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .pb(16.0)
-                        .child(small_heading(
-                            crate::i18n::tr(&locale, "ui.billing.dateRange"),
-                            t,
-                        ))
-                        .child(select_menu_fill_md(
-                            "billing-range-select",
-                            [
-                                crate::i18n::tr(&locale, "common.thisMonth"),
-                                crate::i18n::tr(&locale, "common.last30d"),
-                                crate::i18n::tr(&locale, "common.thisWeek"),
-                                crate::i18n::tr(&locale, "common.last7d"),
-                            ][state.date_range.min(3)],
-                            vec![
-                                (
-                                    "0".into(),
-                                    crate::i18n::tr(&locale, "common.thisMonth").into(),
-                                ),
-                                (
-                                    "1".into(),
-                                    crate::i18n::tr(&locale, "common.last30d").into(),
-                                ),
-                                (
-                                    "2".into(),
-                                    crate::i18n::tr(&locale, "common.thisWeek").into(),
-                                ),
-                                ("3".into(), crate::i18n::tr(&locale, "common.last7d").into()),
-                            ],
-                            state.date_range.min(3).to_string(),
-                            t,
-                            |s: &mut AppState, picked, _tx| {
-                                if let Some(index) = picked.and_then(|id| id.parse::<usize>().ok())
-                                {
-                                    s.pages.billing.date_range = index;
-                                    cancel_pending_query(&mut s.pages.billing);
-                                }
-                            },
-                        )),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .pb(16.0)
-                        .child(small_heading(
-                            crate::i18n::tr(&locale, "ui.billing.hourlyRate"),
-                            t,
-                        ))
-                        .child(
-                            row()
-                                .center_y()
-                                .child(
-                                    el().w(35.77)
-                                        .h(38.0)
-                                        .center()
-                                        .border(1.0, t.border)
-                                        .fill(t.surface_muted)
-                                        .child(text("$").font(type_::body()).color(t.text_muted)),
-                                )
-                                .child(
-                                    number_input_fill(
-                                        "billing-rate",
-                                        &state.default_rate,
-                                        "0.00",
-                                        t,
-                                        |s: &mut AppState| &mut s.pages.billing.default_rate,
-                                    )
-                                    .ml(-1.0),
-                                ),
-                        )
-                        .child(
-                            help_text(crate::i18n::tr(&locale, "ui.billing.defaultRateHelp"), t)
-                                .mt(4.0),
-                        ),
-                ),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .mt(24.0)
-                .child(sync_button(
-                    "billing-calculate",
-                    crate::i18n::tr(&locale, "ui.billing.calculate"),
+                .child(number_input_fill(
+                    "billing-rate",
+                    &state.default_rate,
+                    "0.00",
                     t,
-                    !loading,
-                    |s: &mut AppState, _tx| calculate(s),
-                ))
-                .child(download_button(
-                    "billing-export-csv",
-                    crate::i18n::tr(&locale, "ui.billing.exportCsv"),
-                    !rows.is_empty(),
-                    move |_s, tx| {
-                        save_text_file_localized(
-                            tx,
-                            &export_filename,
-                            "csv",
-                            export_csv.clone(),
-                            &export_locale,
-                        )
-                    },
+                    |s: &mut AppState| &mut s.pages.billing.default_rate,
                 )),
-        );
+        )
+        .child(help_text(crate::i18n::tr(&locale, "ui.billing.defaultRateHelp"), t).mt(4.0));
+
+    page = page.child(
+        row()
+            .w_full()
+            .items_start()
+            .flex_wrap()
+            .gap(16.0)
+            .mt(16.0)
+            .child(hosts_group)
+            .child(date_group)
+            .child(rate_group),
+    );
 
     if loading {
         page = page.child(
             text(crate::i18n::tr(&locale, "common.loading"))
-                .font(type_::body())
+                .font(type_::label())
                 .color(t.text_muted)
-                .mt(12.0),
+                .mt(14.0),
         );
     }
     if !error.is_empty() {
-        page = page.child(alert("danger", error, t));
+        page = page.child(row().w_full().mt(12.0).child(alert("danger", error, t)));
+    }
+    if rows.is_empty() && !loading && !has_error {
+        page = page.child(ui::empty_state(
+            "billing-empty",
+            crate::i18n::tr(&locale, "ui.billing.empty"),
+            None,
+            t,
+        ));
     }
     if !rows.is_empty() && !loading {
-        let mut summary = format!(
-            "{}: {period_label} · {}: {}",
-            crate::i18n::tr(&locale, "ui.billing.period"),
-            crate::i18n::tr(&locale, "ui.billing.total"),
-            billing_duration(&locale, total_duration)
-        );
-        if rate > 0.0 {
-            summary.push_str(&format!(
-                " · {}: {}",
-                crate::i18n::tr(&locale, "ui.billing.estimatedTotal"),
-                format_amount(total_amount)
-            ));
-        }
-        page = page
+        page = page.child(col().w_full().mt(14.0).gap(0.0).child(ui::stat_strip(
+            "billing-summary",
+            t,
+            vec![
+                ui::stat(
+                    crate::i18n::tr(&locale, "ui.billing.period"),
+                    period_label.clone(),
+                    None,
+                    t,
+                ),
+                ui::stat(
+                    crate::i18n::tr(&locale, "ui.billing.total"),
+                    billing_duration(&locale, total_duration),
+                    Some(format!(
+                        "{} {:.2}",
+                        crate::i18n::tr(&locale, "ui.billing.hours"),
+                        total_duration / 3600.0
+                    )),
+                    t,
+                ),
+                ui::stat(
+                    crate::i18n::tr(&locale, "ui.billing.estimatedTotal"),
+                    format_amount(total_amount),
+                    if rate > 0.0 {
+                        Some(format!("${rate:.2} / h"))
+                    } else {
+                        Some("$0.00 / h".into())
+                    },
+                    t,
+                ),
+            ],
+        )));
+
+        let header = row()
+            .w_full()
+            .h(30.0)
+            .center_y()
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(
-                text(summary)
+                text(crate::i18n::tr(&locale, "ui.billing.category"))
                     .font(type_::label())
                     .color(t.text_muted)
-                    .mt(12.0)
-                    .mb(5.0),
+                    .grow(1.0),
             )
-            .child(table_header(
-                &[
-                    (
-                        crate::i18n::tr(&locale, "ui.billing.category"),
-                        470.0,
-                        false,
-                    ),
-                    (crate::i18n::tr(&locale, "ui.billing.hours"), 120.0, true),
-                    (crate::i18n::tr(&locale, "ui.billing.rate"), 120.0, true),
-                    (crate::i18n::tr(&locale, "ui.billing.amount"), 120.0, true),
-                ],
-                t,
-            ));
+            .child(
+                text(crate::i18n::tr(&locale, "ui.billing.hours"))
+                    .font(type_::label())
+                    .color(t.text_muted)
+                    .w(100.0)
+                    .align(rune::Align::End),
+            )
+            .child(
+                text(crate::i18n::tr(&locale, "ui.billing.rate"))
+                    .font(type_::label())
+                    .color(t.text_muted)
+                    .w(130.0)
+                    .align(rune::Align::End),
+            )
+            .child(
+                text(crate::i18n::tr(&locale, "ui.billing.amount"))
+                    .font(type_::label())
+                    .color(t.text_muted)
+                    .w(120.0)
+                    .align(rune::Align::End),
+            );
+        page = page.child(header);
+
         for (index, row_data) in rows.iter().enumerate() {
             let label = row_data.label.clone();
             let hours = format!("{:.2}", row_data.duration / 3600.0);
@@ -846,51 +900,89 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     },
                 )
             } else {
-                el().child(text(rate_text).font(type_::body()).color(t.text).w(90.0))
+                row()
+                    .w(90.0)
+                    .justify_end()
+                    .child(text(rate_text).font(type_::body()).color(t.text_muted))
             };
+            let mut label_row = row().grow(1.0).shrink().min_w(0.0).center_y().gap(6.0);
+            if row_data.depth > 0 {
+                label_row = label_row.child(
+                    text("↳ ".to_string())
+                        .font(type_::body())
+                        .color(t.quiet)
+                        .ml((row_data.depth.saturating_sub(1) * 12) as f32),
+                );
+            }
+            label_row = label_row.child(
+                text(label)
+                    .font(if row_data.depth == 0 {
+                        type_::body()
+                    } else {
+                        type_::body()
+                    })
+                    .color(t.text)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            );
             page = page.child(
                 row()
                     .key(format!("billing-row-{index}"))
                     .w_full()
-                    .h(42.0)
+                    .min_h(40.0)
                     .center_y()
                     .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                    .child(label_row)
                     .child(
-                        row()
-                            .w(470.0)
-                            .center_y()
-                            .gap(4.0)
-                            .child(
-                                el().h(18.0)
-                                    .px(5.0)
-                                    .center()
-                                    .radius(4.0)
-                                    .fill(rgb(108, 117, 125))
-                                    .child(
-                                        text(if row_data.depth > 0 { "↳ " } else { "" })
-                                            .font(type_::label())
-                                            .color(Color::WHITE),
-                                    ),
-                            )
-                            .child(text(label).font(type_::body()).color(t.text)),
+                        text(hours)
+                            .font(type_::body())
+                            .color(t.text)
+                            .w(100.0)
+                            .align(rune::Align::End),
                     )
-                    .child(text(hours).font(type_::body()).color(t.text).w(120.0))
-                    .child(el().w(120.0).center_y().child(rate_cell))
-                    .child(text(amount_text).font(type_::body()).color(t.text).w(120.0)),
+                    .child(row().w(130.0).justify_end().center_y().child(rate_cell))
+                    .child(
+                        text(amount_text)
+                            .font(type_::body())
+                            .color(t.text)
+                            .w(120.0)
+                            .align(rune::Align::End),
+                    ),
             );
         }
         let hours = format!("{:.2}", total_duration / 3600.0);
         let amount = format_amount(total_amount);
-        page = page.child(table_row(
-            "billing-total".into(),
-            &[
-                (crate::i18n::tr(&locale, "ui.billing.total"), 470.0, false),
-                (&hours, 120.0, true),
-                ("—", 120.0, true),
-                (&amount, 120.0, true),
-            ],
-            t,
-        ));
+        page = page.child(
+            row()
+                .key("billing-total")
+                .w_full()
+                .min_h(40.0)
+                .center_y()
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
+                .mt(2.0)
+                .child(
+                    text(crate::i18n::tr(&locale, "ui.billing.total"))
+                        .font(type_::strong())
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(
+                    text(hours)
+                        .font(type_::strong())
+                        .color(t.text)
+                        .w(100.0)
+                        .align(rune::Align::End),
+                )
+                .child(el().w(130.0))
+                .child(
+                    text(amount)
+                        .font(type_::strong())
+                        .color(t.text)
+                        .w(120.0)
+                        .align(rune::Align::End),
+                ),
+        );
     }
     let supported_hosts = host_options
         .iter()
@@ -1291,8 +1383,8 @@ mod tests {
                 duration: 3600.0,
             }],
             total_duration: 3600.0,
-            start: Utc::now(),
-            end: Utc::now(),
+            start: crate::clock::now_utc(),
+            end: crate::clock::now_utc(),
         }
     }
 

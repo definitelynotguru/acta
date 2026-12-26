@@ -12,8 +12,11 @@ use crate::model::{CoreData, Load};
 use crate::pages::timeline::viz::{
     button_dark_px3, categories, category_color, clickable_chip, info_alert,
 };
-use crate::shell::{page_card, page_title};
-use crate::theme::{AwTheme, rgb};
+use crate::shell::page_card;
+use crate::theme::AwTheme;
+#[cfg(test)]
+use crate::theme::rgb;
+use crate::ui;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum TrendGroupBy {
@@ -120,12 +123,17 @@ fn date_key(ts: chrono::DateTime<Utc>, start_of_day: (u32, u32)) -> NaiveDate {
     }
 }
 
-fn format_short_date(date: NaiveDate) -> String {
-    date.format("%b %-d").to_string()
+fn format_short_date(date: NaiveDate, locale: &str) -> String {
+    crate::pages::event_editor_datetime::localized_short_date(date, locale)
 }
 
-fn format_weekday_date(date: NaiveDate) -> String {
-    date.format("%a, %b %-d").to_string()
+fn format_weekday_date(date: NaiveDate, locale: &str) -> String {
+    let weekdays = crate::pages::event_editor_datetime::localized_weekday_names(locale);
+    let weekday = weekdays
+        .get(date.weekday().num_days_from_monday() as usize)
+        .cloned()
+        .unwrap_or_else(|| date.format("%a").to_string());
+    format!("{weekday}, {}", format_short_date(date, locale))
 }
 
 fn day_boundary(date: NaiveDate, start_of_day: (u32, u32)) -> chrono::DateTime<Utc> {
@@ -239,7 +247,7 @@ pub fn refresh_trends(s: &mut AppState) {
         };
         let filter_categories = selected_filter_paths(&cats, selected.as_deref());
         let start_of_day = configured_start_of_day(core);
-        let today = date_key(Utc::now(), start_of_day);
+        let today = date_key(crate::clock::now_utc(), start_of_day);
         let period_days = s.pages.trends.period_days.max(1);
         let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
         let mut dates = Vec::new();
@@ -408,21 +416,7 @@ fn delta_class_color(delta: f64, t: AwTheme) -> Color {
 /// Upstream `seconds_to_duration`: hour/minute/second suffixes come from the
 /// active Vue i18n catalog while the numeric layout remains fixed.
 fn localized_duration(locale: &str, seconds: f64) -> String {
-    let hours = (seconds / 3600.0).floor() as i64;
-    let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
-    let secs = (seconds % 60.0).floor() as i64;
-    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
-    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
-    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
-    let mut parts = Vec::new();
-    if hours > 0 {
-        parts.push(format!("{hours}{hour_unit}"));
-        parts.push(format!("{minutes}{minute_unit}"));
-    } else if minutes > 0 {
-        parts.push(format!("{minutes}{minute_unit}"));
-    }
-    parts.push(format!("{secs}{second_unit}"));
-    parts.join(" ")
+    crate::model::format_duration_compact(seconds, locale)
 }
 
 fn format_delta(locale: &str, current: f64, previous: f64) -> String {
@@ -436,6 +430,27 @@ fn format_delta(locale: &str, current: f64, previous: f64) -> String {
     }
     let pct = delta / previous * 100.0;
     format!("{}{:.0}%", if delta >= 0.0 { "+" } else { "" }, pct)
+}
+
+fn active_time_comparison(locale: &str, vs_previous: &str, current: f64, previous: f64) -> String {
+    if previous <= 0.0 && current > 0.0 {
+        return crate::i18n::tr(locale, "ui.trends.noPriorActivity").to_string();
+    }
+    format!("{vs_previous}: {}", format_delta(locale, current, previous))
+}
+
+fn daily_average_comparison(locale: &str, current: f64, previous: f64) -> String {
+    if previous <= 0.0 && current > 0.0 {
+        return crate::i18n::tr(locale, "ui.trends.noPriorActivity").to_string();
+    }
+    if previous <= 0.0 {
+        return format!("0 {}", crate::i18n::tr(locale, "ui.trends.perDay"));
+    }
+    format!(
+        "{} {}",
+        format_delta(locale, current, previous),
+        crate::i18n::tr(locale, "ui.trends.perDay")
+    )
 }
 
 /// Display-only translation of upstream's install-default category path
@@ -485,49 +500,26 @@ fn select_like(
         .press_on_return()
         .cursor(rune::Cursor::Pointer)
         .w(width)
-        .h(31.0)
-        .px(12.0)
+        .h(32.0)
+        .px(9.0)
         .center_y()
-        .radius(4.0)
-        .fill(Color::WHITE)
-        .border(1.0, rgb(206, 212, 218))
-        .child(text(label).font(type_::label()).color(t.text))
-        .child(spacer())
-        .child(text("⌄").font(type_::label()).color(t.text_muted))
-        .on_press(on_press)
-}
-
-fn stat_card(
-    title: &'static str,
-    value: String,
-    detail: String,
-    detail_color: Color,
-    t: AwTheme,
-) -> El {
-    // Bootstrap row/col cards: fluid equal width, about 120px high, 20px padding, and
-    // a slightly stronger border than the application's generic hairline.
-    col()
-        .grow(1.0)
-        .min_h(120.0)
-        .px(20.0)
-        .py(20.0)
-        .radius(4.0)
+        .gap(6.0)
+        .radius(crate::ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(1.0, rgb(223, 223, 223))
-        .border_layout()
-        .child(text(title).font(type_::label()).color(t.text_muted))
+        .border(1.0, t.border)
+        .hover_fill(t.surface_muted)
+        .focus_ring(2.0, 2.0, t.primary)
         .child(
-            text(value)
-                .font(rune::tok::TextStyle::new(24.0, 600.0).lh(28.8))
-                .color(t.text)
-                .mt(4.0),
+            text(label)
+                .font(type_::control())
+                .color(t.text_muted)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         )
-        .child(
-            text(detail)
-                .font(type_::label())
-                .color(detail_color)
-                .mt(3.0),
-        )
+        .child(icon(&crate::ui::icons::CHEVRON_DOWN, 12.0).color(t.quiet))
+        .on_press(on_press)
 }
 
 fn configured_start_of_week(core: &CoreData) -> u32 {
@@ -554,11 +546,12 @@ fn grouped_buckets(
     days: &[(NaiveDate, PeriodBucket)],
     group_by: TrendGroupBy,
     start_of_week_iso: u32,
+    locale: &str,
 ) -> Vec<(String, PeriodBucket)> {
     if group_by == TrendGroupBy::Day {
         return days
             .iter()
-            .map(|(date, bucket)| (format_short_date(*date), bucket.clone()))
+            .map(|(date, bucket)| (format_short_date(*date, locale), bucket.clone()))
             .collect();
     }
     let mut order = Vec::new();
@@ -583,7 +576,7 @@ fn grouped_buckets(
         .into_iter()
         .map(|start| {
             let bucket = weeks.remove(&start).unwrap_or_default();
-            (format_short_date(start), bucket)
+            (format_short_date(start, locale), bucket)
         })
         .collect()
 }
@@ -600,23 +593,58 @@ fn nice_time_axis(max_value_hours: f64) -> (f64, f64) {
     }
 }
 
+fn trends_empty_chart(width: f32, locale: &str, t: AwTheme) -> El {
+    const H: f32 = 238.0;
+    const TOP: f32 = 24.0;
+    const PLOT_H: f32 = 162.0;
+    const LEFT: f32 = 46.0;
+    const RIGHT: f32 = 8.0;
+    let width = width.max(320.0);
+    let plot_w = (width - LEFT - RIGHT).max(80.0);
+    let mut shape = Shape::new();
+    for i in 0..=3 {
+        let y = (TOP + PLOT_H - PLOT_H * i as f32 / 3.0).round();
+        shape = shape.line(
+            [LEFT, y],
+            [LEFT + plot_w, y],
+            1.0,
+            LineCap::Butt,
+            if i == 0 { t.border } else { t.border_light },
+        );
+    }
+    el().key("trends-barchart")
+        .w(width)
+        .h(H)
+        .child(
+            canvas(shape.view_box(width, H))
+                .size(width, H)
+                .absolute(0.0, 0.0),
+        )
+        .child(
+            text(crate::i18n::tr(locale, "ui.trends.noData"))
+                .font(type_::subtitle())
+                .color(t.text_muted)
+                .w(width)
+                .align(Align::Center)
+                .absolute(0.0, TOP + PLOT_H / 2.0 - 12.0),
+        )
+}
+
 fn stacked_barchart(
     buckets: &[(String, PeriodBucket)],
     width: f32,
     locale: &str,
-    _t: AwTheme,
+    t: AwTheme,
 ) -> El {
-    const H: f32 = 100.0;
-    const TOP: f32 = 10.0;
-    const PLOT_H: f32 = 61.0;
-    const LEFT: f32 = 21.0;
-    let width = width.max(360.0);
-    let plot_w = width - LEFT;
-    if buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
-        return text(crate::i18n::tr(locale, "visualizations.noData"))
-            .font(type_::body())
-            .color(rgb(170, 170, 170))
-            .mt(8.0);
+    const H: f32 = 238.0;
+    const TOP: f32 = 24.0;
+    const PLOT_H: f32 = 162.0;
+    const LEFT: f32 = 46.0;
+    const RIGHT: f32 = 8.0;
+    let width = width.max(320.0);
+    let plot_w = (width - LEFT - RIGHT).max(80.0);
+    if buckets.is_empty() || buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
+        return trends_empty_chart(width, locale, t);
     }
     let max_hours = buckets
         .iter()
@@ -625,18 +653,22 @@ fn stacked_barchart(
         .max(0.25);
     let (axis_max, axis_step) = nice_time_axis(max_hours);
     let horizontal_lines = (axis_max / axis_step).round().max(1.0) as usize;
-    let grid = rgb(229, 229, 229);
-    let axis = rgb(206, 206, 206);
-    let tick_color = rgb(102, 102, 102);
+    let nonzero = buckets.iter().filter(|(_, b)| b.total > 0.0).count();
+    let sparse = nonzero <= 5;
+    let grid = t.border_light;
+    let axis = t.border;
     let mut shape = Shape::new();
 
     let slot = plot_w / buckets.len().max(1) as f32;
-    // Chart.js draws light x-grid lines at every category boundary and horizontal
-    // gridlines across the full plot; the bottom axis is one shade darker.
-    for index in 0..=buckets.len() {
-        let x = LEFT + index as f32 * slot;
-        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 1.0, LineCap::Butt, grid);
-    }
+    let label_style = type_::small();
+    let max_label_w = buckets
+        .iter()
+        .map(|(label, _)| rune::text::measure(label, &[], label_style, None).0)
+        .fold(0.0f32, f32::max);
+    let label_spacing = (max_label_w + 14.0).max(24.0);
+    let label_step = ((label_spacing / slot.max(1.0)).ceil() as usize).max(1);
+    let mut labeled_indices: Vec<usize> = (0..buckets.len()).rev().step_by(label_step).collect();
+    labeled_indices.reverse();
     for i in 0..=horizontal_lines {
         let y = (TOP + PLOT_H - PLOT_H * i as f32 / horizontal_lines as f32).round();
         shape = shape.line(
@@ -647,11 +679,19 @@ fn stacked_barchart(
             if i == 0 { axis } else { grid },
         );
     }
+    for &index in &labeled_indices {
+        let x = (LEFT + (index as f32 + 0.5) * slot).round();
+        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 1.0, LineCap::Butt, grid);
+    }
 
+    let bar_width = (slot * 0.58).clamp(3.0, 38.0);
+    let mut bar_tops: Vec<(usize, f32, f64)> = Vec::new();
     for (index, (_label, bucket)) in buckets.iter().enumerate() {
-        // Chart.js's default categoryPercentage/barPercentage product is 0.72.
-        let x = LEFT + index as f32 * slot + slot * 0.14;
-        let bar_width = slot * 0.72;
+        let x = LEFT + index as f32 * slot + (slot - bar_width) / 2.0;
+        if bucket.total <= 0.0 {
+            shape = shape.rect([x, TOP + PLOT_H - 2.0, bar_width, 2.0], t.quiet.alpha(0.42));
+            continue;
+        }
         let mut y = TOP + PLOT_H;
         let mut parts = bucket.by_category.values().collect::<Vec<_>>();
         parts.sort_by_key(|(path, _, _)| path.join(" > "));
@@ -661,9 +701,14 @@ fn stacked_barchart(
             }
             let h = ((*seconds / 3600.0) / axis_max * PLOT_H as f64) as f32;
             y -= h;
-            shape = shape.rect([x, y, bar_width, h.max(1.0)], *color);
+            shape = shape.rect(
+                [x, y, bar_width, h.max(1.0)],
+                crate::theme::ledger_category_fill(*color, &t),
+            );
         }
+        bar_tops.push((index, y.max(TOP), bucket.total));
     }
+
     let mut root = el().key("trends-barchart").w(width).h(H);
     root = root.child(
         canvas(shape.view_box(width, H))
@@ -683,23 +728,42 @@ fn stacked_barchart(
         root = root.child(
             text(label)
                 .font(type_::small())
-                .color(tick_color)
-                .absolute(0.0, y - 6.0)
-                .w(17.0)
+                .color(t.quiet)
+                .absolute(0.0, y - 8.0)
+                .w(LEFT - 10.0)
                 .align(Align::End),
         );
     }
-    for (index, (label, _)) in buckets.iter().enumerate() {
-        let x = LEFT + index as f32 * slot;
+    let label_w = (max_label_w + 4.0).max(24.0).min(plot_w);
+    for &index in &labeled_indices {
+        let (label, _) = &buckets[index];
+        let center = LEFT + (index as f32 + 0.5) * slot;
         root = root.child(
             text(label.clone())
-                .font(type_::small())
-                .color(tick_color)
-                .absolute(x, TOP + PLOT_H + 8.0)
-                .w(slot)
+                .font(label_style)
+                .color(t.quiet)
+                .absolute(center - label_w / 2.0, TOP + PLOT_H + 10.0)
+                .w(label_w)
                 .truncate()
-                .center(),
+                .align(Align::Center),
         );
+    }
+    if sparse {
+        for (index, bar_top, total) in bar_tops {
+            let center = LEFT + (index as f32 + 0.5) * slot;
+            let label_w = 92.0f32.min(plot_w);
+            root = root.child(
+                text(crate::model::format_duration_compact(total, locale))
+                    .font(type_::label())
+                    .color(t.text)
+                    .absolute(
+                        (center - label_w / 2.0).max(LEFT - 20.0),
+                        (bar_top - 20.0).max(0.0),
+                    )
+                    .w(label_w)
+                    .align(Align::Center),
+            );
+        }
     }
     root
 }
@@ -726,13 +790,17 @@ fn sort_header(
     }
     content = content.child(
         text(label.clone())
-            .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-            .color(t.text),
+            .font(rune::tok::TextStyle::new(11.5, 500.0).lh(16.0))
+            .color(t.quiet),
     );
     if !align_end {
         content = content.child(spacer());
     }
-    content = content.child(icon(glyph, 10.4).color(t.text));
+    content = content.child(icon(glyph, 10.0).color(if state.sort_key == sort {
+        t.primary
+    } else {
+        t.quiet.alpha(0.55)
+    }));
 
     let mut cell = el()
         .key(format!("trends-sort-{key}"))
@@ -741,7 +809,9 @@ fn sort_header(
         .focusable(true)
         .focus_on_press()
         .press_on_return()
-        .cursor(Cursor::Pointer);
+        .cursor(Cursor::Pointer)
+        .radius(crate::ui::RADIUS_CONTROL)
+        .focus_ring(2.0, 2.0, t.primary);
     if let Some(width) = width {
         cell = cell.w(width);
     } else {
@@ -812,15 +882,15 @@ fn trends_table(
     });
     if rows.is_empty() {
         return text(crate::i18n::tr(locale, "ui.trends.noData"))
-            .font(type_::label())
+            .font(type_::subtitle())
             .color(t.text_muted)
-            .mt(8.0);
+            .py(12.0);
     }
-    let mut table = col().key("trends-category-table").w_full().mt(8.0);
+    let mut table = col().key("trends-category-table").w_full().mt(4.0);
     table = table.child(
         row()
             .w_full()
-            .py(4.8)
+            .py(7.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .border_layout()
             .child(sort_header(
@@ -836,7 +906,7 @@ fn trends_table(
                 TrendSortKey::Current,
                 "current",
                 crate::i18n::tr(locale, "ui.trends.tableCurrent").into(),
-                Some(199.72),
+                Some(128.0),
                 true,
                 state,
                 t,
@@ -845,7 +915,7 @@ fn trends_table(
                 TrendSortKey::Previous,
                 "previous",
                 crate::i18n::tr(locale, "ui.trends.tablePrevious").into(),
-                Some(201.05),
+                Some(128.0),
                 true,
                 state,
                 t,
@@ -854,47 +924,62 @@ fn trends_table(
                 TrendSortKey::Delta,
                 "delta",
                 crate::i18n::tr(locale, "ui.trends.tableChange").into(),
-                Some(183.05),
+                Some(112.0),
                 true,
                 state,
                 t,
             )),
     );
-    for (path, _color, cur, prev, delta) in rows {
+    for (path, color, cur, prev, delta) in rows {
         table = table.child(
             row()
                 .w_full()
-                .py(4.8)
+                .min_h(32.0)
+                .py(4.0)
                 .center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .border_layout()
                 .child(
-                    text(category_path_label(locale, &path))
-                        .font(type_::body())
-                        .color(t.text)
+                    row()
                         .grow(1.0)
-                        .truncate(),
+                        .min_w(0.0)
+                        .center_y()
+                        .gap(7.0)
+                        .child(crate::ui::category_swatch(
+                            crate::theme::ledger_category_fill(color, &t),
+                        ))
+                        .child(
+                            text(category_path_label(locale, &path))
+                                .font(type_::body())
+                                .color(t.text)
+                                .grow(1.0)
+                                .truncate(),
+                        ),
                 )
                 .child(
                     text(localized_duration(locale, cur))
-                        .font(type_::body())
+                        .font(type_::figure_small())
                         .color(t.text)
-                        .w(199.72)
+                        .w(128.0)
                         .align(Align::End),
                 )
                 .child(
                     text(localized_duration(locale, prev))
-                        .font(type_::body())
-                        .color(t.text)
-                        .w(201.05)
+                        .font(type_::figure_small())
+                        .color(t.text_muted)
+                        .w(128.0)
                         .align(Align::End),
                 )
                 .child(
-                    text(format_delta(locale, cur, prev))
-                        .font(type_::body())
-                        .color(delta_class_color(delta, t))
-                        .w(183.05)
-                        .align(Align::End),
+                    text(if prev == 0.0 && cur > 0.0 {
+                        crate::i18n::tr(locale, "ui.trends.new").into()
+                    } else {
+                        format_delta(locale, cur, prev)
+                    })
+                    .font(type_::figure_small())
+                    .color(delta_class_color(delta, t))
+                    .w(112.0)
+                    .align(Align::End),
                 ),
         );
     }
@@ -909,12 +994,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         _ => None,
     }) else {
         return page_card("page-trends", t)
-            .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t))
+            .child(ui::page_header(
+                crate::i18n::tr(&locale, "nav.trends"),
+                None,
+                el(),
+                t,
+            ))
             .child(
                 text(crate::i18n::tr(&locale, "common.loading"))
-                    .font(type_::section())
+                    .font(type_::subtitle())
                     .color(t.text_muted)
-                    .mt(20.0),
+                    .mt(18.0),
             );
     };
 
@@ -951,7 +1041,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
     let period_days = state.period_days.max(1);
     let start_of_day = configured_start_of_day(core);
-    let today = date_key(Utc::now(), start_of_day);
+    let today = date_key(crate::clock::now_utc(), start_of_day);
     let expected_key = format!(
         "{}|{}|{}|{}",
         host.clone().unwrap_or_default(),
@@ -981,31 +1071,36 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             PeriodBucket::default(),
         )
     };
-    let grouped = grouped_buckets(&days, state.group_by, configured_start_of_week(core));
+    let grouped = grouped_buckets(
+        &days,
+        state.group_by,
+        configured_start_of_week(core),
+        &locale,
+    );
     let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
     let previous_start = current_start - Duration::days(period_days as i64);
     let previous_end = current_start - Duration::days(1);
     let current_label = format!(
         "{} – {}",
-        format_short_date(current_start),
-        format_short_date(today)
+        format_short_date(current_start, &locale),
+        format_short_date(today, &locale)
     );
     let previous_label = format!(
         "{} – {}",
-        format_short_date(previous_start),
-        format_short_date(previous_end)
+        format_short_date(previous_start, &locale),
+        format_short_date(previous_end, &locale)
     );
     let avg = current.total / period_days as f64;
     let avg_prev = previous.total / period_days as f64;
     let busiest = busiest_day(&days);
 
-    let mut period_buttons = row().center_y().gap(0.0);
+    let mut period_buttons = row().center_y().gap(4.0);
     for (days_value, label) in [
         (7, crate::i18n::tr(&locale, "ui.trends.period7d")),
         (30, crate::i18n::tr(&locale, "ui.trends.period30d")),
         (90, crate::i18n::tr(&locale, "ui.trends.period90d")),
     ] {
-        let button = button_dark_px3(
+        period_buttons = period_buttons.child(button_dark_px3(
             format!("trends-period-{days_value}"),
             label,
             state.period_days == days_value,
@@ -1014,18 +1109,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 s.pages.trends.period_days = days_value;
                 refresh_trends(s);
             },
-        )
-        .w(match days_value {
-            7 => 75.781,
-            30 => 85.266,
-            _ => 85.406,
-        });
-        // Bootstrap button groups overlap adjacent borders by one pixel.
-        period_buttons = period_buttons.child(if days_value == 7 {
-            button
-        } else {
-            el().ml(-1.0).child(button)
-        });
+        ));
     }
     let category_label = if state.category_index == 0 {
         crate::i18n::tr(&locale, "common.all").into()
@@ -1034,31 +1118,27 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .map(|cat| cat.path.join(" > "))
             .unwrap_or_else(|| crate::i18n::tr(&locale, "common.all").into())
     };
-    let category_control = col()
-        .gap(8.0)
+    let category_control = row()
+        .center_y()
+        .gap(6.0)
         .child(
             text(crate::i18n::tr(&locale, "activity.showCategory"))
-                .font(type_::body())
-                .color(t.text),
+                .font(type_::label())
+                .color(t.quiet),
         )
         .child(select_like(
             "trends-category",
             category_label,
-            280.0,
+            200.0,
             t,
             move |s, _| {
                 s.pages.trends.category_menu_open = !s.pages.trends.category_menu_open;
                 s.pages.trends.host_menu_open = false;
             },
         ));
-    let mut header = row()
-        .w_full()
-        .center_y()
-        .gap(8.0)
-        .child(page_title(crate::i18n::tr(&locale, "nav.trends"), t).mr(8.0))
-        .child(period_buttons);
+    let mut controls = row().center_y().gap(10.0).flex_wrap().child(period_buttons);
     if hosts.len() > 1 {
-        header = header.child(clickable_chip(
+        controls = controls.child(clickable_chip(
             "trends-host",
             host.clone()
                 .unwrap_or_else(|| crate::i18n::tr(&locale, "common.all").into()),
@@ -1069,27 +1149,29 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             },
         ));
     }
-    header = header.child(category_control).child(spacer()).child(
-        text(format!(
-            "{} {current_label} {} {previous_label}",
-            crate::i18n::tr(&locale, "ui.trends.comparing"),
-            crate::i18n::tr(&locale, "ui.trends.vs")
-        ))
-        .font(type_::label())
-        .color(t.text_muted)
-        .mb(4.0),
+    controls = controls.child(category_control);
+    let subtitle = format!(
+        "{} {} {} {}",
+        crate::i18n::tr(&locale, "ui.trends.comparing"),
+        current_label,
+        crate::i18n::tr(&locale, "ui.trends.vs"),
+        previous_label
     );
-
-    let mut root = page_card("page-trends", t).child(header);
+    let mut root = page_card("page-trends", t).child(ui::page_header(
+        crate::i18n::tr(&locale, "nav.trends"),
+        Some(subtitle),
+        controls,
+        t,
+    ));
     if state.host_menu_open && hosts.len() > 1 {
         let mut menu = col()
             .key("trends-host-menu")
             .w(220.0)
-            .mt(4.0)
+            .mt(6.0)
             .padding(4.0)
-            .radius(4.0)
-            .fill(Color::WHITE)
-            .border(1.0, rgb(206, 212, 218))
+            .radius(crate::ui::RADIUS_OVERLAY)
+            .fill(t.surface)
+            .border(1.0, t.rule_strong)
             .gap(2.0);
         for option in &hosts {
             let selected_host = option.clone();
@@ -1120,11 +1202,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let mut menu = col()
             .key("trends-category-menu")
             .w(280.0)
-            .mt(4.0)
+            .mt(6.0)
             .padding(4.0)
-            .radius(4.0)
-            .fill(Color::WHITE)
-            .border(1.0, rgb(206, 212, 218))
+            .radius(crate::ui::RADIUS_OVERLAY)
+            .fill(t.surface)
+            .border(1.0, t.rule_strong)
             .gap(2.0)
             .child(button_dark_px3(
                 "trends-category-option-all",
@@ -1170,7 +1252,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             row()
                 .center_y()
                 .gap(8.0)
-                .mt(16.0)
+                .mt(18.0)
                 .child(text("◌").font(type_::body()).color(t.text_muted))
                 .child(
                     text({
@@ -1189,101 +1271,162 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         });
     }
 
+    let vs_previous = crate::i18n::interpolate(
+        crate::i18n::tr(&locale, "ui.trends.vsPrevious"),
+        &[("days", &period_days.to_string())],
+    );
     root = root.child(
-        row()
-            .w_full()
-            .items_start()
-            .gap(30.0)
-            .mt(20.0)
-            .child(stat_card(
-                crate::i18n::tr(&locale, "ui.trends.activeTime"),
-                localized_duration(&locale, current.total),
-                format!(
-                    "{}: {}",
-                    crate::i18n::interpolate(
-                        crate::i18n::tr(&locale, "ui.trends.vsPrevious"),
-                        &[("days", &period_days.to_string())],
+        ui::stat_strip(
+            "trends-stats",
+            t,
+            vec![
+                ui::stat(
+                    crate::i18n::tr(&locale, "ui.trends.activeTime"),
+                    localized_duration(&locale, current.total),
+                    Some(active_time_comparison(
+                        &locale,
+                        &vs_previous,
+                        current.total,
+                        previous.total,
+                    )),
+                    t,
+                ),
+                ui::stat(
+                    crate::i18n::tr(&locale, "ui.trends.dailyAverage"),
+                    localized_duration(&locale, avg),
+                    Some(daily_average_comparison(&locale, avg, avg_prev)),
+                    t,
+                ),
+                ui::stat(
+                    crate::i18n::tr(&locale, "ui.trends.mostActiveDay"),
+                    busiest
+                        .map(|(date, _)| format_weekday_date(date, &locale))
+                        .unwrap_or_else(|| "—".into()),
+                    Some(
+                        busiest
+                            .map(|(_, seconds)| {
+                                format!(
+                                    "{} {}",
+                                    localized_duration(&locale, seconds),
+                                    crate::i18n::tr(&locale, "ui.trends.onThisDay")
+                                )
+                            })
+                            .unwrap_or_default(),
                     ),
-                    format_delta(&locale, current.total, previous.total)
+                    t,
                 ),
-                delta_class_color(current.total - previous.total, t),
-                t,
-            ))
-            .child(stat_card(
-                crate::i18n::tr(&locale, "ui.trends.dailyAverage"),
-                localized_duration(&locale, avg),
-                format!(
-                    "{} {}",
-                    format_delta(&locale, avg, avg_prev),
-                    crate::i18n::tr(&locale, "ui.trends.perDay")
-                ),
-                delta_class_color(avg - avg_prev, t),
-                t,
-            ))
-            .child(stat_card(
-                crate::i18n::tr(&locale, "ui.trends.mostActiveDay"),
-                busiest
-                    .map(|(date, _)| format_weekday_date(date))
-                    .unwrap_or_else(|| "—".into()),
-                busiest
-                    .map(|(_, seconds)| {
-                        format!(
-                            "{} {}",
-                            localized_duration(&locale, seconds),
-                            crate::i18n::tr(&locale, "ui.trends.onThisDay")
-                        )
-                    })
-                    .unwrap_or_default(),
-                t.text_muted,
-                t,
-            )),
+            ],
+        )
+        .mt(6.0),
     );
 
-    root = root.child(
-        row()
-            .w_full()
-            .center_y()
-            .mt(16.0)
-            .gap(16.0)
-            .child(
-                text(if state.group_by == TrendGroupBy::Week {
-                    crate::i18n::tr(&locale, "ui.trends.timePerWeek")
-                } else {
-                    crate::i18n::tr(&locale, "ui.trends.timePerDay")
-                })
-                .font(type_::h5())
-                .color(t.text),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(0.0)
-                    .child(button_dark_px3(
-                        "trends-group-day",
-                        crate::i18n::tr(&locale, "ui.trends.groupByDay"),
-                        state.group_by == TrendGroupBy::Day,
-                        t,
-                        |s, _| {
-                            s.pages.trends.group_by = TrendGroupBy::Day;
-                        },
-                    ))
-                    .child(button_dark_px3(
-                        "trends-group-week",
-                        crate::i18n::tr(&locale, "ui.trends.groupByWeek"),
-                        state.group_by == TrendGroupBy::Week,
-                        t,
-                        |s, _| {
-                            s.pages.trends.group_by = TrendGroupBy::Week;
-                        },
-                    )),
-            ),
-    );
-    let fallback_width = 1090.0;
+    let chart_title = if state.group_by == TrendGroupBy::Week {
+        crate::i18n::tr(&locale, "ui.trends.timePerWeek")
+    } else {
+        crate::i18n::tr(&locale, "ui.trends.timePerDay")
+    };
+    let group_buttons = row()
+        .center_y()
+        .gap(4.0)
+        .child(button_dark_px3(
+            "trends-group-day",
+            crate::i18n::tr(&locale, "ui.trends.groupByDay"),
+            state.group_by == TrendGroupBy::Day,
+            t,
+            |s, _| {
+                s.pages.trends.group_by = TrendGroupBy::Day;
+            },
+        ))
+        .child(button_dark_px3(
+            "trends-group-week",
+            crate::i18n::tr(&locale, "ui.trends.groupByWeek"),
+            state.group_by == TrendGroupBy::Week,
+            t,
+            |s, _| {
+                s.pages.trends.group_by = TrendGroupBy::Week;
+            },
+        ));
+    let chart_caption = if state.group_by == TrendGroupBy::Week {
+        crate::i18n::tr(&locale, "ui.trends.chartCaptionWeek")
+    } else {
+        crate::i18n::tr(&locale, "ui.trends.chartCaptionDay")
+    };
+    let mut chart_section = ui::sheet_section("trends-chart-section", t)
+        .mt(4.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .flex_wrap()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text(chart_title).font(type_::h4()).color(t.text))
+                        .child(
+                            text(chart_caption)
+                                .font(type_::label())
+                                .color(t.quiet)
+                                .wrap(),
+                        ),
+                )
+                .child(group_buttons),
+        );
+    let fallback_width = 900.0;
     let chart_width = if state.chart_width > 10.0 {
         state.chart_width
     } else {
         fallback_width
     };
+    let mut legend_cats = current.by_category.values().collect::<Vec<_>>();
+    legend_cats.sort_by(|a, b| b.2.total_cmp(&a.2));
+    if !legend_cats.is_empty() {
+        let mut legend = row()
+            .w_full()
+            .flex_wrap()
+            .center_y()
+            .gap(16.0)
+            .pt(2.0)
+            .pb(2.0);
+        let total_cats = legend_cats.len();
+        for (path, color, seconds) in legend_cats.into_iter().take(6) {
+            legend = legend.child(
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .child(crate::ui::category_swatch(
+                        crate::theme::ledger_category_fill(*color, &t),
+                    ))
+                    .child(
+                        text(category_path_label(&locale, path))
+                            .font(type_::label())
+                            .color(t.text_muted),
+                    )
+                    .child(
+                        text(crate::model::format_duration_compact(*seconds, &locale))
+                            .font(type_::label())
+                            .color(t.quiet),
+                    ),
+            );
+        }
+        if total_cats > 6 {
+            let count = (total_cats - 6).to_string();
+            legend = legend.child(
+                text(crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "ui.trends.moreCategories"),
+                    &[("count", &count)],
+                ))
+                .font(type_::label())
+                .color(t.quiet),
+            );
+        }
+        chart_section = chart_section.child(legend);
+    }
     let chart_frame = el()
         .key("trends-chart-frame")
         .w_full()
@@ -1293,14 +1436,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 s.pages.trends.chart_width = w;
             }
         });
-    root = root.child(chart_frame);
+    chart_section = chart_section.child(chart_frame);
+    root = root.child(chart_section);
     root = root.child(
-        text(crate::i18n::tr(&locale, "ui.trends.topChanges"))
-            .font(type_::h5())
-            .color(t.text)
-            .mt(24.0),
+        ui::sheet_section("trends-changes-section", t)
+            .gap(4.0)
+            .child(
+                row().w_full().items_baseline().gap(10.0).flex_wrap().child(
+                    text(crate::i18n::tr(&locale, "ui.trends.topChanges"))
+                        .font(type_::h4())
+                        .color(t.text),
+                ),
+            )
+            .child(trends_table(state, &current, &previous, &locale, t)),
     );
-    root = root.child(trends_table(state, &current, &previous, &locale, t));
     root
 }
 
@@ -1397,5 +1546,22 @@ mod tests {
         assert_eq!(category_row_order(&rt), vec!["Beta", "Alpha", "Zed"]);
         assert_eq!(rt.state.pages.trends.sort_key, TrendSortKey::Current);
         assert!(!rt.state.pages.trends.sort_desc);
+    }
+
+    #[test]
+    fn zero_previous_period_uses_clear_stats_copy() {
+        assert_eq!(
+            active_time_comparison("en", "vs previous 7 days", 3600.0, 0.0),
+            "No prior activity"
+        );
+        assert_eq!(
+            daily_average_comparison("en", 600.0, 0.0),
+            "No prior activity"
+        );
+        assert_eq!(daily_average_comparison("en", 0.0, 0.0), "0 per day");
+        assert_eq!(
+            daily_average_comparison("en", 1200.0, 600.0),
+            "+100% per day"
+        );
     }
 }

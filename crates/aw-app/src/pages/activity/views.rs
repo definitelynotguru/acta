@@ -51,17 +51,19 @@ fn default_view(id: &str, name: &str, kinds: &[&str]) -> View {
     }
 }
 
-/// Desktop default views in upstream order and element composition.
+/// Desktop default views: Summary leads with the full-width activity chart and
+/// ranked ledgers, while the remaining upstream views keep their composition.
+/// Persisted user views are loaded verbatim and never rewritten by this list.
 pub fn default_views() -> Vec<View> {
     vec![
         default_view(
             "summary",
             "Summary",
             &[
-                "top_apps",
-                "top_titles",
                 "timeline_barchart",
+                "top_apps",
                 "top_categories",
+                "top_titles",
                 "category_tree",
                 "category_sunburst",
             ],
@@ -268,6 +270,20 @@ pub const VISUALIZATION_TYPES: &[&str] = &[
     "top_bucket_data",
 ];
 
+/// Default view ids keep their stored English names for identity and custom
+/// edits, but the stock names render in the active locale when unmodified.
+pub fn display_view_name(locale: &str, view: &View) -> String {
+    let key = match (view.id.as_str(), view.name.as_str()) {
+        ("summary", "Summary") => Some("activity.viewSummary"),
+        ("window", "Window") => Some("activity.viewWindow"),
+        ("browser", "Browser") => Some("activity.viewBrowser"),
+        ("editor", "Editor") => Some("activity.viewEditor"),
+        _ => None,
+    };
+    key.map(|key| crate::i18n::tr(locale, key).to_string())
+        .unwrap_or_else(|| view.name.clone())
+}
+
 pub fn visualization_title(locale: &str, kind: &str) -> &'static str {
     let key = match kind {
         "top_apps" => "visualizations.topApps",
@@ -296,7 +312,10 @@ pub fn visualization_title(locale: &str, kind: &str) -> &'static str {
 }
 
 pub fn is_large(kind: &str) -> bool {
-    kind == "sunburst_clock" || kind == "vis_timeline"
+    matches!(
+        kind,
+        "sunburst_clock" | "vis_timeline" | "timeline_barchart" | "top_titles"
+    )
 }
 
 pub fn prop_string<'a>(element: &'a ViewElement, key: &str) -> Option<&'a str> {
@@ -323,7 +342,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn desktop_defaults_match_upstream_order_and_composition() {
+    fn desktop_defaults_lead_with_full_width_activity_chart() {
         let views = default_views();
         assert_eq!(
             views
@@ -339,10 +358,10 @@ mod tests {
                 .map(|element| element.kind.as_str())
                 .collect::<Vec<_>>(),
             vec![
-                "top_apps",
-                "top_titles",
                 "timeline_barchart",
+                "top_apps",
                 "top_categories",
+                "top_titles",
                 "category_tree",
                 "category_sunburst"
             ]
@@ -352,6 +371,20 @@ mod tests {
                 .iter()
                 .all(|view| view.elements.iter().all(|element| element.size == Some(3)))
         );
+    }
+
+    #[test]
+    fn stock_view_names_localize_while_custom_names_stay_verbatim() {
+        let views = default_views();
+        assert_eq!(display_view_name("de", &views[0]), "Zusammenfassung");
+        assert_eq!(display_view_name("de", &views[1]), "Fenster");
+        assert_eq!(display_view_name("en", &views[0]), "Summary");
+        let mut custom = views[0].clone();
+        custom.name = "My morning".into();
+        assert_eq!(display_view_name("de", &custom), "My morning");
+        let mut renamed_window = views[1].clone();
+        renamed_window.name = "Work windows".into();
+        assert_eq!(display_view_name("de", &renamed_window), "Work windows");
     }
 
     #[test]

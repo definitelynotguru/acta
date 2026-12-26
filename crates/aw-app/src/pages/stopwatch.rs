@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::theme::{AwTheme, awtype as type_, rgb};
+use crate::theme::{AwTheme, awtype as type_};
 use aw_models::Event;
 use chrono::{DateTime, Duration, Local, Utc};
 use rune::{
@@ -16,7 +16,8 @@ use crate::api::client_for;
 use crate::model::event_seconds;
 use crate::pages::buckets::util;
 use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
-use crate::shell::{page_card, page_title, section_title};
+use crate::shell::{page_card, section_title};
+use crate::ui;
 
 #[path = "stopwatch/productivity_ui.rs"]
 mod productivity_ui;
@@ -331,7 +332,7 @@ pub(crate) fn request_stop_action(s: &mut AppState, event: Event) {
     stopped
         .data
         .insert("running".into(), serde_json::Value::Bool(false));
-    stopped.duration = Utc::now() - event.timestamp;
+    stopped.duration = crate::clock::now_utc() - event.timestamp;
     s.pages.stopwatch.action_loader.request(
         (s.server_url.clone(), stopped),
         |(server_url, stopped)| {
@@ -565,7 +566,7 @@ fn start_timer(server_url: &str, label: String) -> Result<(), String> {
         .as_object()
         .cloned()
         .unwrap_or_default();
-    let event = Event::new(Utc::now(), chrono::Duration::zero(), data);
+    let event = Event::new(crate::clock::now_utc(), chrono::Duration::zero(), data);
     client_for(server_url)?
         .heartbeat(BUCKET_ID, &event, 1.0)
         .map_err(|err| err.to_string())
@@ -631,7 +632,7 @@ fn lock_ticks(
 /// no-op when the text is unchanged, so stopped rows cost nothing most
 /// seconds and only running rows repaint once a second.
 fn tick_once(map: &Arc<Mutex<BTreeMap<i64, TickEntry>>>) {
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let entries = lock_ticks(map);
     for entry in entries.values() {
         let text = time_text(
@@ -651,7 +652,7 @@ fn tick_once(map: &Arc<Mutex<BTreeMap<i64, TickEntry>>>) {
 /// Running or stopped, every row ticks, because upstream re-renders every
 /// entry on each `now` tick and `friendlytime` ages with the clock too.
 fn sync_ticks(state: &State, events: &[Event], locale: &str) {
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let mut entries = lock_ticks(&state.tick_entries);
     let current = events
         .iter()
@@ -855,7 +856,7 @@ fn start_edit_mutation(
 }
 
 fn large_label_input(edit: &TextEdit, placeholder: &'static str, t: AwTheme) -> El {
-    text_input(edit, rune::tok::TextStyle::new(20.0, 400.0).lh(30.0))
+    text_input(edit, rune::tok::TextStyle::new(16.0, 400.0).lh(24.0))
         .color(t.text)
         .key("stopwatch-label-input")
         .role("textbox")
@@ -865,40 +866,40 @@ fn large_label_input(edit: &TextEdit, placeholder: &'static str, t: AwTheme) -> 
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .h(48.0)
-        .px(16.0)
+        .h(44.0)
+        .px(12.0)
         .py(8.0)
         .fill(t.surface)
         .border(1.0, t.border)
-        .radius(4.8)
+        .radius(ui::RADIUS_CONTROL)
+        .focus_ring(2.0, 2.0, t.primary)
         .on_edit(|s: &mut AppState| &mut s.pages.stopwatch.label)
 }
 
-fn large_start_button(label: impl Into<String>, fill: Color) -> El {
+fn large_start_button(label: impl Into<String>, fill: Color, t: AwTheme) -> El {
     let label = label.into();
+    let _ = fill;
     el().key("stopwatch-start")
         .role("button")
         .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(48.0)
-        .px(16.0)
+        .h(44.0)
+        .px(14.0)
         .center()
-        .radius(4.8)
-        .fill(fill)
-        .hover_fill(rgb(33, 136, 56))
-        .border(1.0, fill)
+        .radius(ui::RADIUS_CONTROL)
+        .fill(t.primary)
+        .hover_fill(t.primary.alpha(0.9))
+        .press_fill(t.primary.alpha(0.82))
+        .border(1.0, t.primary)
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
         .child(
             row()
                 .center_y()
-                .child(icon(&PLAY_ICON, 16.0).color(Color::WHITE))
-                .child(el().w(10.0))
-                .child(
-                    text(label)
-                        .font(rune::tok::TextStyle::new(20.0, 400.0).lh(30.0))
-                        .color(Color::WHITE),
-                ),
+                .gap(8.0)
+                .child(icon(&PLAY_ICON, 13.0).color(t.on_selection))
+                .child(text(label).font(type_::control()).color(t.on_selection)),
         )
         .focus_on_press()
         .press_on_return()
@@ -909,7 +910,6 @@ fn small_outline_icon_button(
     key: String,
     label: String,
     glyph: &'static Icon,
-    color: Color,
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
@@ -918,19 +918,22 @@ fn small_outline_icon_button(
         .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .h(31.0)
+        .h(28.0)
         .px(8.0)
         .center()
-        .radius(3.2)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(1.0, color)
+        .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
+        .border(1.0, t.border)
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
         .child(
             row()
                 .center_y()
-                .child(icon(glyph, 16.0).color(color))
-                .child(el().w(4.0))
-                .child(text(label).font(type_::label()).color(color)),
+                .gap(5.0)
+                .child(icon(glyph, 12.0).color(t.text_muted))
+                .child(text(label).font(type_::tab()).color(t.text_muted)),
         )
         .focus_on_press()
         .press_on_return()
@@ -966,7 +969,6 @@ fn timer_row(
             format!("stop-{event_id}"),
             crate::i18n::tr(locale, "ui.stopwatchEntry.stop").to_string(),
             &STOP_ICON,
-            t.primary,
             t,
             move |s: &mut AppState, _tx: &mut Tx| {
                 request_stop_action(s, event_for_stop.clone());
@@ -977,7 +979,6 @@ fn timer_row(
             format!("restart-{event_id}"),
             crate::i18n::tr(locale, "ui.stopwatchEntry.startNew").to_string(),
             &PLAY_ICON,
-            t.primary,
             t,
             move |s: &mut AppState, _tx: &mut Tx| {
                 // Upstream passes `e.data.label` raw: an unlabeled timer
@@ -998,9 +999,9 @@ fn timer_row(
         .w_full()
         .center_y()
         .py(8.0)
-        .px(12.0)
+        .px(8.0)
         .hover_fill(t.surface_muted)
-        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(238, 238, 238))
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
         .child(
             row()
                 .grow(1.0)
@@ -1010,16 +1011,13 @@ fn timer_row(
                 .mr(8.0)
                 .child(
                     text(label)
-                        .font(rune::tok::TextStyle {
-                            weight: 700.0,
-                            ..type_::body()
-                        })
+                        .font(type_::strong())
                         .color(t.text)
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(text(" | ").font(type_::body()).color(t.text_muted))
+                .child(text(" | ").font(type_::body()).color(t.quiet))
                 .child(time_el.shrink().min_w(0.0).truncate()),
         )
         .child(
@@ -1031,7 +1029,6 @@ fn timer_row(
                     format!("edit-{event_id}"),
                     crate::i18n::tr(locale, "ui.stopwatchEntry.edit").to_string(),
                     &EDIT_ICON,
-                    rgb(52, 58, 64),
                     t,
                     move |s: &mut AppState, _tx: &mut Tx| load_event_draft(s, event_id),
                 )),
@@ -1087,17 +1084,10 @@ fn sw_data_editor(
             .size(16.0, 16.0)
             .radius(4.0)
             .fill(if checked { t.primary } else { t.surface })
-            .border(
-                1.0,
-                if checked {
-                    t.primary
-                } else {
-                    rgb(173, 181, 189)
-                },
-            )
+            .border(1.0, if checked { t.primary } else { t.border })
             .center()
             .child(if checked {
-                text("✓").font(type_::label()).color(Color::WHITE)
+                text("✓").font(type_::label()).color(t.on_selection)
             } else {
                 text("").font(type_::label())
             });
@@ -1175,12 +1165,12 @@ fn editor_modal(
             .px(12.0)
             .py(8.0)
             .radius(4.0)
-            .fill(rgb(248, 215, 218))
-            .border(1.0, rgb(245, 194, 199))
+            .fill(t.danger.alpha(0.10))
+            .border(1.0, t.danger.alpha(0.35))
             .child(
                 text(err.clone())
                     .font(type_::body())
-                    .color(rgb(114, 28, 36))
+                    .color(t.danger)
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0),
@@ -1190,6 +1180,7 @@ fn editor_modal(
                 "stopwatch-event-refresh",
                 crate::i18n::tr(locale, "activity.refresh"),
                 !busy,
+                t,
                 |s, _tx| {
                     let Some(event_id) =
                         s.pages.stopwatch.edit.as_ref().map(|draft| draft.event_id)
@@ -1303,9 +1294,8 @@ fn editor_modal(
             "stopwatch-event-delete",
             crate::i18n::tr(locale, "common.delete"),
             &crate::pages::event_editor::TRASH_ICON,
-            t.danger,
-            rgb(200, 35, 51),
             !busy,
+            t,
             |s, _tx| {
                 if s.pages.stopwatch.edit_busy {
                     return;
@@ -1332,9 +1322,8 @@ fn editor_modal(
                         "stopwatch-event-cancel",
                         crate::i18n::tr(locale, "common.cancel"),
                         &crate::pages::event_editor::TIMES_ICON,
-                        t.text_muted,
-                        rgb(90, 98, 104),
                         !busy,
+                        t,
                         |s, _tx| {
                             if s.pages.stopwatch.edit_busy {
                                 return;
@@ -1349,9 +1338,8 @@ fn editor_modal(
                     "stopwatch-event-save",
                     crate::i18n::tr(locale, "common.save"),
                     &crate::pages::event_editor::SAVE_ICON,
-                    t.primary,
-                    rgb(0, 105, 217),
                     !busy,
+                    t,
                     |s, _tx| {
                         if s.pages.stopwatch.edit_busy {
                             return;
@@ -1407,8 +1395,7 @@ fn editor_modal(
     if let Some(close) = close {
         header = header.child(spacer()).child(close);
     }
-    let mut dialog = col()
-        .key("stopwatch-editor-dialog")
+    let mut dialog = ui::modal_motion(col().key("stopwatch-editor-dialog"))
         .modal(true, |s: &mut AppState| {
             if !s.pages.stopwatch.edit_busy {
                 s.pages.stopwatch.edit = None;
@@ -1432,29 +1419,26 @@ fn editor_modal(
             .child(buttons);
     }
 
-    let mut scrim = el()
-        .key("stopwatch-editor-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.5,
-        })
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(8.0)
-                .justify_center()
-                .items_center()
-                .child(dialog),
-        );
+    let mut scrim = ui::modal_scrim_motion(
+        el().key("stopwatch-editor-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .child(
+        row()
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .justify_center()
+            .items_center()
+            .child(dialog),
+    );
     if let Some(picker) = picker {
         scrim = scrim.child(event_editor_datetime::datetime_popup(
             "stopwatch-edit",
             picker,
             false,
+            t,
             editor_datetime_action,
         ));
     }
@@ -1535,32 +1519,36 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     )
     .on_submit(|s: &mut AppState, _tx: &mut Tx| start_from_input(s));
 
+    let about = icon(&ui::icons::INFO, 16.0)
+        .color(t.quiet)
+        .role("button")
+        .label(crate::i18n::tr(&locale, "stopwatch.aboutTitle"))
+        .help(crate::i18n::tr(&locale, "stopwatch.aboutBody"))
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .focus_ring(2.0, 2.0, t.primary);
     let mut page = page_card("page-stopwatch", t)
-        .child(
-            row()
-                .center_y()
-                .gap(7.0)
-                .child(page_title(crate::i18n::tr(&locale, "stopwatch.title"), t))
-                .child(
-                    icon(&QUESTION_CIRCLE_ICON, 16.0)
-                        .color(t.text_muted)
-                        .role("button")
-                        .label(crate::i18n::tr(&locale, "stopwatch.aboutTitle"))
-                        .help(crate::i18n::tr(&locale, "stopwatch.aboutBody")),
-                ),
-        )
+        .gap(0.0)
+        .child(ui::page_header(
+            crate::i18n::tr(&locale, "stopwatch.title"),
+            None,
+            about,
+            t,
+        ))
         .child(
             row()
                 .w_full()
-                .mt(16.0)
+                .mt(14.0)
                 .center_y()
+                .gap(8.0)
                 .child(label_input)
                 .child(large_start_button(
                     crate::i18n::tr(&locale, "stopwatch.start"),
-                    t.success,
+                    t.primary,
+                    t,
                 )),
-        )
-        .child(crate::shell::divider(t).mt(16.0).mb(16.0));
+        );
 
     if !error.is_empty() {
         page = page.child(alert("danger", error, t)).child(outline_button(
@@ -1580,7 +1568,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .color(t.text_muted),
         );
     } else {
-        page = page.child(section_title(crate::i18n::tr(&locale, "stopwatch.running"), t).mt(6.0));
+        page = page.child(section_title(crate::i18n::tr(&locale, "stopwatch.running"), t).mt(20.0));
         if running.is_empty() {
             page = page.child(
                 text(crate::i18n::tr(&locale, "stopwatch.noRunning"))
@@ -1589,7 +1577,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .mt(6.0),
             );
         } else {
-            let now = Utc::now();
+            let now = crate::clock::now_utc();
             for event in running {
                 let live = live_for(state, event.id);
                 page = page.child(timer_row(event, now, live, &locale, t));
@@ -1616,7 +1604,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .mb(4.0),
             );
             let mut grouped: BTreeMap<String, Vec<Event>> = BTreeMap::new();
-            let now = Utc::now();
+            let now = crate::clock::now_utc();
             for event in stopped {
                 grouped
                     .entry(
@@ -1630,7 +1618,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .push(event);
             }
             for (date, day_events) in grouped.iter().rev() {
-                page = page.child(text(date).font(type_::h5()).color(t.text).mt(12.0).mb(4.0));
+                page = page.child(
+                    text(date)
+                        .font(type_::label())
+                        .color(t.quiet)
+                        .mt(12.0)
+                        .mb(4.0),
+                );
                 for event in day_events {
                     let live = live_for(state, event.id);
                     page = page.child(timer_row(event.clone(), now, live, &locale, t));
@@ -1706,8 +1700,8 @@ mod tests {
 
     #[test]
     fn running_time_text_counts_up_from_timestamp() {
-        let started = Utc::now() - chrono::Duration::seconds(75);
-        let now = Utc::now();
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(75);
+        let now = crate::clock::now_utc();
         let text = time_text("en", true, started, 0.0, now);
         assert!(
             text.starts_with("Running for 1m 1"),
@@ -1718,8 +1712,8 @@ mod tests {
 
     #[test]
     fn stopped_time_text_uses_stored_duration() {
-        let started = Utc::now() - chrono::Duration::hours(2);
-        let now = Utc::now();
+        let started = crate::clock::now_utc() - chrono::Duration::hours(2);
+        let now = crate::clock::now_utc();
         let text = time_text("en", false, started, 90.0, now);
         assert!(
             text.starts_with("Started ") && text.ends_with("(1m 30s)"),
@@ -1729,8 +1723,8 @@ mod tests {
 
     #[test]
     fn time_text_uses_upstream_locale_catalog() {
-        let started = Utc::now() - chrono::Duration::seconds(75);
-        let now = Utc::now();
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(75);
+        let now = crate::clock::now_utc();
         let text = time_text("es", true, started, 0.0, now);
         assert!(
             text.starts_with("En ejecución durante "),
@@ -1744,11 +1738,11 @@ mod tests {
 
     #[test]
     fn tick_once_rewrites_running_text_and_leaves_stopped_alone() {
-        let started = Utc::now() - chrono::Duration::seconds(3);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(3);
         let state = State::default();
         let events = vec![
             running_event(1, started),
-            stopped_event(2, Utc::now() - chrono::Duration::hours(3), 5),
+            stopped_event(2, crate::clock::now_utc() - chrono::Duration::hours(3), 5),
         ];
         sync_ticks(&state, &events, "en");
         tick_once(&state.tick_entries);
@@ -1768,7 +1762,7 @@ mod tests {
     #[test]
     fn sync_ticks_prunes_removed_events_and_keeps_live_identity() {
         let state = State::default();
-        let started = Utc::now() - chrono::Duration::seconds(3);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(3);
         let events = vec![running_event(1, started), stopped_event(2, started, 5)];
         sync_ticks(&state, &events, "en");
         let first_live = lock_ticks(&state.tick_entries)
@@ -1792,7 +1786,7 @@ mod tests {
     #[test]
     fn sync_ticks_refreshes_timestamp_after_edit() {
         let state = State::default();
-        let started = Utc::now() - chrono::Duration::seconds(3);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(3);
         sync_ticks(&state, &[running_event(1, started)], "en");
         let edited_start = started - chrono::Duration::minutes(10);
         sync_ticks(&state, &[running_event(1, edited_start)], "en");
@@ -1888,7 +1882,7 @@ mod tests {
     fn prefetched_event_opens_editor_immediately() {
         let mut app = AppState::new("http://server".into());
         let mut event = Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(4),
             json!({"running": false, "label": "cached"})
                 .as_object()
@@ -1987,6 +1981,7 @@ mod tests {
                 "stopwatch-edit",
                 picker,
                 false,
+                crate::theme::theme(false),
                 editor_datetime_action,
             ));
         }
@@ -2091,7 +2086,7 @@ mod tests {
         let mut app = AppState::new("http://server".into());
         *app.pages.stopwatch.error.borrow_mut() = "old".into();
         app.pages.stopwatch.refreshing.set(false);
-        let event = running_event(5, Utc::now() - chrono::Duration::seconds(20));
+        let event = running_event(5, crate::clock::now_utc() - chrono::Duration::seconds(20));
 
         request_stop_action(&mut app, event);
 
@@ -2103,7 +2098,7 @@ mod tests {
     #[test]
     fn stop_action_success_patches_row_before_followup_refresh() {
         let state = State::default();
-        let started = Utc::now() - chrono::Duration::seconds(20);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(20);
         let event = running_event(5, started);
         state.events.borrow_mut().push(event.clone());
         state.event_cache.borrow_mut().insert(5, event.clone());
@@ -2183,7 +2178,7 @@ mod tests {
         state.edit_loading = true;
         state.edit_loading_id = Some(12);
         let mut event = Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(4),
             serde_json::Map::new(),
         );
@@ -2200,7 +2195,7 @@ mod tests {
     fn mutation_success_optimistically_updates_visible_events() {
         let state = State::default();
         let mut old = Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(4),
             json!({"running": false, "label": "old"})
                 .as_object()

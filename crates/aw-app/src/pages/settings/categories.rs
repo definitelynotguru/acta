@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::pages::activity::tree::{CIRCLE_ICON, MINUS_SQUARE_ICON, PLUS_SQUARE_ICON};
 use crate::theme::{AwTheme, rgb};
+use crate::ui;
 
 /// The synchronous inputs of one settings write, echoed back by its worker so
 /// central polling can discard an answer that no longer belongs to the newest
@@ -887,7 +888,6 @@ fn regex_actions_below(regex: &str) -> bool {
         if x + space + width <= COLUMN_WIDTH {
             x += space + width;
         } else if width > COLUMN_WIDTH {
-            x = 0.0;
             while width > COLUMN_WIDTH {
                 width -= (COLUMN_WIDTH / MONO_CHAR_WIDTH).floor() * MONO_CHAR_WIDTH;
             }
@@ -1096,8 +1096,6 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
         .unwrap_or_else(|| "default".into());
     let extras: std::collections::HashSet<String> = active_ids.iter().skip(1).cloned().collect();
     let open = editor.set_select_open;
-    let mut bold_label = type_::form_label();
-    bold_label.weight = 700.0;
     let mut small_bold = type_::small();
     small_bold.weight = 700.0;
 
@@ -1110,19 +1108,21 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
             .press_on_return()
             .cursor(Cursor::Pointer)
             .w_full()
-            .h(31.0)
-            .px(10.0)
+            .h(32.0)
+            .px(8.0)
             .center_y()
-            .radius(4.0)
+            .radius(2.0)
             .fill(t.surface)
             .border(1.0, t.border)
+            .focus_ring(2.0, 2.0, t.primary)
+            .hover_fill(t.surface_muted)
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .justify_between()
-                    .child(text(active_id.clone()).font(type_::label()).color(t.text))
-                    .child(text("⌄").font(type_::label()).color(t.text_muted)),
+                    .child(text(active_id.clone()).font(type_::control()).color(t.text))
+                    .child(icon(&ui::icons::CHEVRON_DOWN, 12.0).color(t.quiet)),
             )
             .on_press(move |s: &mut AppState, _tx: &mut Tx| {
                 let editor = &mut s.pages.category_builder.editor;
@@ -1132,7 +1132,7 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
     if open {
         let mut list = col()
             .w_full()
-            .radius(4.0)
+            .radius(2.0)
             .fill(t.surface)
             .border(1.0, t.border)
             .mt(2.0);
@@ -1143,8 +1143,9 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
                 el().key(format!("category-set-option-{index}"))
                     .cursor(Cursor::Pointer)
                     .w_full()
-                    .px(10.0)
-                    .py(5.0)
+                    .h(28.0)
+                    .px(8.0)
+                    .py(4.0)
                     .fill(if selected {
                         t.primary_soft
                     } else {
@@ -1181,17 +1182,17 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
                 &locale,
                 "settings.categorization.categorySet",
             ))
-            .font(bold_label)
-            .color(t.text),
+            .font(type_::label())
+            .color(t.text_muted),
         )
         .child(select)
         .child(word_button(
             "category-set-new".into(),
             crate::i18n::tr(&locale, "settings.categorization.newSet"),
             t.surface,
-            t.primary,
-            t.primary,
-            t.primary_soft,
+            t.border,
+            t.text_muted,
+            t.surface_muted,
             |s: &mut AppState, _tx: &mut Tx| {
                 let editor = &mut s.pages.category_builder.editor;
                 editor.create_set_name = TextEdit::new("");
@@ -1205,7 +1206,7 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
             t.surface,
             t.danger,
             t.danger,
-            rgb(248, 215, 218),
+            t.danger.alpha(0.10),
             move |s: &mut AppState, _tx: &mut Tx| {
                 s.pages.category_builder.editor.delete_set_confirm = true;
             },
@@ -1215,10 +1216,12 @@ pub(crate) fn category_set_panel(s: &AppState, t: AwTheme) -> El {
     let mut root = col()
         .key("category-set-panel")
         .w_full()
-        .gap(5.0)
-        .padding(16.0)
-        .radius(4.0)
+        .gap(8.0)
+        .px(12.0)
+        .py(10.0)
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface_muted)
+        .border(1.0, t.border_light)
         .child(controls);
     if sets.len() > 1 {
         root = root.child(
@@ -1404,14 +1407,10 @@ fn random_picker_color() -> String {
     format!("#{:06x}", value)
 }
 
-fn compact_swatch(hex: &str, selected: bool, key_prefix: &'static str) -> El {
+fn compact_swatch(hex: &str, selected: bool, key_prefix: &'static str, t: AwTheme) -> El {
     let hex = hex.to_string();
     let pressed_hex = hex.clone();
-    let dot_color = if hex == "#FFFFFF" {
-        rgb(0, 0, 0)
-    } else {
-        rgb(255, 255, 255)
-    };
+    let dot_color = crate::theme::ink_on(swatch_color(&hex));
     let mut swatch = el()
         .key(format!("{key_prefix}-color-swatch-{hex}"))
         .role("option")
@@ -1428,7 +1427,7 @@ fn compact_swatch(hex: &str, selected: bool, key_prefix: &'static str) -> El {
             editor.edit_color_picker_open = false;
         });
     if hex == "#FFFFFF" {
-        swatch = swatch.border(1.0, rgb(221, 221, 221));
+        swatch = swatch.border(1.0, t.border);
     }
     if selected {
         swatch = swatch.child(el().size(5.0, 5.0).radius(3.0).fill(dot_color));
@@ -1444,34 +1443,26 @@ fn bootstrap_input_group(
 ) -> El {
     let key = key.into();
     let label = label.into();
-    let dark = t.background.r < 0.05;
-    let prepend_fill = if dark {
-        t.surface_muted
-    } else {
-        rgb(233, 236, 239)
-    };
-    let prepend_text = if dark { t.text } else { rgb(73, 80, 87) };
-    let border = if dark { t.border } else { rgb(206, 212, 218) };
     row()
         .key(key.clone())
         .w_full()
-        .h(38.0)
+        .h(32.0)
         .center_y()
         .child(
             el().key(format!("{key}-prepend"))
-                .h(38.0)
-                .px(12.0)
+                .h(32.0)
+                .px(10.0)
                 .center()
-                .fill(prepend_fill)
-                .corners([4.0, 0.0, 0.0, 4.0])
-                .border(1.0, border)
-                .child(text(label).font(type_::body()).color(prepend_text)),
+                .fill(t.surface_muted)
+                .corners([2.0, 0.0, 0.0, 2.0])
+                .border(1.0, t.border)
+                .child(text(label).font(type_::label()).color(t.text_muted)),
         )
         .child(
             el().key(format!("{key}-control"))
                 .grow(1.0)
                 .shrink()
-                .h(38.0)
+                .h(32.0)
                 .ml(-1.0)
                 .child(control),
         )
@@ -1491,7 +1482,7 @@ fn modal_input_group_text_field_inner(
 ) -> El {
     let key = key.into();
     let label = label.into();
-    let mut input = text_input(edit, type_::body())
+    let mut input = text_input(edit, type_::control())
         .color(t.text)
         .key(format!("{key}-input"))
         .label(label.clone())
@@ -1523,23 +1514,17 @@ fn modal_input_group_text_field_inner(
     let border = match validation_state {
         Some(true) => t.success,
         Some(false) => t.danger,
-        None => {
-            if t.background.r < 0.05 {
-                t.border
-            } else {
-                rgb(206, 212, 218)
-            }
-        }
+        None => t.border,
     };
     let control = el()
         .key(format!("{key}-control-box"))
         .w_full()
-        .h(38.0)
-        .corners([0.0, 4.0, 4.0, 0.0])
+        .h(32.0)
+        .corners([0.0, 2.0, 2.0, 0.0])
         .border(1.0, border)
         .fill(t.surface)
-        .px(12.0)
-        .py(6.0)
+        .px(8.0)
+        .py(4.0)
         .child(input);
     bootstrap_input_group(key, label, control, t)
 }
@@ -1576,10 +1561,10 @@ pub(crate) fn category_edit_modal(
     let tr = |key: &'static str| crate::i18n::tr(&locale, key);
     let mut select_kit = kit.clone();
     let mut select_button_sizes = ButtonMetrics::kit(&select_kit);
-    select_button_sizes.large.height = 38.0;
+    select_button_sizes.large.height = 32.0;
     select_kit.metrics.button = Some(select_button_sizes);
-    select_kit.radius.md = 4.0;
-    select_kit.ty.ui_compact = type_::body();
+    select_kit.radius.md = 2.0;
+    select_kit.ty.ui_compact = type_::control();
     let editor = &s.pages.category_builder.editor;
     let modal_classes = editor.visible_classes(s);
     let mut parent_options = vec![SelectOption::new("[]", tr("ui.categoryEditor.none"))];
@@ -1838,15 +1823,15 @@ pub(crate) fn category_edit_modal(
         let mut input_group = el()
             .key(format!("{key_prefix}-color-input-group"))
             .w_full()
-            .h(38.0)
+            .h(32.0)
             .child(
                 row()
                     .w_full()
                     .center_y()
                     .child(
                         el().grow(1.0)
-                            .h(38.0)
-                            .border(1.0, rgb(170, 170, 170))
+                            .h(32.0)
+                            .border(1.0, t.border)
                             .px(7.0)
                             .py(3.0)
                             .child(input),
@@ -1858,12 +1843,12 @@ pub(crate) fn category_edit_modal(
                             .focusable(true)
                             .focus_on_press()
                             .press_on_return()
-                            .w(38.0)
-                            .h(38.0)
+                            .w(32.0)
+                            .h(32.0)
                             .center()
-                            .border(1.0, rgb(170, 170, 170))
+                            .border(1.0, t.border)
                             .cursor(Cursor::Pointer)
-                            .child(el().size(22.0, 22.0).radius(11.0).fill(current_color))
+                            .child(el().size(20.0, 20.0).radius(10.0).fill(current_color))
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
                                 let editor = &mut s.pages.category_builder.editor;
                                 editor.edit_color_picker_open = !editor.edit_color_picker_open;
@@ -1876,10 +1861,10 @@ pub(crate) fn category_edit_modal(
                             .focusable(true)
                             .focus_on_press()
                             .press_on_return()
-                            .w(34.0)
-                            .h(38.0)
+                            .w(32.0)
+                            .h(32.0)
                             .center()
-                            .border(1.0, rgb(170, 170, 170))
+                            .border(1.0, t.border)
                             .cursor(Cursor::Pointer)
                             .child(text("⟳").font(type_::body()).color(t.text))
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -1899,7 +1884,7 @@ pub(crate) fn category_edit_modal(
             let selected_hex = editor.edit_color.text.to_uppercase();
             let mut swatches = row().w_full().flex_wrap().gap(5.0);
             for hex in COMPACT_PICKER_COLORS {
-                swatches = swatches.child(compact_swatch(hex, *hex == selected_hex, key_prefix));
+                swatches = swatches.child(compact_swatch(hex, *hex == selected_hex, key_prefix, t));
             }
             input_group = input_group.child(
                 el().key(format!("{key_prefix}-color-picker-anchor"))
@@ -1914,7 +1899,7 @@ pub(crate) fn category_edit_modal(
                             .pl(5.0)
                             .pb(5.0)
                             .radius(2.0)
-                            .fill(rgb(255, 255, 255))
+                            .fill(t.surface)
                             .shadow(
                                 2.0,
                                 10.0,
@@ -1985,6 +1970,7 @@ pub(crate) fn category_edit_modal(
             format!("{key_prefix}-remove-created"),
             format!("{key_prefix}-remove-icon"),
             tr("ui.categoryEditor.remove"),
+            t,
             move |s: &mut AppState, _tx: &mut Tx| remove(s),
         ));
 
@@ -2006,6 +1992,7 @@ pub(crate) fn category_edit_modal(
         .child(secondary_modal_button(
             format!("{key_prefix}-cancel"),
             "Cancel",
+            t,
             move |s: &mut AppState, _tx: &mut Tx| cancel(s),
         ))
         .child(primary_modal_button(
@@ -2257,7 +2244,7 @@ pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
                 crate::i18n::tr(&locale, "settings.categorization.createSet"),
                 t.primary,
                 t.primary,
-                Color::WHITE,
+                t.on_selection,
                 t.primary,
                 |s: &mut AppState, _tx: &mut Tx| submit_create_category_set(s),
             ),
@@ -2302,7 +2289,7 @@ pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
                 "Delete",
                 t.danger,
                 t.danger,
-                Color::WHITE,
+                t.on_selection,
                 t.danger,
                 |s: &mut AppState, _tx: &mut Tx| confirm_delete_category_set(s),
             ),
@@ -2339,7 +2326,7 @@ pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
                 "Switch",
                 t.primary,
                 t.primary,
-                Color::WHITE,
+                t.on_selection,
                 t.primary,
                 |s: &mut AppState, _tx: &mut Tx| confirm_switch_category_set(s),
             ),
@@ -2380,7 +2367,7 @@ pub fn settings_category_set_modal(s: &AppState, t: AwTheme) -> Option<El> {
                 crate::i18n::tr(&locale, "settings.categorization.importAddOnTop"),
                 t.primary,
                 t.primary,
-                Color::WHITE,
+                t.on_selection,
                 t.primary,
                 |s: &mut AppState, _tx: &mut Tx| import_named_add_on_top(s),
             ),
@@ -3471,14 +3458,15 @@ pub(crate) fn word_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(31.0)
-        .px(8.0)
+        .h(30.0)
+        .px(9.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .border(1.0, border)
         .fill(fill)
         .hover_fill(hover_fill)
-        .child(text(label).font(type_::label()).color(text_color))
+        .focus_ring(2.0, 2.0, border)
+        .child(text(label).font(type_::tab()).color(text_color))
         .on_press(on_press)
 }
 
@@ -3488,15 +3476,24 @@ pub(crate) fn outline_button(
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    word_button(
-        key,
-        label,
-        t.surface,
-        rgb(52, 58, 64),
-        rgb(52, 58, 64),
-        t.surface_muted,
-        on_press,
-    )
+    let label = label.into();
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .focus_on_press()
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(30.0)
+        .px(9.0)
+        .center()
+        .radius(2.0)
+        .border(1.0, t.border)
+        .fill(t.surface)
+        .hover_fill(t.surface_muted)
+        .focus_ring(2.0, 2.0, t.primary)
+        .child(text(label).font(type_::tab()).color(t.text_muted))
+        .on_press(on_press)
 }
 
 static TRASH_ICON: Icon = Icon::svg(
@@ -3508,6 +3505,7 @@ fn danger_modal_button(
     key: String,
     icon_key: String,
     label: impl Into<String>,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
@@ -3518,23 +3516,20 @@ fn danger_modal_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(38.0)
-        .px(12.0)
+        .h(32.0)
+        .px(11.0)
         .center()
-        .radius(4.0)
-        .border(1.0, rgb(220, 53, 69))
-        .fill(rgb(220, 53, 69))
-        .hover_fill(rgb(200, 35, 51))
+        .radius(2.0)
+        .border(1.0, t.danger)
+        .fill(t.danger)
+        .hover_fill(t.danger.alpha(0.9))
+        .focus_ring(2.0, 2.0, t.danger)
         .child(
             row()
                 .center_y()
-                .gap(4.0)
-                .child(
-                    icon(&TRASH_ICON, 14.0)
-                        .key(icon_key)
-                        .color(rgb(255, 255, 255)),
-                )
-                .child(text(label).font(type_::body()).color(rgb(255, 255, 255))),
+                .gap(6.0)
+                .child(icon(&TRASH_ICON, 13.0).key(icon_key).color(t.on_selection))
+                .child(text(label).font(type_::tab()).color(t.on_selection)),
         )
         .on_press(on_press)
 }
@@ -3542,10 +3537,10 @@ fn danger_modal_button(
 fn secondary_modal_button(
     key: String,
     label: impl Into<String>,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let label = label.into();
-    let fill = rgb(108, 117, 125);
     el().key(key)
         .role("button")
         .label(label.clone())
@@ -3553,14 +3548,15 @@ fn secondary_modal_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(38.0)
-        .px(12.0)
+        .h(32.0)
+        .px(11.0)
         .center()
-        .radius(4.0)
-        .border(1.0, fill)
-        .fill(fill)
-        .hover_fill(rgb(90, 98, 104))
-        .child(text(label).font(type_::body()).color(rgb(255, 255, 255)))
+        .radius(2.0)
+        .border(1.0, t.border)
+        .fill(t.surface)
+        .hover_fill(t.surface_muted)
+        .focus_ring(2.0, 2.0, t.primary)
+        .child(text(label).font(type_::tab()).color(t.text_muted))
         .on_press(on_press)
 }
 
@@ -3576,23 +3572,25 @@ pub(crate) fn primary_modal_button(
         .key(key)
         .role("button")
         .label(label.clone())
-        .h(38.0)
-        .px(12.0)
+        .h(32.0)
+        .px(11.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .border(1.0, t.primary)
         .fill(t.primary)
-        .child(text(label).font(type_::body()).color(rgb(255, 255, 255)));
+        .focus_ring(2.0, 2.0, t.primary)
+        .child(text(label).font(type_::tab()).color(t.on_selection));
     if enabled {
         button
             .focusable(true)
             .focus_on_press()
             .press_on_return()
             .cursor(Cursor::Pointer)
-            .hover_fill(t.primary)
+            .hover_fill(t.primary.alpha(0.9))
+            .press_fill(t.primary.alpha(0.82))
             .on_press(on_press)
     } else {
-        button.opacity(0.65).disabled(true)
+        button.opacity(0.45).disabled(true)
     }
 }
 
@@ -3604,56 +3602,53 @@ pub(crate) fn modal_frame(
     buttons: El,
     on_close: fn(&mut AppState),
 ) -> El {
-    el().key(format!("{key_prefix}-modal-scrim"))
+    ui::modal_scrim_motion(el().key(format!("{key_prefix}-modal-scrim")))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(rune::Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.45,
-        })
+        .fill(t.scrim)
         .child(
             row()
                 .w_full()
                 .h_full()
-                .px(8.0)
+                .px(12.0)
                 .justify_center()
+                .items_start()
                 .pt(28.0)
                 .child(
-                    col()
-                        .key(format!("{key_prefix}-modal"))
-                        .modal(true, on_close)
-                        .w_full()
-                        .max_w(500.0)
-                        .radius(6.0)
-                        .fill(t.surface)
-                        .border(1.0, t.border)
-                        .child(
-                            row()
-                                .w_full()
-                                .center_y()
-                                .justify_between()
-                                .px(16.0)
-                                .py(12.0)
-                                .child(text(title).font(type_::h5()).color(t.text))
-                                .child(
-                                    el().key(format!("{key_prefix}-modal-close"))
-                                        .role("button")
-                                        .label("Close")
-                                        .focusable(true)
-                                        .focus_on_press()
-                                        .press_on_return()
-                                        .cursor(Cursor::Pointer)
-                                        .child(text("×").font(type_::h5()).color(t.text_muted))
-                                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                                            on_close(s)
-                                        }),
-                                ),
-                        )
-                        .child(crate::shell::divider(t))
-                        .child(body)
-                        .child(crate::shell::divider(t))
-                        .child(buttons),
+                    ui::modal_motion(
+                        col()
+                            .key(format!("{key_prefix}-modal"))
+                            .modal(true, on_close),
+                    )
+                    .w_full()
+                    .max_w(480.0)
+                    .radius(ui::RADIUS_OVERLAY)
+                    .fill(t.surface)
+                    .border(1.0, t.border)
+                    .child(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .justify_between()
+                            .px(16.0)
+                            .py(12.0)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                            .child(text(title).font(type_::h5()).color(t.text))
+                            .child(
+                                el().key(format!("{key_prefix}-modal-close"))
+                                    .role("button")
+                                    .label("Close")
+                                    .focusable(true)
+                                    .focus_on_press()
+                                    .press_on_return()
+                                    .cursor(Cursor::Pointer)
+                                    .focus_ring(2.0, 2.0, t.primary)
+                                    .child(text("×").font(type_::h5()).color(t.text_muted))
+                                    .on_press(move |s: &mut AppState, _tx: &mut Tx| on_close(s)),
+                            ),
+                    )
+                    .child(body)
+                    .child(crate::shell::divider(t))
+                    .child(buttons),
                 ),
         )
 }
@@ -3667,7 +3662,7 @@ pub(crate) fn modal_text_field(
     t: AwTheme,
 ) -> El {
     let key = key.into();
-    let mut input = text_input(edit, type_::body())
+    let mut input = text_input(edit, type_::control())
         .color(t.text)
         .key(format!("{key}-input"))
         .label(label)
@@ -3686,15 +3681,17 @@ pub(crate) fn modal_text_field(
     col()
         .w_full()
         .gap(4.0)
-        .child(text(label).font(type_::label()).color(t.text))
+        .child(text(label).font(type_::label()).color(t.text_muted))
         .child(
             el().key(key)
                 .w_full()
-                .radius(4.0)
+                .h(32.0)
+                .radius(2.0)
                 .border(1.0, t.border)
                 .fill(t.surface)
                 .px(8.0)
                 .py(4.0)
+                .focus_within_ring(2.0, 2.0, t.primary)
                 .child(input),
         )
 }
@@ -3728,15 +3725,11 @@ fn category_row_icon_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .size(39.0, 29.0)
+        .size(28.0, 28.0)
         .center()
-        .radius(14.5)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.0,
-        })
+        .radius(2.0)
+        .focus_ring(2.0, 2.0, color)
+        .fill(Color::TRANSPARENT)
         .hover_fill(hover_fill)
         .child(icon(glyph, 12.0).color(color))
         .on_press(on_press)
@@ -3759,7 +3752,7 @@ fn normal_action_button(
     if let Some(glyph) = glyph {
         content = content.child(icon(glyph, 13.0).color(text_color));
     }
-    content = content.child(text(label.clone()).font(type_::body()).color(text_color));
+    content = content.child(text(label.clone()).font(type_::tab()).color(text_color));
     let button = el()
         .key(key.into())
         .role("button")
@@ -3768,13 +3761,14 @@ fn normal_action_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .h(38.0)
-        .px(12.0)
+        .h(32.0)
+        .px(11.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .border(1.0, border)
         .fill(fill)
         .hover_fill(hover_fill)
+        .focus_ring(2.0, 2.0, border)
         .child(content);
     if enabled {
         button.on_press(on_press)
@@ -3795,7 +3789,7 @@ fn small_button(
         label,
         if accent { t.primary } else { t.surface },
         if accent { t.primary } else { t.border },
-        if accent { Color::WHITE } else { t.text },
+        if accent { t.on_selection } else { t.text },
         if accent { t.primary } else { t.surface_muted },
         true,
         on_press,
@@ -3817,13 +3811,14 @@ fn small_button_styled(
         .key(key.into())
         .role("button")
         .label(label.clone())
-        .h(31.0)
-        .px(8.0)
+        .h(30.0)
+        .px(9.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .fill(fill)
         .border(1.0, border)
-        .child(text(label).font(type_::label()).color(text_color));
+        .focus_ring(2.0, 2.0, border)
+        .child(text(label).font(type_::tab()).color(text_color));
     if enabled {
         button
             .focusable(true)
@@ -3853,18 +3848,19 @@ fn small_icon_button_styled(
         .key(key.into())
         .role("button")
         .label(label.clone())
-        .h(31.0)
-        .px(8.0)
+        .h(30.0)
+        .px(9.0)
         .center()
-        .radius(4.0)
+        .radius(2.0)
         .fill(fill)
         .border(1.0, border)
+        .focus_ring(2.0, 2.0, border)
         .child(
             row()
                 .center_y()
-                .gap(4.0)
+                .gap(5.0)
                 .child(icon(glyph, 12.0).color(text_color))
-                .child(text(label).font(type_::label()).color(text_color)),
+                .child(text(label).font(type_::tab()).color(text_color)),
         );
     if enabled {
         button
@@ -3891,7 +3887,7 @@ fn small_success_button(
         label,
         t.success,
         t.success,
-        Color::WHITE,
+        t.on_selection,
         t.success,
         enabled,
         on_press,
@@ -4001,18 +3997,8 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         let color_dot = cat
             .color
             .clone()
-            .map(|hex| el().size(14.0, 14.0).radius(7.0).fill(swatch_color(&hex)));
+            .map(|hex| el().size(9.0, 9.0).fill(swatch_color(&hex)).mt(5.0));
         let name = cat.name[*depth..].join(" ➤ ");
-        let rule_label = if cat.rule_none {
-            crate::i18n::tr(&locale, "ui.categoryEditor.noRule").to_string()
-        } else {
-            format!(
-                "{} (regex): {}",
-                crate::i18n::tr(&locale, "ui.categoryEditor.rule"),
-                cat.regex
-            )
-        };
-
         let key_for_toggle = path_key.clone();
         let id_for_edit = cat.id;
         let cat_for_edit = cat.clone();
@@ -4034,7 +4020,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     },
                     11.5,
                 )
-                .color(t.text.alpha(0.8))
+                .color(t.text_muted)
                 .key(format!("exp-{key}"))
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -4051,13 +4037,13 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 row()
                     .items_start()
                     .child(el().w(14.4))
-                    .child(icon(&CIRCLE_ICON, 5.8).color(t.text.alpha(0.6)))
+                    .child(icon(&CIRCLE_ICON, 4.5).color(t.quiet))
                     .child(el().w(17.6))
                     .key(format!("exp-{key}"))
             })
             .child(
                 text(name)
-                    .font(type_::body())
+                    .font(type_::strong())
                     .color(t.text)
                     .shrink()
                     .min_w(0.0),
@@ -4068,8 +4054,8 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         if has_children {
             name_cell = name_cell.child(
                 text(format!("({child_count})"))
-                    .font(type_::body())
-                    .color(t.text.alpha(0.5)),
+                    .font(type_::label())
+                    .color(t.quiet),
             );
         }
         if let Some(score) = cat.score() {
@@ -4078,13 +4064,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             if numeric >= 0.0 {
                 display = format!("+{display}");
             }
-            name_cell = name_cell.child(text(format!(" {display}")).font(type_::body()).color(
-                if numeric > 0.0 {
-                    rgb(0, 128, 0)
-                } else {
-                    rgb(255, 0, 0)
-                },
-            ));
+            name_cell = name_cell.child(
+                text(format!(" {display}"))
+                    .font(type_::body())
+                    .color(if numeric > 0.0 { t.success } else { t.danger }),
+            );
         }
 
         let rule_content = if cat.rule_none {
@@ -4112,7 +4096,7 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     rune::Span::new(regex_start, content.len())
                         .mono()
                         .size(14.0)
-                        .color(rgb(232, 62, 140)),
+                        .color(t.primary),
                 ],
             )
             .font(type_::body())
@@ -4128,8 +4112,8 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     format!("edit-{key}"),
                     "Edit category",
                     &CATEGORY_EDIT_ICON,
-                    rgb(108, 117, 125),
-                    rgb(226, 230, 234),
+                    t.text_muted,
+                    t.surface_muted,
                     move |s: &mut AppState, _tx: &mut Tx| {
                         let server_classes = load_editor_state(s).classes;
                         let editor = &mut s.pages.category_builder.editor;
@@ -4148,8 +4132,8 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                     format!("child-{key}"),
                     "Add subclass",
                     &CATEGORY_PLUS_ICON,
-                    rgb(40, 167, 69),
-                    rgb(212, 237, 218),
+                    t.primary,
+                    t.primary_soft,
                     move |s: &mut AppState, _tx: &mut Tx| {
                         let locale = crate::effective_locale(s);
                         let new_class = crate::i18n::tr(&locale, "ui.categoryEditor.newClass");
@@ -4226,9 +4210,11 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 
         let row_col = col().w_full().child(
             el().w_full()
-                .py(8.0)
+                .py(7.0)
+                .px(4.0)
                 .hover_fill(t.surface_muted)
-                .radius(4.0)
+                .radius(2.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(name_row),
         );
 
@@ -4265,9 +4251,9 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
             crate::i18n::tr(&locale, "settings.categorization.restoreDefaults"),
             &CATEGORY_UNDO_ICON,
             t.surface,
-            rgb(255, 193, 7),
-            rgb(255, 193, 7),
-            rgb(255, 224, 130),
+            t.border,
+            t.text_muted,
+            t.surface_muted,
             true,
             |s: &mut AppState, _tx: &mut Tx| {
                 let editor = &mut s.pages.category_builder.editor;
@@ -4289,9 +4275,9 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 crate::i18n::tr(&locale, "common.import")
             },
             t.surface,
-            t.primary,
-            t.primary,
-            t.primary_soft,
+            t.border,
+            t.text_muted,
+            t.surface_muted,
             true,
             |s: &mut AppState, tx: &mut Tx| {
                 if s.pages
@@ -4337,9 +4323,9 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
                 crate::i18n::tr(&locale, "common.export")
             },
             t.surface,
-            t.primary,
-            t.primary,
-            t.primary_soft,
+            t.border,
+            t.text_muted,
+            t.surface_muted,
             true,
             |s: &mut AppState, tx: &mut Tx| {
                 if s.pages.category_builder.editor.pending_export.is_some() {
@@ -4392,52 +4378,47 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 
     let dirty_alert = if dirty {
         Some(
-            el().w_full()
+            row()
+                .w_full()
                 .key("cat-unsaved-alert")
-                .fill(rgb(255, 243, 205))
-                .border(1.0, rgb(255, 238, 186))
-                .radius(4.0)
+                .items_center()
+                .gap(8.0)
                 .px(12.0)
                 .py(8.0)
+                .fill(t.warning.alpha(0.10))
+                .border_sides([0.0, 0.0, 0.0, 3.0], t.warning)
+                .radius(ui::RADIUS_OVERLAY)
                 .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .gap(8.0)
-                        .child(
-                            text(crate::i18n::tr(
-                                &locale,
-                                "settings.categorization.unsavedChanges",
-                            ))
-                            .font(type_::label())
-                            .color(rgb(133, 100, 4)),
-                        )
-                        .child(spacer())
-                        .child(small_success_button(
-                            "cat-alert-save",
-                            crate::i18n::tr(&locale, "common.save"),
-                            t,
-                            true,
-                            |s: &mut AppState, _tx: &mut Tx| save_classes(s),
-                        ))
-                        .child(small_button_styled(
-                            "cat-discard",
-                            crate::i18n::tr(&locale, "settings.categorization.discard"),
-                            rgb(255, 193, 7),
-                            rgb(255, 193, 7),
-                            rgb(33, 37, 41),
-                            rgb(224, 168, 0),
-                            true,
-                            |s: &mut AppState, _tx: &mut Tx| {
-                                let editor = &mut s.pages.category_builder.editor;
-                                editor.classes = None;
-                                editor.category_sets = None;
-                                editor.active_set_ids = None;
-                                editor.dirty = false;
-                                editor.editing = None;
-                            },
-                        )),
-                ),
+                    text(crate::i18n::tr(
+                        &locale,
+                        "settings.categorization.unsavedChanges",
+                    ))
+                    .font(type_::label())
+                    .color(t.warning)
+                    .grow(1.0)
+                    .wrap(),
+                )
+                .child(small_button(
+                    "cat-alert-save",
+                    crate::i18n::tr(&locale, "common.save"),
+                    t,
+                    true,
+                    |s: &mut AppState, _tx: &mut Tx| save_classes(s),
+                ))
+                .child(small_button(
+                    "cat-discard",
+                    crate::i18n::tr(&locale, "settings.categorization.discard"),
+                    t,
+                    false,
+                    |s: &mut AppState, _tx: &mut Tx| {
+                        let editor = &mut s.pages.category_builder.editor;
+                        editor.classes = None;
+                        editor.category_sets = None;
+                        editor.active_set_ids = None;
+                        editor.dirty = false;
+                        editor.editing = None;
+                    },
+                )),
         )
     } else {
         None
@@ -4450,10 +4431,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         .child(normal_action_button(
             "cat-add",
             crate::i18n::tr(&locale, "settings.categorization.addCategory"),
-            rgb(108, 117, 125),
-            rgb(108, 117, 125),
-            Color::WHITE,
-            rgb(90, 98, 104),
+            t.surface,
+            t.border,
+            t.text_muted,
+            t.surface_muted,
             true,
             Some(&CATEGORY_PLUS_ICON),
             |s: &mut AppState, _tx: &mut Tx| {
@@ -4489,10 +4470,10 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
         .child(normal_action_button(
             "cat-save",
             crate::i18n::tr(&locale, "common.save"),
-            t.success,
-            t.success,
-            Color::WHITE,
-            rgb(33, 136, 56),
+            t.primary,
+            t.primary,
+            t.on_selection,
+            t.primary.alpha(0.9),
             dirty,
             None,
             |s: &mut AppState, _tx: &mut Tx| save_classes(s),
@@ -4530,23 +4511,20 @@ pub fn category_editor(s: &AppState, t: AwTheme) -> El {
 fn bootstrap_checkbox(key: impl Into<String>, checked: bool, t: AwTheme) -> El {
     let key = key.into();
     let fill = if checked { t.primary } else { t.surface };
-    let border = if checked {
-        t.primary
-    } else {
-        rgb(173, 181, 189)
-    };
+    let border = if checked { t.primary } else { t.border };
     let mut box_el = el()
         .key(key)
         .size(16.0, 16.0)
-        .corners([4.0; 4])
+        .corners([2.0; 4])
         .border(1.0, border)
         .fill(fill)
+        .focus_ring(2.0, 2.0, t.primary)
         .center();
     if checked {
         box_el = box_el.child(
             text("✓")
                 .font(rune::tok::TextStyle::new(10.0, 700.0).lh(10.0))
-                .color(Color::WHITE),
+                .color(t.on_selection),
         );
     }
     box_el
@@ -4579,7 +4557,7 @@ pub fn toggle_switch(
                     .child(
                         el().size(16.0, 16.0)
                             .radius(8.0)
-                            .fill(if on { Color::WHITE } else { knob_x_fill })
+                            .fill(if on { t.on_selection } else { knob_x_fill })
                             .border(1.0, t.border),
                     ),
             ),
@@ -6043,7 +6021,7 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some("settings-category-remove-created"))
             .expect("remove button");
-        assert_eq!(button.rect[3], 38.0);
+        assert_eq!(button.rect[3], 32.0);
         assert!(
             rt.elements()
                 .into_iter()
@@ -6061,7 +6039,7 @@ mod tests {
                 .into_iter()
                 .find(|element| element.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key}"));
-            assert_eq!(button.rect[3], 38.0, "{key}");
+            assert_eq!(button.rect[3], 32.0, "{key}");
         }
         let cancel = rt
             .elements()
@@ -6073,7 +6051,7 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some("settings-category-save"))
             .expect("save button");
-        assert_eq!(cancel.fill, crate::theme::rgb(108, 117, 125));
+        assert_eq!(cancel.fill, crate::theme::theme(false).surface);
         assert_eq!(save.fill, crate::theme::theme(false).primary);
     }
 
@@ -6090,9 +6068,9 @@ mod tests {
         let group = element("settings-category-name");
         let prepend = element("settings-category-name-prepend");
         let control = element("settings-category-name-control");
-        assert!((group.rect[3] - 38.0).abs() < 0.5);
-        assert!((prepend.rect[3] - 38.0).abs() < 0.5);
-        assert!((control.rect[3] - 38.0).abs() < 0.5);
+        assert!((group.rect[3] - 32.0).abs() < 0.5);
+        assert!((prepend.rect[3] - 32.0).abs() < 0.5);
+        assert!((control.rect[3] - 32.0).abs() < 0.5);
         assert_eq!(prepend.rect[0], group.rect[0]);
         assert!(prepend.rect[2] < control.rect[2]);
         let expected_control_x = prepend.rect[0] + prepend.rect[2] - 1.0;
@@ -6103,7 +6081,7 @@ mod tests {
         ] {
             let trigger = element(key);
             assert!(
-                (trigger.rect[3] - 38.0).abs() < 0.5,
+                (trigger.rect[3] - 32.0).abs() < 0.5,
                 "{key}: {:?}",
                 trigger.rect
             );

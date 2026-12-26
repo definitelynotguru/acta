@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Acta Ledger capture manifest",
+  "type": "object",
+  "required": ["revision", "rune_pin", "fixture", "captures"],
+  "properties": {
+    "revision": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "rune_pin": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "fixture": {
+      "type": "object",
+      "required": ["seed_command", "server_command", "clock", "timezone", "locale", "theme", "scale"],
+      "properties": {
+        "seed_command": { "type": "string" },
+        "server_command": { "type": "string" },
+        "clock": { "type": "string" },
+        "timezone": { "type": "string" },
+        "locale": { "type": "string" },
+        "theme": { "type": "string" },
+        "scale": { "type": "number" },
+        "window": { "type": "string" },
+        "renderer": { "type": "string" }
+      }
+    },
+    "captures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "route", "scene", "theme", "size", "sha256", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "route": { "type": "string" },
+          "scene": { "type": "string" },
+          "theme": { "enum": ["light", "dark"] },
+          "size": { "type": "string" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "status": { "enum": ["before", "approved", "pending", "missing"] },
+          "reason": { "type": "string" },
+          "reviewer": { "type": "string" },
+          "revision": { "type": "string" },
+          "behavior_check": { "type": "string" }
+        }
+      }
+    }
+  }
+}

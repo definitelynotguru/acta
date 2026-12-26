@@ -2,10 +2,7 @@ use std::collections::HashMap;
 
 use crate::theme::awtype as type_;
 use rune::{Cursor, Cx, El, Latest, TextEdit, Tx, col, el, row, spacer, text};
-use rune_kit::{
-    ControlSize, DateField, DateFieldState, Select, SelectAppearance, SelectOption, SelectState,
-    Spinner,
-};
+use rune_kit::{DateField, DateFieldState, Spinner};
 use serde_json::json;
 
 use crate::AppState;
@@ -23,8 +20,13 @@ use crate::pages::settings::categories::{
     save_classes, sorted_category_select_entries, valid_nonempty_rule_regex, word_button,
     write_setting,
 };
-use crate::shell::{page_card, page_title};
-use crate::theme::{AwTheme, rgb};
+use crate::shell::page_card;
+use crate::theme::AwTheme;
+use crate::ui;
+
+#[path = "stopwatch/productivity_ui.rs"]
+mod productivity_ui;
+use productivity_ui::select_menu_fill_md;
 
 pub struct State {
     pub editor: EditorState,
@@ -46,7 +48,6 @@ pub struct State {
     /// Upstream QueryOptions state. Dates are local date-picker values, then
     /// parsed as date-only JavaScript strings (UTC midnight) when queried.
     pub hostname: String,
-    pub host_select_state: SelectState,
     pub startdate: DateFieldState,
     pub stopdate: DateFieldState,
     pub filter_afk: bool,
@@ -72,7 +73,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = chrono::Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         Self {
             editor: EditorState::default(),
             visible_count: 10,
@@ -84,7 +85,6 @@ impl Default for State {
             creating_word: None,
             show_options: false,
             hostname: String::new(),
-            host_select_state: SelectState::default(),
             startdate: DateFieldState::new(date_value(today - chrono::Duration::days(1))),
             stopdate: DateFieldState::new(date_value(today + chrono::Duration::days(1))),
             filter_afk: true,
@@ -752,13 +752,14 @@ fn disabled_outline_button(key: String, label: impl Into<String>, t: AwTheme) ->
         .role("button")
         .label(label.clone())
         .disabled(true)
-        .h(31.0)
-        .px(8.0)
+        .h(30.0)
+        .px(9.0)
         .center()
-        .radius(4.0)
-        .border(1.0, rgb(52, 58, 64))
+        .radius(2.0)
+        .border(1.0, t.border_light)
         .fill(t.surface)
-        .child(text(label).font(type_::label()).color(rgb(52, 58, 64)))
+        .opacity(0.55)
+        .child(text(label).font(type_::tab()).color(t.quiet))
 }
 
 /// Bootstrap modal OK button. When validation fails upstream sets
@@ -795,10 +796,6 @@ fn submit_append_rule(s: &mut AppState) {
     save_classes(s);
     s.pages.category_builder.refetch_after_save = true;
     s.pages.category_builder.append_open = None;
-}
-
-fn close_create_modal(s: &mut AppState) {
-    cancel_create_rule(s);
 }
 
 fn close_append_modal(s: &mut AppState) {
@@ -1014,23 +1011,15 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
     let core_error = matches!(s.core, crate::model::Load::Error(_));
     let kit = crate::theme::control_kit();
     let mut overlays = Vec::new();
-    let host_options = hosts
+    let host_options: Vec<(String, String)> = hosts
         .iter()
-        .map(|host| SelectOption::new(host.clone(), host.clone()))
-        .collect::<Vec<_>>();
-    let host_select = Select::options("category-builder-host-select", host_options)
-        .current((!st.hostname.is_empty()).then_some(st.hostname.as_str()))
-        .label(tr("ui.queryOptions.hostname"))
-        .appearance(SelectAppearance::Field)
-        .control_size(ControlSize::ExtraLarge)
-        .width(330.0)
-        .open_state(&st.host_select_state, |s: &mut AppState| {
-            &mut s.pages.category_builder.host_select_state
-        })
-        .on_choose(|s: &mut AppState, id, _tx| {
-            s.pages.category_builder.hostname = id.to_string();
-        })
-        .build(&kit, &mut overlays);
+        .map(|host| (host.clone(), host.clone()))
+        .collect();
+    let host_value = if st.hostname.is_empty() {
+        tr("ui.categoryBuilder.notSelected").to_string()
+    } else {
+        st.hostname.clone()
+    };
 
     let mut list = col().w_full();
     if entries.is_empty() && ignored.is_empty() {
@@ -1054,8 +1043,9 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
             .key(format!("word-row-{word}"))
             .w_full()
             .center_y()
-            .gap(4.0)
+            .gap(6.0)
             .py(8.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
             .child(
                 text(format!(
                     "{} ({}s)",
@@ -1071,10 +1061,10 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
             .child(word_button(
                 format!("create-{word}"),
                 tr("ui.categoryBuilder.newRule"),
-                rgb(40, 167, 69),
-                rgb(40, 167, 69),
-                rgb(255, 255, 255),
-                rgb(33, 136, 56),
+                t.primary,
+                t.primary,
+                t.on_selection,
+                t.primary.alpha(0.9),
                 move |s: &mut AppState, _tx: &mut Tx| {
                     open_create_rule_modal(s, &word_for_create);
                 },
@@ -1083,10 +1073,10 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
         let append_control = col().child(word_button(
             format!("append-{word}"),
             tr("ui.categoryBuilder.appendRule"),
-            rgb(255, 193, 7),
-            rgb(255, 193, 7),
-            rgb(33, 37, 41),
-            rgb(224, 168, 0),
+            t.primary_soft,
+            t.primary.alpha(0.35),
+            t.text,
+            t.surface_muted,
             {
                 let word = word.clone();
                 move |s: &mut AppState, _tx: &mut Tx| {
@@ -1099,10 +1089,10 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
             .child(word_button(
                 format!("ignore-{word}"),
                 tr("ui.categoryBuilder.ignore"),
-                rgb(108, 117, 125),
-                rgb(108, 117, 125),
-                rgb(255, 255, 255),
-                rgb(90, 98, 104),
+                t.surface,
+                t.border,
+                t.text_muted,
+                t.surface_muted,
                 move |s: &mut AppState, _tx: &mut Tx| {
                     let mut current: Vec<String> = effective(s, "category_builder_ignored_words")
                         .as_array()
@@ -1143,22 +1133,25 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
             let mut events_col = col()
                 .key(format!("word-events-{word}"))
                 .w_full()
-                .pl(4.0)
-                .pb(8.0);
+                .px(10.0)
+                .py(6.0)
+                .mb(6.0)
+                .fill(t.surface_muted)
+                .radius(ui::RADIUS_CONTROL);
             events_col = events_col.child(
                 row()
                     .w_full()
                     .py(4.0)
                     .child(
                         text(tr("ui.categoryBuilder.titleColumn"))
-                            .font(type_::small())
-                            .color(t.text)
+                            .font(type_::label())
+                            .color(t.text_muted)
                             .grow(1.0),
                     )
                     .child(
                         text(tr("ui.categoryBuilder.duration"))
-                            .font(type_::small())
-                            .color(t.text),
+                            .font(type_::label())
+                            .color(t.text_muted),
                     ),
             );
             for (shown, seconds) in grouped_event_rows(&entry.events) {
@@ -1168,7 +1161,7 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
                         .py(3.0)
                         .child(
                             text(shown)
-                                .font(type_::small())
+                                .font(type_::body())
                                 .color(t.text)
                                 .grow(1.0)
                                 .shrink()
@@ -1176,8 +1169,8 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
                         )
                         .child(
                             text(format!("{}s", seconds.round() as i64))
-                                .font(type_::small())
-                                .color(t.text),
+                                .font(type_::label())
+                                .color(t.text_muted),
                         ),
                 );
             }
@@ -1237,146 +1230,184 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
     };
 
     let mut page = if embedded {
-        col().key("embedded-category-builder").w_full().gap(10.0)
+        col().key("embedded-category-builder").w_full().gap(12.0)
     } else {
         page_card("page-category_builder", t)
-            .gap(10.0)
-            .child(page_title(tr("ui.categoryBuilder.title"), t))
-            .child(
-                text(tr("ui.categoryBuilder.intro"))
-                    .font(type_::body())
-                    .color(t.text)
-                    .w_full()
-                    .wrap()
-                    .mt(-2.0)
-                    .mb(6.0),
-            )
+            .gap(0.0)
+            .child(ui::page_header(
+                tr("ui.categoryBuilder.title"),
+                Some(tr("ui.categoryBuilder.intro").to_string()),
+                rune::spacer(),
+                t,
+            ))
     };
     page = page.child(
         row()
             .w_full()
             .items_start()
+            .gap(8.0)
+            .mt(10.0)
             .child(
                 col()
                     .grow(1.0)
-                    .gap(0.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
                     .child(
-                        text(tr("search.options"))
-                            .font(rune::tok::TextStyle::new(16.0, 700.0).lh(24.0))
-                            .color(t.text),
-                    )
-                    .child(
-                        text(format!("{}: {hostname}", tr("ui.search.hostname")))
-                            .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
-                            .color(t.text),
+                        row()
+                            .center_y()
+                            .gap(6.0)
+                            .child(rune::icon(&ui::icons::HOST, 13.0).color(t.quiet))
+                            .child(
+                                text(format!("{}: {hostname}", tr("ui.search.hostname")))
+                                    .font(type_::label())
+                                    .color(t.text_muted),
+                            ),
                     )
                     .child(
                         text(format!(
-                            "{}: {} - {}",
+                            "{}: {} – {}",
                             tr("extraViews.categoryBuilder.range"),
                             start_label,
                             stop_label
                         ))
-                        .font(rune::tok::TextStyle::new(14.0, 400.0).lh(24.0))
-                        .color(t.text),
+                        .font(type_::label())
+                        .color(t.quiet),
                     ),
             )
             .child(options_button),
     );
 
     if st.show_options {
-        page = page
-            .child(crate::shell::divider(t))
-            .child(text(tr("search.options")).font(type_::h5()).color(t.text))
-            .child(
-                row()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        text(tr("ui.queryOptions.hostname"))
-                            .font(type_::label())
-                            .color(t.text)
-                            .w(90.0),
-                    )
-                    .child(host_select),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        text(tr("query.start"))
-                            .font(type_::label())
-                            .color(t.text)
-                            .w(90.0),
-                    )
-                    .child(
-                        DateField::new(&st.startdate)
-                            .key("category-builder-start-date")
-                            .label(tr("query.start"))
-                            .locale(&browser_locale)
-                            .width(Some(330.0))
-                            .height(38.0)
-                            .on_edit(|s: &mut AppState| &mut s.pages.category_builder.startdate)
-                            .build(&kit, &mut overlays),
-                    ),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        text(tr("query.end"))
-                            .font(type_::label())
-                            .color(t.text)
-                            .w(90.0),
-                    )
-                    .child(
-                        DateField::new(&st.stopdate)
-                            .key("category-builder-stop-date")
-                            .label(tr("query.end"))
-                            .locale(&browser_locale)
-                            .width(Some(330.0))
-                            .height(38.0)
-                            .on_edit(|s: &mut AppState| &mut s.pages.category_builder.stopdate)
-                            .build(&kit, &mut overlays),
-                    ),
-            )
-            .child(
-                row()
-                    .center_y()
-                    .gap(10.0)
-                    .child(
-                        text(tr("ui.queryOptions.toggles"))
-                            .font(type_::label())
-                            .color(t.text)
-                            .w(90.0),
-                    )
-                    .child(
-                        row()
-                            .center_y()
-                            .gap(6.0)
-                            .key("category-builder-filter-afk")
-                            .role("checkbox")
-                            .focusable(true)
-                            .press_on_return()
-                            .cursor(Cursor::Pointer)
-                            .child(
-                                text(if st.filter_afk { "☑" } else { "☐" })
-                                    .font(type_::body())
-                                    .color(t.text),
-                            )
-                            .child(
-                                text(tr("ui.queryOptions.excludeAfkHelp"))
-                                    .font(type_::body())
-                                    .color(t.text),
-                            )
-                            .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                s.pages.category_builder.filter_afk =
-                                    !s.pages.category_builder.filter_afk;
-                            }),
-                    ),
-            );
+        page = page.child(
+            col()
+                .w_full()
+                .gap(10.0)
+                .mt(10.0)
+                .px(12.0)
+                .py(12.0)
+                .fill(t.surface_muted)
+                .border(1.0, t.border_light)
+                .radius(ui::RADIUS_CONTROL)
+                .child(
+                    text(tr("search.options"))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .items_end()
+                        .gap(12.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(200.0)
+                                .gap(0.0)
+                                .child(
+                                    text(tr("ui.queryOptions.hostname"))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .mb(4.0),
+                                )
+                                .child(select_menu_fill_md(
+                                    "category-builder-host-select",
+                                    host_value,
+                                    host_options,
+                                    st.hostname.clone(),
+                                    t,
+                                    |s: &mut AppState, id, _tx| {
+                                        if let Some(id) = id {
+                                            s.pages.category_builder.hostname = id.to_string();
+                                        }
+                                    },
+                                )),
+                        )
+                        .child(
+                            col()
+                                .w(200.0)
+                                .shrink()
+                                .gap(0.0)
+                                .child(
+                                    text(tr("query.start"))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .mb(4.0),
+                                )
+                                .child(
+                                    DateField::new(&st.startdate)
+                                        .key("category-builder-start-date")
+                                        .label(tr("query.start"))
+                                        .locale(&browser_locale)
+                                        .width(Some(200.0))
+                                        .height(32.0)
+                                        .on_edit(|s: &mut AppState| {
+                                            &mut s.pages.category_builder.startdate
+                                        })
+                                        .build(&kit, &mut overlays),
+                                ),
+                        )
+                        .child(
+                            col()
+                                .w(200.0)
+                                .shrink()
+                                .gap(0.0)
+                                .child(
+                                    text(tr("query.end"))
+                                        .font(type_::label())
+                                        .color(t.text_muted)
+                                        .mb(4.0),
+                                )
+                                .child(
+                                    DateField::new(&st.stopdate)
+                                        .key("category-builder-stop-date")
+                                        .label(tr("query.end"))
+                                        .locale(&browser_locale)
+                                        .width(Some(200.0))
+                                        .height(32.0)
+                                        .on_edit(|s: &mut AppState| {
+                                            &mut s.pages.category_builder.stopdate
+                                        })
+                                        .build(&kit, &mut overlays),
+                                ),
+                        ),
+                )
+                .child(
+                    row()
+                        .center_y()
+                        .gap(8.0)
+                        .key("category-builder-filter-afk")
+                        .role("checkbox")
+                        .label(tr("ui.queryOptions.excludeAfkHelp"))
+                        .focusable(true)
+                        .focus_on_press()
+                        .press_on_return()
+                        .focus_ring(2.0, 2.0, t.primary)
+                        .cursor(Cursor::Pointer)
+                        .child(
+                            el().size(15.0, 15.0)
+                                .center()
+                                .radius(ui::RADIUS_CONTROL)
+                                .border(1.0, if st.filter_afk { t.primary } else { t.border })
+                                .fill(if st.filter_afk { t.primary } else { t.surface })
+                                .child(if st.filter_afk {
+                                    rune::icon(&ui::icons::CHECK, 10.0).color(t.on_selection)
+                                } else {
+                                    spacer()
+                                }),
+                        )
+                        .child(
+                            text(tr("ui.queryOptions.excludeAfkHelp"))
+                                .font(type_::body())
+                                .color(t.text),
+                        )
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                            s.pages.category_builder.filter_afk =
+                                !s.pages.category_builder.filter_afk;
+                        }),
+                ),
+        );
     }
 
     let mut words_body = col().w_full();
@@ -1385,11 +1416,12 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
             row()
                 .key("category-builder-words-loading")
                 .center_y()
-                .gap(6.0)
-                .child(Spinner::new().size(16.0).color(t.text).build(&kit))
+                .gap(8.0)
+                .py(6.0)
+                .child(Spinner::new().size(16.0).color(t.primary).build(&kit))
                 .child(
                     text(tr("common.loading"))
-                        .font(type_::body())
+                        .font(type_::label())
                         .color(t.text_muted),
                 ),
         );
@@ -1400,20 +1432,18 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
             "Could not load uncategorized words. Please try again.".to_string()
         });
         words_body = words_body
-            .child(
-                text(error)
-                    .key("category-builder-words-error")
-                    .font(type_::body())
-                    .color(t.danger)
-                    .w_full()
-                    .wrap(),
-            )
-            .child(outline_button(
+            .child(row().w_full().mb(8.0).child(ui::notice(
+                "category-builder-words-error",
+                ui::NoticeTone::Error,
+                error.clone(),
+                t,
+            )))
+            .child(row().child(outline_button(
                 "category-builder-retry".into(),
                 tr("extraViews.categoryBuilder.retry"),
                 t,
                 |s: &mut AppState, _tx: &mut Tx| retry_words(s),
-            ));
+            )));
     } else if st.no_activity_buckets {
         words_body = words_body.child(
             text(tr("extraViews.categoryBuilder.noActivityBuckets"))
@@ -1474,17 +1504,16 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
     }
 
     page = page
-        .child(crate::shell::divider(t).mt(6.0))
-        .child(
-            text(crate::i18n::interpolate(
+        .child(ui::rule(t).mt(14.0).mb(10.0))
+        .child(ui::section_head(
+            crate::i18n::interpolate(
                 tr("ui.categoryBuilder.commonWords"),
                 &[("category", "Uncategorized")],
-            ))
-            .font(type_::h5())
-            .color(t.text)
-            .mt(6.0),
-        )
-        .child(words_body.mt(-2.0));
+            ),
+            None,
+            t,
+        ))
+        .child(words_body.mt(8.0));
 
     // Upstream nests ignored-word controls inside the successful words branch:
     // they disappear while loading, after a load error, when no hostname is
@@ -1495,7 +1524,15 @@ fn view_impl(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme, embedded: bool) ->
         && !st.no_activity_buckets
         && !st.hostname.is_empty();
     if !ignored.is_empty() && words_state_visible {
-        let mut ignored_section = col().w_full().gap(4.0).mt(6.0);
+        let mut ignored_section = col()
+            .w_full()
+            .gap(4.0)
+            .mt(12.0)
+            .px(12.0)
+            .py(10.0)
+            .fill(t.surface_muted)
+            .border(1.0, t.border_light)
+            .radius(ui::RADIUS_CONTROL);
         ignored_section = ignored_section.child(
             row()
                 .center_y()

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -7,98 +7,15 @@ use crate::theme::awtype as type_;
 use aw_models::Bucket;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use rune::prefs::Prefs;
-use rune::{Cursor, Cx, El, Link, Span, Tx, col, el, rich, row, text};
+use rune::{Cx, El, Tx, col, el, icon, row, text};
 
 use crate::AppState;
+use crate::model::Load;
 use crate::routes::{Route, SettingsGroup};
-use crate::shell::{divider, page_card, page_title, section_title};
-use crate::theme::{AwTheme, rgb};
+use crate::shell::page_card;
+use crate::theme::AwTheme;
+use crate::ui;
 
-/// A small filled round bullet marker, drawn rather than typeset so it does
-/// not depend on font glyph coverage.
-fn bullet_dot(t: AwTheme) -> El {
-    // Bootstrap lists reserve a 40px inline-start gutter. The marker sits in
-    // that gutter while the text starts at its end; reproducing only the dot
-    // without the gutter makes Home look much denser than upstream.
-    el().w(28.0)
-        .h(24.0)
-        .center()
-        .child(el().size(5.5, 5.5).radius(3.0).fill(t.text))
-}
-
-/// Inline-flow content: words and links in a wrapping row, so long sentences
-/// wrap the way the web UI's flowing text does. `parts` are either plain
-/// words (rendered in the body color) or links. Spaces are part of the word
-/// text, matching upstream typography.
-enum Part {
-    Word(&'static str),
-    Link(&'static str, &'static str, &'static str),
-}
-
-fn flow(parts: &[Part], t: AwTheme) -> El {
-    let mut content = String::new();
-    let mut spans = Vec::new();
-    let mut links = Vec::new();
-    let mut urls = Vec::new();
-    for part in parts {
-        let (text_part, link) = match part {
-            Part::Word(word) => (*word, None),
-            Part::Link(key, label, url) => (*label, Some((*key, *url))),
-        };
-        let start = content.len();
-        content.push_str(text_part);
-        let end = content.len();
-        if let Some((key, url)) = link {
-            spans.push(Span::new(start, end).color(t.primary));
-            links.push(Link::new(start..end, key).href(url));
-            urls.push((key, url));
-        }
-    }
-    let mut out = rich(content, spans)
-        .font(type_::body())
-        .color(t.text)
-        .w_full()
-        .wrap();
-    for link in links {
-        out = out.link(link);
-    }
-    out.on_link(move |_s: &mut AppState, id: &str, tx: &mut Tx| {
-        if let Some((_, url)) = urls.iter().find(|(key, _)| *key == id) {
-            let _ = tx.open_url(url);
-        }
-    })
-}
-
-/// Split a static sentence into per-word parts keeping the spaces, so the
-/// wrapping row can break lines at word boundaries.
-fn words(sentence: &'static str) -> Vec<Part> {
-    let mut parts = Vec::new();
-    let mut rest = sentence;
-    while !rest.is_empty() {
-        match rest.find(' ') {
-            Some(index) => {
-                parts.push(Part::Word(&rest[..index + 1]));
-                rest = &rest[index + 1..];
-            }
-            None => {
-                parts.push(Part::Word(rest));
-                break;
-            }
-        }
-    }
-    parts
-}
-
-fn bullet(parts: Vec<Part>, t: AwTheme) -> El {
-    row()
-        .items_start()
-        .w_full()
-        .pl(10.0)
-        .child(bullet_dot(t))
-        .child(flow(&parts, t).grow(1.0).shrink().min_w(0.0))
-}
-
-const SNOOZE_DAYS: i64 = 90;
 const POWER_USER_MIN_BUCKETS: usize = 6;
 const POWER_USER_MIN_HOSTS: usize = 2;
 const INSTALL_AGE_DAYS: i64 = 30;
@@ -146,13 +63,6 @@ impl Default for State {
 
 fn prefs() -> Prefs {
     Prefs::open(PREFS_APP_ID)
-}
-
-fn snooze(state: &mut State) {
-    state.supporter_nudge_hidden = true;
-    let until = (Utc::now() + chrono::Duration::days(SNOOZE_DAYS)).to_rfc3339();
-    state.supporter_nudge_snoozed_until = Some(until.clone());
-    let _ = prefs().set(SNOOZE_KEY, &until);
 }
 
 fn snooze_active(snoozed_until: Option<&str>, now: DateTime<Utc>) -> bool {
@@ -266,7 +176,7 @@ pub(crate) fn flush_engagement(state: &mut State) {
     if elapsed <= 0.0 {
         return;
     }
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let today = local_date_string(now);
     let mut store = prefs();
     let accrual = accrue_engagement_seconds(store.get(ENGAGED_SECONDS_KEY), &today, elapsed);
@@ -335,31 +245,6 @@ pub(crate) fn supporter_nudge_source(
     supporter_nudge_source_with_engagement(buckets, now, has_regular_engagement(now))
 }
 
-fn nudge_button(
-    key: &'static str,
-    label: &'static str,
-    fill: rune::Color,
-    action: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    text(label)
-        .font(type_::label())
-        .color(rgb(255, 255, 255))
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .focus_on_press()
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(4.0)
-        .radius(4.0)
-        .fill(fill)
-        .border(1.0, fill)
-        .border_layout()
-        .on_press(move |s: &mut AppState, tx: &mut Tx| action(s, tx))
-}
-
 pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
     if !matches!(s.route, Route::Home) || s.pages.home.supporter_nudge_evaluated {
         return;
@@ -367,7 +252,7 @@ pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
     let Some(core) = s.core_ready() else {
         return;
     };
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let server_supporter = json_truthy(core.settings.get("supporter"));
     let source = if s.pages.home.supporter_nudge_hidden
         || server_supporter
@@ -383,462 +268,327 @@ pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
     state.supporter_nudge_source = source;
 }
 
-fn supporter_nudge(source: &'static str, locale: &str, t: AwTheme) -> El {
-    let url = match source {
-        "inapp-tenure" => "https://activitywatch.net/go/?src=inapp-tenure",
-        "inapp-regular" => "https://activitywatch.net/go/?src=inapp-regular",
-        _ => "https://activitywatch.net/go/?src=inapp-setup",
-    };
-    row()
-        .key("home-supporter-nudge")
-        .w_full()
-        .items_center()
-        .gap(0.0)
-        .pl(20.0)
-        .py(12.0)
-        .radius(4.0)
-        .fill(rgb(212, 237, 218))
-        .border(1.0, rgb(195, 230, 203))
-        .border_layout()
-        .child(
-            text(crate::i18n::tr(locale, "home.supporterNudge.message"))
-                .font(type_::body())
-                .color(rgb(21, 87, 36))
-                .wrap(),
-        )
-        .child(
-            nudge_button(
-                "home-nudge-support",
-                crate::i18n::tr(locale, "home.supporterNudge.support"),
-                rgb(13, 110, 253),
-                move |s, tx| {
-                    snooze(&mut s.pages.home);
-                    let _ = tx.open_url(url);
-                },
-            )
-            .ml(8.0),
-        )
-        .child(
-            text(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
-                .font(type_::label())
-                .color(t.primary)
-                .key("home-nudge-not-now")
-                .role("button")
-                .label(crate::i18n::tr(locale, "home.supporterNudge.notNow"))
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .px(8.0)
-                .py(4.0)
-                .border(1.0, rune::Color::TRANSPARENT)
-                .border_layout()
-                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
-                .ml(4.0),
-        )
-        .child(el().grow(1.0))
-        .child(
-            el().w(55.7)
-                .h(31.0)
-                .center()
-                .key("home-nudge-close")
-                .role("button")
-                .label("Close supporter nudge")
-                .focusable(true)
-                .focus_on_press()
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .on_press(|s: &mut AppState, _tx: &mut Tx| snooze(&mut s.pages.home))
-                .child(text("×").font(type_::body()).color(rgb(21, 87, 36))),
-        )
-}
-
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
-    let mut survey_parts = vec![Part::Link(
-        "home-survey",
-        crate::i18n::tr(&locale, "home.surveyFill"),
-        "https://activitywatch.net/go/?src=inapp-survey&to=survey",
-    )];
-    survey_parts.push(Part::Word(" "));
-    survey_parts.extend(words(crate::i18n::tr(&locale, "home.surveyOr")));
-    survey_parts.push(Part::Word(" "));
-    survey_parts.push(Part::Link(
-        "home-vote-inline",
-        crate::i18n::tr(&locale, "home.voteForum"),
-        "https://activitywatch.net/go/?src=inapp-forum&to=forum",
-    ));
-    survey_parts.push(Part::Word(" "));
-    survey_parts.extend(words(crate::i18n::tr(&locale, "home.surveySuffix")));
-    let survey = flow(&survey_parts, t);
-
-    let spread_items: Vec<El> = vec![
-        bullet(
-            {
-                let mut p = words(crate::i18n::tr(&locale, "home.spreadReview"));
-                p.push(Part::Word(" "));
-                p.push(Part::Link(
-                    "home-alternativeto",
-                    "AlternativeTo",
-                    "https://alternativeto.net/software/activitywatch/",
+    let locale = locale.as_str();
+    let tr = |key: &'static str| crate::i18n::tr(locale, key);
+    let core = match &s.core {
+        Load::Ready(core) => core,
+        Load::Loading => {
+            return page_card("page-home", t)
+                .gap(0.0)
+                .child(ui::page_header(
+                    tr("home.overview.title"),
+                    Some(tr("home.overview.loading").to_string()),
+                    el(),
+                    t,
+                ))
+                .child(ui::empty_state(
+                    "home-loading",
+                    tr("home.overview.loading"),
+                    None,
+                    t,
                 ));
-                p
-            },
-            t,
-        ),
-        bullet(
-            {
-                let mut p = words(crate::i18n::tr(&locale, "home.spreadVote"));
-                p.push(Part::Word(" "));
-                p.push(Part::Link(
-                    "home-producthunt",
-                    "ProductHunt",
-                    "https://www.producthunt.com/posts/activitywatch",
-                ));
-                p
-            },
-            t,
-        ),
-        bullet(
-            {
-                let mut p = words(crate::i18n::tr(&locale, "home.spreadFollow"));
-                p.push(Part::Word(" "));
-                p.push(Part::Link(
-                    "home-twitter",
-                    "Twitter",
-                    "https://twitter.com/ActivityWatchIt",
-                ));
-                p.push(Part::Word(" / "));
-                p.push(Part::Link(
-                    "home-facebook",
-                    "Facebook",
-                    "https://www.facebook.com/ActivityWatch",
-                ));
-                p
-            },
-            t,
-        ),
-        bullet(
-            {
-                let mut p = words(crate::i18n::tr(&locale, "home.spreadStar"));
-                p.push(Part::Word(" "));
-                p.push(Part::Link(
-                    "home-github",
-                    "GitHub",
-                    "https://github.com/ActivityWatch/activitywatch",
-                ));
-                p
-            },
-            t,
-        ),
-    ];
-
-    let donate_items: Vec<El> = vec![
-        bullet(
-            vec![Part::Link(
-                "home-patreon",
-                "Patreon",
-                "https://www.patreon.com/erikbjare",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-opencollective",
-                "Open Collective",
-                "https://opencollective.com/activitywatch",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-liberapay",
-                "Liberapay",
-                "https://liberapay.com/ActivityWatch/",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-other-methods",
-                crate::i18n::tr(&locale, "home.otherDonationMethods"),
-                "https://activitywatch.net/donate/",
-            )],
-            t,
-        ),
-    ];
-
-    let resource_items: Vec<El> = vec![
-        bullet(
-            vec![Part::Link(
-                "home-website",
-                crate::i18n::tr(&locale, "home.website"),
-                "https://activitywatch.net/",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-docs",
-                crate::i18n::tr(&locale, "home.documentation"),
-                "https://docs.activitywatch.net/",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-forum",
-                crate::i18n::tr(&locale, "home.forum"),
-                "https://forum.activitywatch.net/",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-discord",
-                crate::i18n::tr(&locale, "home.discord"),
-                "https://discord.gg/vDskV9q",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-reddit",
-                crate::i18n::tr(&locale, "home.reddit"),
-                "https://www.reddit.com/r/activitywatch/",
-            )],
-            t,
-        ),
-        bullet(
-            vec![Part::Link(
-                "home-github-resource",
-                "GitHub",
-                "https://github.com/ActivityWatch/activitywatch",
-            )],
-            t,
-        ),
-    ];
-
-    // Bootstrap's row is two equal `col-md-6` columns with a 30px gutter.
-    // Flexible halves keep that geometry at the desktop width and allow the
-    // pair to wrap instead of overflowing on narrow windows.
-    let mut spread_col = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(320.0)
-        .gap(0.0)
-        .child(section_title(crate::i18n::tr(&locale, "home.spreadTitle"), t).mb(8.0))
-        .child(
-            text(crate::i18n::tr(&locale, "home.spread1"))
-                .font(type_::body())
-                .color(t.text)
-                .w_full()
-                .wrap()
-                .mb(16.0),
-        );
-    for item in spread_items {
-        spread_col = spread_col.child(item);
-    }
-    // Bootstrap's `<ul>` contributes its 1rem bottom margin to the row.
-    spread_col = spread_col.pb(16.0);
-
-    let mut support_col = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(320.0)
-        .gap(0.0)
-        .child(section_title(crate::i18n::tr(&locale, "home.supportTitle"), t).mb(8.0))
-        .child({
-            let mut parts = words(crate::i18n::tr(&locale, "home.subscribeIntro"));
-            parts.push(Part::Word(" "));
-            parts.push(Part::Link(
-                "home-support",
-                crate::i18n::tr(&locale, "home.subscribeCta"),
-                "https://activitywatch.net/go/?src=inapp-home",
-            ));
-            flow(&parts, t).mb(16.0)
-        })
-        .child(
-            text(crate::i18n::tr(&locale, "home.support1"))
-                .font(type_::body())
-                .color(t.text)
-                .w_full()
-                .wrap()
-                .mb(16.0),
-        );
-    for item in donate_items {
-        support_col = support_col.child(item);
-    }
-    // Bootstrap's `<ul>` bottom margin separates the donation list from the
-    // final support paragraph.
-    support_col = support_col.pb(16.0).child(
-        {
-            let mut parts = words(crate::i18n::tr(&locale, "home.support2"));
-            parts.push(Part::Word(" "));
-            parts.push(Part::Link(
-                "home-donate",
-                crate::i18n::tr(&locale, "home.donationPage"),
-                "https://activitywatch.net/donate/",
-            ));
-            parts.push(Part::Word("."));
-            flow(&parts, t)
         }
-        .mt(16.0),
+        Load::Error(error) => {
+            let retry = ui::button_ghost("home-retry", tr("home.overview.retry"), t, |s, _| {
+                s.core_loader.cancel();
+                s.core = Load::Loading;
+                s.force_refresh = true;
+                s.next_refresh = 0.0;
+            });
+            return page_card("page-home", t)
+                .gap(0.0)
+                .child(ui::page_header(
+                    tr("home.overview.title"),
+                    Some(tr("home.overview.subtitle").to_string()),
+                    retry,
+                    t,
+                ))
+                .child(
+                    ui::notice(
+                        "home-error",
+                        ui::NoticeTone::Error,
+                        format!("{}: {error}", tr("home.overview.errorTitle")),
+                        t,
+                    )
+                    .mt(16.0),
+                );
+        }
+    };
+
+    let hosts = core.hostnames();
+    let first_host = hosts
+        .first()
+        .cloned()
+        .unwrap_or_else(|| core.hostname.clone());
+    let bucket_count = core.buckets.len();
+    let host_count = hosts.len();
+    let controls = row()
+        .center_y()
+        .gap(8.0)
+        .child(ui::button_primary(
+            "home-open-activity",
+            tr("home.overview.openActivity"),
+            t,
+            move |s, _| {
+                s.set_route(crate::activity_route(&first_host));
+            },
+        ))
+        .child(ui::button_ghost(
+            "home-open-timeline",
+            tr("home.overview.openTimeline"),
+            t,
+            |s, _| {
+                s.set_route(Route::Timeline);
+            },
+        ));
+
+    let mut by_host: BTreeMap<String, Vec<&Bucket>> = BTreeMap::new();
+    for bucket in core.buckets.values() {
+        by_host
+            .entry(bucket.hostname.clone())
+            .or_default()
+            .push(bucket);
+    }
+    for buckets in by_host.values_mut() {
+        buckets.sort_by(|a, b| a.id.cmp(&b.id));
+    }
+    let mut ordered_hosts: Vec<String> = Vec::new();
+    if !core.hostname.is_empty() {
+        ordered_hosts.push(core.hostname.clone());
+    }
+    for host in hosts {
+        if !ordered_hosts.contains(&host) {
+            ordered_hosts.push(host);
+        }
+    }
+    for host in by_host.keys() {
+        if !ordered_hosts.contains(host) {
+            ordered_hosts.push(host.clone());
+        }
+    }
+
+    let last_event = core
+        .buckets
+        .values()
+        .filter_map(|bucket| {
+            bucket.last_updated.or_else(|| {
+                core.bucket_events(&bucket.id)
+                    .iter()
+                    .map(|e| e.timestamp)
+                    .max()
+            })
+        })
+        .max()
+        .map(|ts| ts.with_timezone(&Local).format("%b %-d, %H:%M").to_string());
+    let last_event_value = last_event.clone().unwrap_or_else(|| "—".into());
+    let count_label = |count: usize, singular: &'static str, plural: &'static str| {
+        if count == 1 {
+            tr(singular).to_string()
+        } else {
+            tr(plural).to_lowercase()
+        }
+    };
+    let sources_meta = format!(
+        "{bucket_count} {} · {host_count} {}",
+        count_label(
+            bucket_count,
+            "home.overview.bucketOne",
+            "home.overview.buckets"
+        ),
+        count_label(host_count, "home.overview.hostOne", "home.overview.hosts"),
     );
 
-    let mut resources_col = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(320.0)
+    let mut page = page_card("page-home", t)
         .gap(0.0)
-        .child(section_title(crate::i18n::tr(&locale, "home.resourcesTitle"), t).mb(8.0));
-    for item in resource_items {
-        resources_col = resources_col.child(item);
-    }
-    resources_col = resources_col.pb(16.0);
+        .child(ui::page_header(
+            tr("home.overview.title"),
+            Some(format!(
+                "{} · {}",
+                core.hostname,
+                tr("home.overview.subtitle")
+            )),
+            controls,
+            t,
+        ))
+        .child(
+            ui::stat_strip(
+                "home-stats",
+                t,
+                vec![
+                    ui::stat(
+                        tr("home.overview.host"),
+                        core.hostname.clone(),
+                        Some(tr("home.overview.connected").to_string()),
+                        t,
+                    ),
+                    ui::stat(
+                        tr("home.overview.buckets"),
+                        bucket_count.to_string(),
+                        Some(format!(
+                            "{host_count} {}",
+                            count_label(host_count, "home.overview.hostOne", "home.overview.hosts")
+                        )),
+                        t,
+                    ),
+                    ui::stat(
+                        tr("home.overview.lastEvent"),
+                        last_event_value,
+                        last_event.map(|_| tr("home.overview.localTime").to_string()),
+                        t,
+                    ),
+                    ui::stat(
+                        tr("home.overview.server"),
+                        core.server_version.clone(),
+                        None,
+                        t,
+                    ),
+                ],
+            )
+            .mt(10.0),
+        );
 
-    let working_col = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(320.0)
-        .gap(0.0)
-        .child(section_title(crate::i18n::tr(&locale, "home.workingOnTitle"), t).mb(8.0))
-        .child({
-            let mut parts = words(crate::i18n::tr(&locale, "home.workingOnPrefix"));
-            parts.push(Part::Word(" "));
-            parts.push(Part::Link(
-                "home-dev-updates",
-                crate::i18n::tr(&locale, "home.devUpdates"),
-                "https://forum.activitywatch.net/c/news",
-            ));
-            parts.push(Part::Word(" "));
-            parts.extend(words(crate::i18n::tr(&locale, "home.workingOnMiddle")));
-            parts.push(Part::Word(" "));
-            parts.push(Part::Link(
-                "home-github-release",
-                "GitHub",
-                "https://github.com/ActivityWatch/activitywatch",
-            ));
-            parts.push(Part::Word(" "));
-            parts.extend(words(crate::i18n::tr(&locale, "home.workingOnSuffix")));
-            flow(&parts, t)
-        })
-        .pb(16.0);
-
-    let now = Utc::now();
-    let nudge_source = s.core_ready().and_then(|core| {
-        let server_supporter = json_truthy(core.settings.get("supporter"));
-        if !s.pages.home.supporter_nudge_evaluated
-            || s.pages.home.supporter_nudge_hidden
-            || server_supporter
-            || legacy_supporter()
-            || snooze_active(s.pages.home.supporter_nudge_snoozed_until.as_deref(), now)
-        {
-            None
-        } else {
-            s.pages.home.supporter_nudge_source
-        }
-    });
-
-    let mut page = page_card("page-home", t).gap(0.0);
-    if let Some(source) = nudge_source {
-        page = page.child(supporter_nudge(source, &locale, t).mb(16.0));
-    }
-    page.child(page_title(crate::i18n::tr(&locale, "home.greeting"), t).mb(8.0))
-        .child({
-            let android = if cfg!(target_os = "android") {
-                crate::i18n::tr(&locale, "home.introAndroid")
-            } else {
-                ""
+    let mut sources = col()
+        .key("home-sources")
+        .w_full()
+        .mt(12.0)
+        .gap(6.0)
+        .child(ui::section_head(
+            tr("home.overview.sources"),
+            Some(sources_meta),
+            t,
+        ));
+    if bucket_count == 0 {
+        sources = sources.child(ui::empty_state(
+            "home-empty-sources",
+            format!(
+                "{} {}",
+                tr("home.overview.noSources"),
+                tr("home.overview.noSourcesHelp")
+            ),
+            Some(ui::button_ghost(
+                "home-browse-data",
+                tr("home.overview.browseData"),
+                t,
+                |s, _| s.set_route(Route::Buckets),
+            )),
+            t,
+        ));
+    } else {
+        for host in &ordered_hosts {
+            let Some(buckets) = by_host.get(host) else {
+                continue;
             };
-            text(crate::i18n::interpolate(
-                crate::i18n::tr(&locale, "home.intro1"),
-                &[("android", android)],
-            ))
-            .font(type_::body())
-            .color(t.text)
-            .w_full()
-            .wrap()
-            .mb(16.0)
-        })
-        .child(
-            text(crate::i18n::tr(&locale, "home.intro3"))
-                .font(type_::body())
-                .color(t.text)
-                .w_full()
-                .wrap()
-                .mb(16.0),
-        )
-        // Upstream deliberately removes the bottom margin from the thanks
-        // paragraph, so the survey line follows immediately as the next line.
-        // Grouping keeps the page-wide rhythm outside without inserting the
-        // page gap between these two paragraphs.
-        .child(
-            col()
-                .gap(0.0)
-                .child(
-                    text(crate::i18n::tr(&locale, "home.thanks"))
-                        .font(type_::body())
-                        .color(t.text),
-                )
-                .child(survey)
-                .mb(16.0),
-        )
-        .child(divider(t).mb(16.0))
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .flex_wrap()
-                .gap(30.0)
-                .child(spread_col)
-                .child(support_col)
-                .mb(16.0),
-        )
-        .child(divider(t).mb(16.0))
-        .child(
-            row()
-                .w_full()
-                .items_start()
-                .flex_wrap()
-                .gap(30.0)
-                .child(resources_col)
-                .child(working_col)
-                .mb(16.0),
-        )
-        .child(divider(t).mb(16.0))
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .center_y()
-                .child(
-                    text(format!("{} ", crate::i18n::tr(&locale, "home.landingHint")))
-                        .font(type_::small().italic())
-                        .color(t.text),
-                )
-                .child(
-                    text(crate::i18n::tr(&locale, "nav.settings"))
-                        .font(type_::small().italic())
-                        .color(t.primary)
-                        .key("home-landing-settings")
-                        .role("link")
-                        .label(crate::i18n::tr(&locale, "nav.settings"))
-                        .focusable(true)
-                        .focus_on_press()
-                        .press_on_return()
-                        .cursor(Cursor::Pointer)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                            s.set_route(Route::Settings {
-                                group: SettingsGroup::General,
-                                builder_open: false,
+            if buckets.is_empty() {
+                continue;
+            }
+            sources = sources.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.0)
+                    .mt(6.0)
+                    .pb(4.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+                    .child(icon(&ui::icons::HOST, 14.0).color(t.quiet))
+                    .child(text(host.clone()).font(type_::strong()).color(t.text))
+                    .child(ui::section_meta(
+                        format!(
+                            "{} {}",
+                            buckets.len(),
+                            count_label(
+                                buckets.len(),
+                                "home.overview.bucketOne",
+                                "home.overview.buckets"
+                            )
+                        ),
+                        t,
+                    )),
+            );
+            for bucket in buckets {
+                let id = bucket.id.clone();
+                let route_id = id.clone();
+                let updated = bucket
+                    .last_updated
+                    .or_else(|| {
+                        core.bucket_events(&bucket.id)
+                            .iter()
+                            .map(|event| event.timestamp)
+                            .max()
+                    })
+                    .map(|ts| ts.with_timezone(&Local).format("%b %-d, %H:%M").to_string())
+                    .unwrap_or_else(|| tr("home.overview.none").to_string());
+                sources = sources.child(
+                    ui::pressable(format!("home-bucket-{}-{}", host, bucket.id), id.clone())
+                        .w_full()
+                        .min_h(32.0)
+                        .px(8.0)
+                        .py(4.0)
+                        .center_y()
+                        .gap(10.0)
+                        .radius(ui::RADIUS_CONTROL)
+                        .hover_fill(t.surface_muted)
+                        .press_fill(t.recess)
+                        .focus_ring(2.0, 2.0, t.primary)
+                        .child(icon(&ui::icons::DATABASE, 14.0).color(t.quiet))
+                        .child(
+                            text(id)
+                                .font(type_::mono_small())
+                                .color(t.text)
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(bucket._type.clone())
+                                .font(type_::label())
+                                .color(t.quiet),
+                        )
+                        .child(text(updated).font(type_::label()).color(t.quiet))
+                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.set_route(Route::Bucket {
+                                id: route_id.clone(),
                             });
                         }),
-                )
-                .child(text(".").font(type_::small().italic()).color(t.text)),
-        )
-}
+                );
+            }
+        }
+    }
+    page = page.child(sources);
 
+    page.child(
+        row()
+            .w_full()
+            .mt(16.0)
+            .pt(12.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+            .center_y()
+            .gap(12.0)
+            .flex_wrap()
+            .child(
+                text(tr("home.overview.helpHint"))
+                    .font(type_::label())
+                    .color(t.text_muted)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(220.0)
+                    .wrap(),
+            )
+            .child(ui::button_quiet(
+                "home-help-about",
+                tr("home.overview.help"),
+                t,
+                |s, _| {
+                    s.set_route(Route::Settings {
+                        group: SettingsGroup::General,
+                        builder_open: false,
+                    });
+                },
+            )),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

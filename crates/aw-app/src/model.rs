@@ -24,7 +24,7 @@ pub struct CoreRequest {
 
 impl CoreRequest {
     pub fn local_day() -> Self {
-        let (start, end) = crate::api::local_day_range(chrono::Local::now());
+        let (start, end) = crate::api::local_day_range(crate::clock::now_local());
         Self {
             host: None,
             start,
@@ -798,7 +798,7 @@ fn add_calendar_months(date: chrono::NaiveDate, months: i32) -> chrono::NaiveDat
 
 /// Today's logical date under the upstream start-of-day offset.
 pub fn today_with_offset(start_of_day: &str) -> chrono::NaiveDate {
-    let now = chrono::Local::now();
+    let now = crate::clock::now_local();
     let (hour, minute) = parse_start_of_day(start_of_day);
     let boundary = now
         .date_naive()
@@ -873,7 +873,7 @@ pub fn local_period_range_with_settings(
                     if last >= first {
                         let (hour, minute) = parse_start_of_day(start_of_day);
                         let start = local_wall_datetime(first, hour, minute)
-                            .unwrap_or_else(|| chrono::Local::now().with_timezone(&Utc));
+                            .unwrap_or_else(|| crate::clock::now_local().with_timezone(&Utc));
                         let end =
                             local_wall_datetime(last + chrono::Duration::days(1), hour, minute)
                                 .unwrap_or(start + chrono::Duration::days(1));
@@ -913,7 +913,7 @@ pub fn local_period_range_with_settings(
     };
     let (hour, minute) = parse_start_of_day(start_of_day);
     let start = local_wall_datetime(start_date, hour, minute)
-        .unwrap_or_else(|| chrono::Local::now().with_timezone(&Utc));
+        .unwrap_or_else(|| crate::clock::now_local().with_timezone(&Utc));
     let end =
         local_wall_datetime(end_date, hour, minute).unwrap_or(start + chrono::Duration::days(1));
     (start, end)
@@ -1011,6 +1011,34 @@ pub fn format_duration_locale(seconds: f64, locale: &str) -> String {
     parts.join(" ")
 }
 
+/// Display duration that keeps every nonzero unit (including exact seconds)
+/// while dropping zero tails, so "54m 0s" reads as "54m" and "1h 30m" stays
+/// intact. Localized unit suffixes match the upstream duration catalog.
+pub fn format_duration_compact(seconds: f64, locale: &str) -> String {
+    let total = if seconds.is_finite() {
+        seconds.max(0.0).floor() as i64
+    } else {
+        0
+    };
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let secs = total % 60;
+    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
+    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
+    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
+    let mut parts = Vec::new();
+    if hours > 0 {
+        parts.push(format!("{hours}{hour_unit}"));
+    }
+    if minutes > 0 || (hours > 0 && secs > 0) {
+        parts.push(format!("{minutes}{minute_unit}"));
+    }
+    if secs > 0 || parts.is_empty() {
+        parts.push(format!("{secs}{second_unit}"));
+    }
+    parts.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,6 +1065,16 @@ mod tests {
             .into_iter()
             .map(|bucket| (bucket.id.clone(), bucket))
             .collect()
+    }
+
+    #[test]
+    fn compact_duration_keeps_nonzero_units_and_drops_zero_tails() {
+        assert_eq!(format_duration_compact(0.0, "en"), "0s");
+        assert_eq!(format_duration_compact(59.9, "fr"), "59s");
+        assert_eq!(format_duration_compact(3240.0, "en"), "54m");
+        assert_eq!(format_duration_compact(3723.0, "fr"), "1h 2min 3s");
+        assert_eq!(format_duration_compact(3600.0, "en"), "1h");
+        assert_eq!(format_duration_compact(3660.0, "en"), "1h 1m");
     }
 
     #[test]

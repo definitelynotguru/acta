@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::AppState;
 use crate::model::{Load, buckets_afk, buckets_window};
 use crate::routes::{Route, SettingsGroup};
-use crate::theme::{AwTheme, awtype as type_, rgb};
+use crate::theme::{AwTheme, awtype as type_};
 use crate::updater::Version;
 
 pub const SHORT_BACKOFF_PERIOD_SECONDS: i64 = 24 * 60 * 60;
@@ -250,7 +250,7 @@ fn startup_write_effect(s: &AppState, key: &str, value: &Value) -> StartupWriteE
     let Some(core) = s.core_ready() else {
         return StartupWriteEffect::Bookkeeping;
     };
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     match key {
         "newReleaseCheckData" => {
             let release = release_offer(s);
@@ -831,12 +831,17 @@ pub fn error_boundary_message(
     Some(fallback.to_string())
 }
 
-fn alert_colors(variant: AlertVariant) -> (rune::Color, rune::Color, rune::Color) {
+fn alert_colors(variant: AlertVariant, t: AwTheme) -> (rune::Color, rune::Color, rune::Color) {
+    let fg = alert_tone(variant, t);
+    (fg, fg.alpha(0.10), fg.alpha(0.35))
+}
+
+fn alert_tone(variant: AlertVariant, t: AwTheme) -> rune::Color {
     match variant {
-        AlertVariant::Info => (rgb(209, 236, 241), rgb(190, 229, 235), rgb(12, 84, 96)),
-        AlertVariant::Success => (rgb(212, 237, 218), rgb(195, 230, 203), rgb(21, 87, 36)),
-        AlertVariant::Warning => (rgb(255, 243, 205), rgb(255, 238, 186), rgb(133, 100, 4)),
-        AlertVariant::Danger => (rgb(248, 215, 218), rgb(245, 198, 203), rgb(114, 28, 36)),
+        AlertVariant::Info => t.primary,
+        AlertVariant::Success => t.success,
+        AlertVariant::Warning => t.warning,
+        AlertVariant::Danger => t.danger,
     }
 }
 
@@ -848,21 +853,21 @@ enum AlertVariant {
     Danger,
 }
 
-fn alert_shell(key: impl Into<String>, variant: AlertVariant) -> El {
-    let (fill, border, _) = alert_colors(variant);
+fn alert_shell(key: impl Into<String>, variant: AlertVariant, t: AwTheme) -> El {
+    let fg = alert_tone(variant, t);
     col()
         .key(key.into())
         .w_full()
         .my(8.0)
         .radius(4.0)
-        .fill(fill)
-        .border(1.0, border)
-        .px(15.0)
-        .py(10.0)
+        .fill(fg.alpha(0.10))
+        .border_sides([0.0, 0.0, 0.0, 3.0], fg)
+        .px(12.0)
+        .py(9.0)
 }
 
-fn alert_color(variant: AlertVariant) -> rune::Color {
-    alert_colors(variant).2
+fn alert_color(variant: AlertVariant, t: AwTheme) -> rune::Color {
+    alert_tone(variant, t)
 }
 
 fn close_button(
@@ -881,6 +886,7 @@ fn close_button(
         .press_on_return()
         .cursor(Cursor::Pointer)
         .px(4.0)
+        .focus_ring(2.0, 2.0, color)
         .on_press(action)
 }
 
@@ -1066,7 +1072,7 @@ fn release_available_text(locale: &str, version: &str) -> String {
 
 fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
     let mut root = col().key("new-release-notification-root").w_full();
-    let color = alert_color(AlertVariant::Info);
+    let color = alert_color(AlertVariant::Info, t);
     let visible =
         s.pages.notifications.release_visible && !s.pages.notifications.release_dismissed_session;
     if visible {
@@ -1108,7 +1114,7 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
                 color,
             ));
         root = root.child(
-            alert_shell("new-release-notification", AlertVariant::Info).child(
+            alert_shell("new-release-notification", AlertVariant::Info, t).child(
                 row()
                     .w_full()
                     .items_start()
@@ -1122,9 +1128,9 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
         );
     }
     if s.pages.notifications.release_follow_up_visible {
-        let success = alert_color(AlertVariant::Success);
+        let success = alert_color(AlertVariant::Success, t);
         root = root.child(
-            alert_shell("new-release-disabled-followup", AlertVariant::Success).child(
+            alert_shell("new-release-disabled-followup", AlertVariant::Success, t).child(
                 row()
                     .w_full()
                     .items_start()
@@ -1166,7 +1172,7 @@ fn new_release_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
     root
 }
 
-fn radio_option(index: u8, selected: Option<u8>, color: rune::Color) -> El {
+fn radio_option(index: u8, selected: Option<u8>, color: rune::Color, t: AwTheme) -> El {
     let selected_here = selected == Some(index);
     col()
         .key(format!("poll-option-{index}"))
@@ -1183,11 +1189,8 @@ fn radio_option(index: u8, selected: Option<u8>, color: rune::Color) -> El {
                 .size(16.0, 16.0)
                 .radius(8.0)
                 .border(1.0, color)
-                .fill(if selected_here {
-                    color
-                } else {
-                    rgb(255, 255, 255)
-                })
+                .fill(if selected_here { color } else { t.surface })
+                .focus_ring(2.0, 2.0, t.primary)
                 .role("radio")
                 .label(format!("Rating {index}"))
                 .focusable(true)
@@ -1236,14 +1239,15 @@ fn small_button(
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     text(label)
-        .font(type_::small())
+        .font(type_::tab())
         .color(color)
         .key(key)
-        .px(7.0)
-        .py(2.0)
-        .radius(4.0)
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(2.0)
         .fill(fill)
-        .border(1.0, color)
+        .border(1.0, fill)
         .role("button")
         .label(label)
         .focusable(true)
@@ -1390,9 +1394,9 @@ fn negative_follow_up(locale: &str, color: rune::Color, link: rune::Color) -> El
         ))
 }
 
-fn user_poll_banner(s: &AppState, locale: &str) -> El {
+fn user_poll_banner(s: &AppState, locale: &str, t: AwTheme) -> El {
     let mut root = col().key("user-satisfaction-poll-root").w_full();
-    let color = alert_color(AlertVariant::Info);
+    let color = alert_color(AlertVariant::Info, t);
     let visible =
         s.pages.notifications.poll_visible && !s.pages.notifications.poll_dismissed_session;
     if visible {
@@ -1402,10 +1406,11 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
                 index,
                 s.pages.notifications.poll_rating,
                 color,
+                t,
             ));
         }
         root = root.child(
-            alert_shell("user-satisfaction-poll", AlertVariant::Info)
+            alert_shell("user-satisfaction-poll", AlertVariant::Info, t)
                 .child(
                     row()
                         .w_full()
@@ -1440,8 +1445,8 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
                         .child(small_button(
                             "user-poll-submit",
                             notification_label(locale, "ui.userPoll.submit"),
-                            rgb(255, 255, 255),
-                            color,
+                            t.on_selection,
+                            t.primary,
                             |s: &mut AppState, _tx: &mut Tx| submit_poll(s),
                         )),
                 ),
@@ -1455,7 +1460,7 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
             negative_follow_up(locale, color, color)
         };
         root = root.child(
-            alert_shell("user-poll-followup", AlertVariant::Info).child(
+            alert_shell("user-poll-followup", AlertVariant::Info, t).child(
                 row()
                     .w_full()
                     .items_start()
@@ -1473,7 +1478,7 @@ fn user_poll_banner(s: &AppState, locale: &str) -> El {
     root
 }
 
-fn watcher_banner(stale: &StaleWatcher, color: rune::Color) -> El {
+fn watcher_banner(stale: &StaleWatcher, color: rune::Color, t: AwTheme) -> El {
     let minutes = if stale.minutes_ago == 1 {
         "1 minute".to_string()
     } else {
@@ -1482,6 +1487,7 @@ fn watcher_banner(stale: &StaleWatcher, color: rune::Color) -> El {
     alert_shell(
         format!("watcher-stale-{}", stale.watcher_type),
         AlertVariant::Warning,
+        t,
     )
     .child(
         row()
@@ -1540,7 +1546,7 @@ fn watcher_banner(stale: &StaleWatcher, color: rune::Color) -> El {
     )
 }
 
-pub(crate) fn watcher_liveness(s: &AppState) -> El {
+pub(crate) fn watcher_liveness(s: &AppState, t: AwTheme) -> El {
     let mut root = col().key("watcher-liveness-root").w_full();
     let Route::Activity { host, .. } = &s.route else {
         return root;
@@ -1555,14 +1561,14 @@ pub(crate) fn watcher_liveness(s: &AppState) -> El {
         .iter()
         .cloned()
         .collect::<HashSet<_>>();
-    let color = alert_color(AlertVariant::Warning);
-    for stale in stale_watchers(&core.buckets, host, &dismissed, Utc::now()) {
-        root = root.child(watcher_banner(&stale, color));
+    let color = alert_color(AlertVariant::Warning, t);
+    for stale in stale_watchers(&core.buckets, host, &dismissed, crate::clock::now_utc()) {
+        root = root.child(watcher_banner(&stale, color, t));
     }
     root
 }
 
-fn error_boundary(s: &AppState) -> El {
+fn error_boundary(s: &AppState, t: AwTheme) -> El {
     let mut root = col().key("error-boundary-root").w_full();
     let Load::Error(message) = &s.core else {
         return root;
@@ -1570,10 +1576,10 @@ fn error_boundary(s: &AppState) -> El {
     if s.pages.notifications.error_dismissed.contains(message) {
         return root;
     }
-    let color = alert_color(AlertVariant::Danger);
+    let color = alert_color(AlertVariant::Danger, t);
     let key_message = message.clone();
     root = root.child(
-        alert_shell("error-boundary-alert", AlertVariant::Danger).child(
+        alert_shell("error-boundary-alert", AlertVariant::Danger, t).child(
             row()
                 .w_full()
                 .items_start()
@@ -1604,11 +1610,11 @@ fn error_boundary(s: &AppState) -> El {
 /// hint, which is already rendered inside the Activity page.
 pub fn view(s: &AppState, _t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
-    col()
-        .key("global-notifications")
-        .w_full()
-        .child(error_boundary(s))
-        .child(user_poll_banner(s, &locale))
+    let mut root = col().key("global-notifications").w_full();
+    if !matches!(s.route, Route::Home) {
+        root = root.child(error_boundary(s, _t));
+    }
+    root.child(user_poll_banner(s, &locale, _t))
         .child(if cfg!(target_os = "android") {
             col().key("release-notification-disabled-android")
         } else {

@@ -1396,15 +1396,15 @@ fn embedded_day_activity_total_ignores_events_outside_logical_day() {
         .filter_map(|element| element.text)
         .collect::<Vec<_>>();
     assert!(
-        texts.iter().any(|text| text.starts_with("Time active")),
+        texts.iter().any(|text| text == "Active time"),
         "Activity header missing: {texts:?}"
     );
     assert!(
-        texts.iter().any(|text| text == "1h 2m 0s"),
+        texts.iter().any(|text| text == "1h 2m"),
         "Activity total should include only the event inside the logical day: {texts:?}"
     );
     assert!(
-        !texts.iter().any(|text| text == "2h 4m 0s"),
+        !texts.iter().any(|text| text.starts_with("2h 4m")),
         "Activity total doubled outside-day history: {texts:?}"
     );
 }

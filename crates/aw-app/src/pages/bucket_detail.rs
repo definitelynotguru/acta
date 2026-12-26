@@ -5,7 +5,7 @@ use aw_models::Event;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use rune::{
     Color, Cursor, Cx, El, Icon, Latest, LineCap, ScrollSpec, Shape, TextEdit, Tx, canvas, col, el,
-    hairline, icon, row, spacer, text, text_input,
+    hairline, icon, row, spacer, text,
 };
 
 use rune_kit::{DateField, DateFieldState, DateValue};
@@ -13,8 +13,9 @@ use rune_kit::{DateField, DateFieldState, DateValue};
 use crate::AppState;
 use crate::model::Load;
 use crate::routes::Route;
-use crate::shell::{page_card, page_title};
+use crate::shell::page_card;
 use crate::theme::AwTheme;
+use crate::ui;
 
 use crate::pages::buckets::util;
 use crate::pages::event_editor::vue_number_input_value;
@@ -23,14 +24,6 @@ use crate::pages::event_editor_datetime::{self, EditorDateTimeField};
 const PAGE_SIZE: usize = 100;
 const LIST_H: f32 = 400.0;
 
-static SYNC: Icon = Icon::svg(
-    "sync",
-    r#"<svg viewBox="0 0 512 512"><path d="M440.6 12.6c0-0.2 0-0.4 0-0.6 0-6.6 5.4-12 12-12h47.4c6.6 0 12 5.4 12 12v200.3c0 6.6-5.4 12-12 12h-200.2c-6.6 0-12-5.4-12-12v-47.4 0c0-6.6 5.4-12 12-12 0.2 0 0.4 0 0.6 0l101.5 4.9c-28.9-42.9-94.3-77.8-146-77.8-76.5 0-153.1 60.3-171 134.7-1.2 5.1-6.4 9.3-11.7 9.3h-49c-6.6 0-12-5.4-12-12 0-0.6 0.1-1.6 0.2-2.2 21.6-114.9 122.4-201.8 243.5-201.8h0.3c63.2 0 147.7 39.1 188.5 87.3zM255.8 432c76.5 0 153.1-60.4 171-134.7 1.2-5.1 6.4-9.3 11.7-9.3h49c6.6 0 12 5.4 12 12 0 0.6-0.1 1.6-0.2 2.2-21.6 114.9-122.4 201.8-243.6 201.8h-0.2c-63.1 0-147.5-39.1-188.4-87.2l4.1 82.6c0 0.2 0 0.4 0 0.6 0 6.6-5.4 12-12 12h0-47.3c-6.6 0-12-5.4-12-12v-200.3c0-6.6 5.4-12 12-12h200.2c6.6 0 12 5.4 12 12v47.4 0c0 6.6-5.4 12-12 12-0.2 0-0.4 0-0.6 0l-101.8-4.9c28.8 42.9 94.1 77.8 145.8 77.8h0.2z" fill="currentColor"/></svg>"#,
-);
-static EDIT: Icon = Icon::svg(
-    "edit",
-    r#"<svg viewBox="0 0 576 512"><path d="M402.6 83.2l90.2 90.2c3.8 3.8 3.8 10 0 13.8l-218.4 218.4-92.8 10.3c-12.4 1.4-22.9-9.1-21.5-21.5l10.3-92.8 218.4-218.4c3.8-3.8 10-3.8 13.8 0zM564.6 60.3c15.2 15.2 15.2 39.9 0 55.2l-35.4 35.4c-3.8 3.8-10 3.8-13.8 0l-90.2-90.2c-3.8-3.8-3.8-10 0-13.8l35.4-35.4c15.3-15.2 40-15.2 55.2 0zM384 346.2c0-3.2 1.3-6.2 3.5-8.5l40-40c7.6-7.5 20.5-2.2 20.5 8.5v157.8c0 26.5-21.5 48-48 48h-352c-26.5 0-48-21.5-48-48v-352c0-26.5 21.5-48 48-48h285.8c10.7 0 16.1 12.9 8.5 20.5l-40 40c-2.3 2.2-5.3 3.5-8.5 3.5h-229.8v320h320v-101.8z" fill="currentColor"/></svg>"#,
-);
 static TAGS: Icon = Icon::svg(
     "tags",
     r#"<svg viewBox="0 0 640 512"><path d="M497.9 225.9c18.7 18.7 18.7 49.1 0 67.9l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-211.9-211.9c-7.8-7.8-14.1-23-14.1-33.9v-204.1c0-26.5 21.5-48 48-48h204.1c11 0 26.2 6.3 33.9 14.1zM112 160c26.5 0 48-21.5 48-48s-21.5-48-48-48-48 21.5-48 48 21.5 48 48 48zM625.9 293.8l-204.1 204.1c-18.7 18.7-49.1 18.7-67.9 0l-0.4-0.4 174.1-174.1c17-17 26.4-39.6 26.4-63.6s-9.4-46.6-26.4-63.6l-196.2-196.2h48.7c11 0 26.2 6.3 33.9 14.1l211.9 211.9c18.7 18.7 18.7 49.1 0 67.9z" fill="currentColor"/></svg>"#,
@@ -40,13 +33,12 @@ static TAGS: Icon = Icon::svg(
 const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48.0];
 /// EventList's 11pt fields use the browser's tighter normal line box rather
 /// than the app-wide 21px label token.
-const FIELD_TEXT: rune::tok::TextStyle = rune::tok::TextStyle::new(14.6667, 400.0).lh(17.5);
 
 /// Bucket detail's `friendlytime` filter, including upstream's odd future
 /// fast path: a future timestamp is rendered as a negative second count rather
 /// than moment's "in ..." phrasing (visible in the oracle capture).
 pub(crate) fn upstream_friendly_time(ts: DateTime<Utc>) -> String {
-    let since_now = (ts - Utc::now()).num_milliseconds() as f64 / 1000.0;
+    let since_now = (ts - crate::clock::now_utc()).num_milliseconds() as f64 / 1000.0;
     if -since_now <= 60.0 {
         format!("{}s ago", (-since_now).round() as i64)
     } else {
@@ -174,6 +166,7 @@ pub struct State {
     /// Last time the interval control emitted a range, matching
     /// InputTimeInterval's `lastUpdate` display.
     pub last_update: Option<DateTime<Utc>>,
+    pub timeline_width: f32,
 }
 
 impl Default for State {
@@ -181,7 +174,7 @@ impl Default for State {
         // InputTimeInterval emits its default one-hour range when mounted;
         // after that the parent's v-model range remains fixed until a control
         // emits again. Keep the same snapshot rather than advancing every frame.
-        let end = Utc::now();
+        let end = crate::clock::now_utc();
         let start = end - Duration::hours(1);
         Self {
             expanded: false,
@@ -213,6 +206,7 @@ impl Default for State {
             timeline_view_end: None,
             timeline_drag_origin: None,
             last_update: Some(end),
+            timeline_width: 0.0,
         }
     }
 }
@@ -273,7 +267,7 @@ fn current_selection(state: &State) -> (DateTime<Utc>, DateTime<Utc>) {
     if let (Some(start), Some(end)) = (state.range_start, state.range_end) {
         (start, end)
     } else {
-        let now = Utc::now();
+        let now = crate::clock::now_utc();
         (
             now - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
             now,
@@ -436,15 +430,10 @@ pub(crate) fn refresh_after_delete(s: &mut AppState, bucket_id: &str) {
 fn field_chip(glyph: &'static Icon, label: String, t: AwTheme) -> El {
     row()
         .center_y()
-        .gap(4.0)
-        .px(5.0)
-        .py(3.0)
-        .radius(2.0)
-        .fill(rgb(221, 221, 221))
-        .border(1.0, rgb(204, 204, 204))
+        .gap(5.0)
         .border_layout()
-        .child(icon(glyph, 11.0).color(t.text))
-        .child(text(label).font(FIELD_TEXT).color(t.text))
+        .child(icon(glyph, 12.0).color(t.quiet))
+        .child(text(label).font(type_::label()).color(t.text_muted))
 }
 
 fn small_button(
@@ -464,28 +453,21 @@ fn small_button(
         } else {
             Cursor::Default
         })
-        .px(8.0)
-        .py(4.0)
-        .radius(4.0)
+        .h(ui::CONTROL_HEIGHT)
+        .px(10.0)
+        .center_y()
+        .radius(ui::RADIUS_CONTROL)
         .fill(t.surface)
-        .border(
-            1.0,
-            if enabled {
-                rgb(52, 58, 64)
-            } else {
-                rgb(173, 181, 189)
-            },
-        )
-        .child(text(label).font(type_::label()).color(if enabled {
-            rgb(52, 58, 64)
-        } else {
-            rgb(108, 117, 125)
-        }));
+        .border(1.0, t.border)
+        .opacity(if enabled { 1.0 } else { 0.5 })
+        .child(text(label).font(type_::tab()).color(t.text_muted));
     if enabled {
         button = button
             .focus_on_press()
             .press_on_return()
+            .focus_ring(2.0, 2.0, t.primary)
             .hover_fill(t.surface_muted)
+            .press_fill(t.recess)
             .on_press(on_press);
     }
     button
@@ -499,7 +481,6 @@ fn secondary_button(
     t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    let _ = t;
     el().key(key)
         .role("button")
         .label(label.clone())
@@ -507,14 +488,17 @@ fn secondary_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(4.0)
-        .radius(4.0)
-        .fill(rgb(108, 117, 125))
-        .hover_fill(rgb(90, 98, 104))
-        .border(1.0, rgb(108, 117, 125))
+        .h(ui::CONTROL_HEIGHT)
+        .px(10.0)
+        .center_y()
+        .radius(ui::RADIUS_CONTROL)
+        .fill(t.surface)
+        .hover_fill(t.surface_muted)
+        .press_fill(t.recess)
+        .border(1.0, t.border)
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
-        .child(text(label).font(type_::label()).color(Color::WHITE))
+        .child(text(label).font(type_::tab()).color(t.text_muted))
         .on_press(on_press)
 }
 
@@ -534,54 +518,49 @@ fn seg_button(
         .focus_on_press()
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .px(8.0)
-        .py(4.0)
-        .fill(if selected {
-            rgb(73, 80, 87)
-        } else {
-            rgb(248, 249, 250)
-        })
+        .h(32.0)
+        .px(11.0)
+        .center_y()
+        .radius(ui::RADIUS_CONTROL)
+        .fill(if selected { t.primary } else { t.surface })
         .hover_fill(if selected {
-            rgb(73, 80, 87)
+            t.primary.alpha(0.9)
         } else {
-            rgb(226, 230, 234)
+            t.surface_muted
         })
-        .border(
-            1.0,
-            if selected {
-                rgb(73, 80, 87)
-            } else {
-                rgb(206, 212, 218)
-            },
-        )
+        .press_fill(t.recess)
+        .border(1.0, if selected { t.primary } else { t.border })
+        .focus_ring(2.0, 2.0, t.primary)
         .border_layout()
-        .child(
-            text(label)
-                .font(type_::label())
-                .color(if selected { Color::WHITE } else { t.text }),
-        )
+        .child(text(label).font(type_::tab()).color(if selected {
+            t.on_selection
+        } else {
+            t.text_muted
+        }))
         .on_press(on_press)
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> Color {
-    crate::theme::rgb(r, g, b)
-}
-
-fn meta_row(label: &'static str, value: String, _mono: bool, t: AwTheme) -> El {
+fn meta_row(label: &'static str, value: String, mono: bool, t: AwTheme) -> El {
     row()
         .w_full()
-        .items_baseline()
-        .py(1.0)
+        .items_start()
+        .gap(12.0)
+        .py(4.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
+        .child(text(label).font(type_::label()).color(t.quiet).w(132.0))
         .child(
-            text(label)
-                .font(rune::tok::TextStyle {
-                    weight: 700.0,
-                    ..type_::body()
+            text(value)
+                .font(if mono {
+                    type_::mono_small()
+                } else {
+                    type_::body()
                 })
                 .color(t.text)
-                .w(124.0),
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .wrap(),
         )
-        .child(text(value).font(type_::body()).color(t.text))
 }
 
 fn axis_step(span_seconds: f64, width_px: f32) -> f64 {
@@ -793,25 +772,18 @@ fn timeline(
     view_start: Option<DateTime<Utc>>,
     view_end: Option<DateTime<Utc>>,
     locale: &str,
+    width: f32,
     t: AwTheme,
 ) -> El {
-    // The desktop shell's 1124px border box reserves one border pixel and
-    // 16px of padding on each side, leaving exactly 1090px for upstream's
-    // full-width vis-timeline at the oracle viewport.
-    const W: f32 = 1090.0;
-    // Measured from the upstream oracle: 6px top offset, 36px items, a
-    // 52px center panel, then the minor and major axis rows in a 112px frame.
     const BAR_TOP: f32 = 6.0;
     const BAR_H: f32 = 36.0;
     const PLOT_H: f32 = 52.0;
     const LABELS_Y: f32 = 62.0;
-    const DATES_Y: f32 = 91.0;
+    const DATES_Y: f32 = 88.0;
     const HEIGHT: f32 = 112.0;
+    let width = width.max(360.0);
 
     let source_events = timeline_source_events(events);
-
-    // vis-timeline fits the axis to the items with a small margin; fall back
-    // to the selected range when there is nothing to draw.
     let (base_start, base_end) = if source_events.is_empty() {
         range
     } else {
@@ -832,20 +804,11 @@ fn timeline(
     let fit_end = view_end.unwrap_or(base_end);
     let span = (fit_end - fit_start).num_milliseconds().max(1) as f64 / 1000.0;
     let x_for = |ts: DateTime<Utc>| {
-        (((ts - fit_start).num_milliseconds() as f64 / 1000.0) / span) as f32 * W
+        (((ts - fit_start).num_milliseconds() as f64 / 1000.0) / span) as f32 * width
     };
 
-    // Bucket.vue passes vis-timeline's default `stack: false`: overlapping
-    // items share the single row rather than being assigned separate lanes.
     let mut sorted = source_events;
     sorted.sort_by_key(|e| e.timestamp);
-    struct Bar {
-        x0: f32,
-        w: f32,
-        y: f32,
-        label: String,
-        event: Event,
-    }
     let mut placed: Vec<&Event> = Vec::new();
     for event in sorted {
         let ev_end = event.timestamp + event.duration;
@@ -854,114 +817,107 @@ fn timeline(
         }
         placed.push(event);
     }
-    let plot_h = PLOT_H;
-    let labels_y = LABELS_Y;
-    let dates_y = DATES_Y;
-    let height = HEIGHT;
 
-    let mut shape = Shape::new().line(
-        [0.0, plot_h],
-        [W, plot_h],
-        1.0,
-        LineCap::Butt,
-        rgb(191, 191, 191),
-    );
-    let step = axis_step(span, W);
+    let mut shape = Shape::new();
+    shape = shape.line([0.0, PLOT_H], [width, PLOT_H], 1.0, LineCap::Butt, t.border);
+    let step = axis_step(span, width);
     let step_ms = (step * 1000.0).round() as i64;
     let ticks = axis_ticks(fit_start, fit_end, step_ms);
     for ts in ticks.iter().copied() {
         let x = x_for(ts);
-        shape = shape.line(
-            [x, 0.0],
-            [x, height - 1.0],
-            0.55,
-            LineCap::Butt,
-            t.border_light,
-        );
+        if x >= 0.0 && x <= width {
+            shape = shape.line([x, 0.0], [x, PLOT_H], 1.0, LineCap::Butt, t.border_light);
+        }
     }
 
-    // Event bars, colored by category like the upstream vis-timeline.
+    struct Bar {
+        x0: f32,
+        w: f32,
+        y: f32,
+        label: String,
+        color: Color,
+        event: Event,
+    }
     let mut bars: Vec<Bar> = Vec::new();
     for event in placed {
         let (_, color) =
             crate::pages::timeline::viz::categorize_event(bucket_type, event, settings);
         let border = Color {
-            r: color.r * 0.65,
-            g: color.g * 0.65,
-            b: color.b * 0.65,
-            a: 1.0,
+            r: color.r * 0.62,
+            g: color.g * 0.62,
+            b: color.b * 0.62,
+            a: 0.9,
         };
         let ev_start = event.timestamp.max(fit_start);
         let ev_end = (event.timestamp + event.duration).min(fit_end);
         if ev_end <= ev_start {
             continue;
         }
-        let bar_y = BAR_TOP;
-        let x0 = x_for(ev_start).max(0.0);
-        let x1 = x_for(ev_end).min(W);
+        let x0 = x_for(ev_start).clamp(0.0, width);
+        let x1 = x_for(ev_end).clamp(0.0, width);
         let w = (x1 - x0).max(2.0);
-        shape = shape.rounded_rect([x0, bar_y, w, BAR_H], 2.0, color);
-        shape = shape.stroke_with(
-            vec![
-                [x0, bar_y],
-                [x0 + w, bar_y],
-                [x0 + w, bar_y + BAR_H],
-                [x0, bar_y + BAR_H],
-                [x0, bar_y],
-            ],
-            true,
-            0.8,
-            LineCap::Butt,
-            border,
-        );
-        let label = timeline_bar_label(bucket_type, event);
+        shape = shape.rounded_rect([x0, BAR_TOP, w, BAR_H], 2.0, color);
+        if w >= 4.0 {
+            shape = shape.stroke_with(
+                vec![
+                    [x0, BAR_TOP],
+                    [x0 + w, BAR_TOP],
+                    [x0 + w, BAR_TOP + BAR_H],
+                    [x0, BAR_TOP + BAR_H],
+                    [x0, BAR_TOP],
+                ],
+                true,
+                0.8,
+                LineCap::Butt,
+                border,
+            );
+        }
         bars.push(Bar {
             x0,
             w,
-            y: bar_y,
-            label,
+            y: BAR_TOP,
+            label: timeline_bar_label(bucket_type, event),
+            color,
             event: event.clone(),
         });
     }
 
-    // Red now-line, as vis-timeline's current-time marker.
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let now_x = (now >= fit_start && now <= fit_end).then(|| x_for(now));
     if let Some(x) = now_x {
-        shape = shape.line([x, 0.0], [x, height], 1.0, LineCap::Butt, rgb(234, 84, 70));
+        shape = shape.line([x, 0.0], [x, PLOT_H], 1.5, LineCap::Butt, t.primary);
     }
 
     let mut overlay = el()
         .key("bucket-timeline")
         .w_full()
-        .h(height)
+        .h(HEIGHT)
         .focusable(true)
         .focus_on_press()
+        .focus_ring(2.0, 2.0, t.primary)
         .label("Timeline visualization")
         .fill(t.surface)
-        .border(1.0, rgb(191, 191, 191));
+        .radius(ui::RADIUS_CONTROL)
+        .border(1.0, t.border_light);
     overlay = overlay.child(
-        canvas(shape.view_box(W, height))
-            .size(W, height)
+        canvas(shape.view_box(width, HEIGHT))
+            .size(width, HEIGHT)
             .absolute(0.0, 0.0),
     );
 
     for bar in &bars {
-        if !bar.label.is_empty() {
+        if !bar.label.is_empty() && bar.w > 42.0 {
             overlay = overlay.child(
                 text(bar.label.clone())
-                    .font(type_::small())
-                    .color(t.text)
-                    .absolute(bar.x0 + 4.0, bar.y + 5.0)
-                    .w((bar.w - 7.0).max(1.0))
+                    .font(type_::label())
+                    .color(crate::theme::ink_on(bar.color))
+                    .absolute(bar.x0 + 5.0, bar.y + 10.0)
+                    .w((bar.w - 10.0).max(1.0))
                     .truncate(),
             );
         }
     }
 
-    // Independent hit targets open EventEditor for the authoritative event,
-    // as vis-timeline's tap-select handler does. Native `help` carries the
-    // same start/stop/duration/type-specific data in plain-text form.
     for (index, bar) in bars.iter().enumerate() {
         let press_event = bar.event.clone();
         let help = bucket_timeline_tooltip(locale, bucket_type, &bar.event);
@@ -976,6 +932,8 @@ fn timeline(
                 .focusable(true)
                 .focus_on_press()
                 .press_on_return()
+                .focus_ring(2.0, 2.0, t.primary)
+                .focus_ring_radius(2.0)
                 .cursor(Cursor::Pointer)
                 .absolute(bar.x0, bar.y)
                 .size(bar.w, BAR_H)
@@ -991,47 +949,68 @@ fn timeline(
         );
     }
 
-    // Minor tick labels. Hour and minute scales use HH:mm in vis-timeline.
-    for ts in ticks.iter().copied() {
-        let x = x_for(ts);
-        overlay = overlay.child(
-            text(ts.with_timezone(&Local).format("%H:%M").to_string())
-                .font(type_::small())
-                .color(rgb(77, 77, 77))
-                .absolute(x - 18.0, labels_y)
-                .w(36.0),
-        );
+    // Day-width ticks use the date rail only; repeated 00:00 time labels add
+    // noise without adding information. Sub-day ticks are thinned to a 46px
+    // minimum so labels never collide at narrow widths.
+    if step_ms > 0 && step_ms < 86_400_000 {
+        let spacing = (step_ms as f64 / 1000.0 / span) as f32 * width;
+        let every = if spacing >= 46.0 {
+            1
+        } else {
+            (46.0 / spacing.max(1.0)).ceil() as i64
+        };
+        let first_tick = axis_ticks(fit_start, fit_end, step_ms)
+            .first()
+            .copied()
+            .unwrap_or(fit_start);
+        for ts in ticks.iter().copied() {
+            let x = x_for(ts);
+            if x < 0.0 || x > width {
+                continue;
+            }
+            let index = ((ts - first_tick).num_milliseconds() / step_ms).max(0);
+            if index.rem_euclid(every) != 0 {
+                continue;
+            }
+            overlay = overlay.child(
+                text(ts.with_timezone(&Local).format("%H:%M").to_string())
+                    .font(type_::micro())
+                    .color(t.quiet)
+                    .absolute(x - 20.0, LABELS_Y)
+                    .w(40.0)
+                    .align(rune::Align::Center),
+            );
+        }
     }
 
-    // Major labels are anchored to the left edge and to visible midnights,
-    // not centered underneath each day. This mirrors vis-timeline's major
-    // text placement for hour/minute scales.
     let start_local = fit_start.with_timezone(&Local);
-    overlay = overlay.child(
-        text(start_local.format("%a %-d %B").to_string())
-            .font(type_::small())
-            .color(rgb(77, 77, 77))
-            .absolute(3.0, dates_y)
-            .w(120.0),
-    );
-    let mut day = start_local.date_naive() + chrono::Duration::days(1);
+    let mut last_right = f32::NEG_INFINITY;
+    let mut day = start_local.date_naive();
     let end_day = fit_end.with_timezone(&Local).date_naive();
     while day <= end_day {
-        if let Some(naive) = day.and_hms_opt(0, 0, 0)
+        let (x, label_day) = if day == start_local.date_naive() {
+            (4.0, day)
+        } else if let Some(naive) = day.and_hms_opt(0, 0, 0)
             && let Some(midnight) = Local.from_local_datetime(&naive).earliest()
         {
-            let x = x_for(midnight.with_timezone(&Utc));
-            if x > 110.0 && x < W - 20.0 {
+            (x_for(midnight.with_timezone(&Utc)) + 4.0, day)
+        } else {
+            (f32::NAN, day)
+        };
+        if x.is_finite() && x >= 0.0 && x <= width - 64.0 {
+            let label = label_day.format("%a %-d %b").to_string();
+            let width_approx = (label.chars().count() as f32 * 5.4).clamp(52.0, 120.0);
+            if x >= last_right + 6.0 {
+                last_right = x + width_approx;
                 overlay = overlay.child(
-                    text(day.format("%a %-d %B").to_string())
-                        .font(type_::small())
-                        .color(rgb(77, 77, 77))
-                        .absolute(x + 3.0, dates_y)
-                        .w(120.0),
+                    text(label)
+                        .font(type_::micro())
+                        .color(t.quiet)
+                        .absolute(x, DATES_Y),
                 );
             }
         }
-        day += chrono::Duration::days(1);
+        day += Duration::days(1);
     }
 
     overlay
@@ -1050,10 +1029,8 @@ fn timeline(
                 state.timeline_view_start = Some(start);
                 state.timeline_view_end = Some(end);
             } else {
-                // vis-timeline's default zoomFriction of 5 scales one discrete
-                // wheel step by 1/(1+1/5) in and 1+1/5 out.
                 let factor = if ev.dy < 0.0 { 5.0 / 6.0 } else { 1.2 };
-                let fraction = (ev.x / W.max(1.0)).clamp(0.0, 1.0) as f64;
+                let fraction = (ev.x / width.max(1.0)).clamp(0.0, 1.0) as f64;
                 let (start, end) =
                     bucket_timeline_zoom(current_start, current_end, factor, fraction);
                 state.timeline_view_start = Some(start);
@@ -1075,9 +1052,7 @@ fn timeline(
                             let window_seconds =
                                 (origin_end - origin_start).num_milliseconds().max(1) as f64
                                     / 1000.0;
-                            // Dragging content right moves the visible time
-                            // window left, matching vis-timeline panning.
-                            let seconds = -drag.dx as f64 / W.max(1.0) as f64 * window_seconds;
+                            let seconds = -drag.dx as f64 / width.max(1.0) as f64 * window_seconds;
                             let (start, end) =
                                 bucket_timeline_pan(origin_start, origin_end, seconds);
                             state.timeline_view_start = Some(start);
@@ -1092,7 +1067,6 @@ fn timeline(
             },
         )
 }
-
 fn event_row(
     event: &Event,
     index: usize,
@@ -1103,7 +1077,7 @@ fn event_row(
 ) -> El {
     // Upstream keeps desktop rows on one nowrap line; horizontal overflow is
     // preferable to a title pushing later fields onto a second visual row.
-    let mut chips = row().w_full().gap(5.0).px(7.0).py(7.0);
+    let mut chips = row().w_full().gap(14.0).px(4.0).py(6.0).flex_wrap();
     chips = chips.child(
         field_chip(
             &event_editor_datetime::CALENDAR,
@@ -1136,21 +1110,23 @@ fn event_row(
                 .focus_on_press()
                 .press_on_return()
                 .cursor(Cursor::Pointer)
+                .h(26.0)
                 .px(7.0)
-                .py(2.0)
-                .radius(4.0)
-                .fill(rgb(221, 221, 221))
-                .hover_fill(rgb(212, 212, 212))
-                .border(1.0, rgb(204, 204, 204))
+                .center_y()
+                .radius(ui::RADIUS_CONTROL)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(t.surface_muted)
+                .press_fill(t.recess)
+                .focus_ring(2.0, 2.0, t.primary)
                 .child(
                     row()
                         .center_y()
-                        .gap(4.0)
-                        .child(icon(&EDIT, 11.0).color(rgb(52, 58, 64)))
+                        .gap(5.0)
+                        .child(icon(&ui::icons::EDIT, 12.0).color(t.primary))
                         .child(
                             text(crate::i18n::tr(locale, "ui.eventList.edit"))
-                                .font(FIELD_TEXT)
-                                .color(rgb(52, 58, 64)),
+                                .font(type_::tab())
+                                .color(t.primary),
                         ),
                 )
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| {
@@ -1172,7 +1148,7 @@ fn event_row(
         .w_full()
         .border_sides(
             [0.0, 0.0, if is_last { 0.0 } else { 1.0 }, 0.0],
-            rgb(221, 221, 221),
+            t.border_light,
         )
         .border_layout()
         .child(chips)
@@ -1331,19 +1307,13 @@ fn data_value_editor(
                 Cursor::Pointer
             })
             .size(16.0, 16.0)
-            .radius(4.0)
+            .radius(2.0)
             .fill(if checked { t.primary } else { t.surface })
-            .border(
-                1.0,
-                if checked {
-                    t.primary
-                } else {
-                    rgb(173, 181, 189)
-                },
-            )
+            .border(1.0, if checked { t.primary } else { t.border })
+            .focus_ring(2.0, 2.0, t.primary)
             .center()
             .child(if checked {
-                text("✓").font(type_::label()).color(Color::WHITE)
+                text("✓").font(type_::label()).color(t.on_selection)
             } else {
                 text("").font(type_::label())
             });
@@ -1411,12 +1381,12 @@ fn editor_modal(
             .px(12.0)
             .py(8.0)
             .radius(4.0)
-            .fill(rgb(248, 215, 218))
-            .border(1.0, rgb(245, 198, 203))
+            .fill(t.danger.alpha(0.10))
+            .border_sides([0.0, 0.0, 0.0, 3.0], t.danger)
             .child(
                 text(err.clone())
                     .font(type_::body())
-                    .color(rgb(114, 28, 36))
+                    .color(t.danger)
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0),
@@ -1426,6 +1396,7 @@ fn editor_modal(
                 "event-editor-reload",
                 crate::i18n::tr(locale, "activity.refresh"),
                 !busy,
+                t,
                 |s, _tx| {
                     let Some(event_id) = s
                         .pages
@@ -1564,7 +1535,7 @@ fn editor_modal(
         .center_y()
         .px(16.0)
         .py(12.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], rgb(222, 226, 230))
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
         .child(
             text(crate::i18n::tr(locale, "ui.eventEditor.editTitle"))
                 .font(type_::h5())
@@ -1574,8 +1545,7 @@ fn editor_modal(
         header = header.child(spacer()).child(close);
     }
 
-    let mut dialog = col()
-        .key("editor-dialog")
+    let mut dialog = ui::modal_motion(col().key("editor-dialog"))
         .modal(true, |s: &mut AppState| {
             if !s.pages.bucket_detail.edit_busy {
                 let state = &mut s.pages.bucket_detail;
@@ -1589,9 +1559,9 @@ fn editor_modal(
         .tab_index(-1)
         .w_full()
         .max_w(500.0)
-        .radius(6.0)
+        .radius(4.0)
         .fill(t.surface)
-        .border(1.0, rgb(204, 204, 204))
+        .border(1.0, t.border)
         .child(header)
         .child(rows);
 
@@ -1605,8 +1575,6 @@ fn editor_modal(
                 "event-delete",
                 crate::i18n::tr(locale, "common.delete").into(),
                 &crate::pages::event_editor::TRASH_ICON,
-                t.danger,
-                rgb(200, 35, 51),
                 !busy,
                 t,
                 |s, _tx| {
@@ -1638,8 +1606,6 @@ fn editor_modal(
                             "event-cancel",
                             crate::i18n::tr(locale, "common.cancel").into(),
                             &crate::pages::event_editor::TIMES_ICON,
-                            rgb(108, 117, 125),
-                            rgb(90, 98, 104),
                             !busy,
                             t,
                             |s, _tx| {
@@ -1656,8 +1622,6 @@ fn editor_modal(
                         "event-save",
                         crate::i18n::tr(locale, "common.save").into(),
                         &crate::pages::event_editor::SAVE_ICON,
-                        t.primary,
-                        rgb(0, 105, 217),
                         !busy,
                         t,
                         |s, _tx| {
@@ -1702,33 +1666,30 @@ fn editor_modal(
                     )),
             );
         dialog = dialog
-            .child(hairline(rgb(222, 226, 230)).w_full())
+            .child(hairline(t.border_light).w_full())
             .child(buttons);
     }
 
-    let mut scrim = el()
-        .key("editor-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.5,
-        })
-        .child(
-            row()
-                .w_full()
-                .h_full()
-                .px(8.0)
-                .justify_center()
-                .items_center()
-                .child(dialog),
-        );
+    let mut scrim = ui::modal_scrim_motion(
+        el().key("editor-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(t.scrim),
+    )
+    .child(
+        row()
+            .w_full()
+            .h_full()
+            .px(8.0)
+            .justify_center()
+            .items_center()
+            .child(dialog),
+    );
     if let Some(picker) = picker {
         scrim = scrim.child(event_editor_datetime::datetime_popup(
             "edit",
             picker,
             busy,
+            t,
             editor_datetime_action,
         ));
     }
@@ -1796,39 +1757,56 @@ fn editor_button(
     key: &'static str,
     label: String,
     glyph: &'static Icon,
-    fill: Color,
-    hover: Color,
     enabled: bool,
-    _t: AwTheme,
+    t: AwTheme,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let danger = key.contains("delete");
+    let secondary = key.contains("cancel");
+    let (fill, ink, border) = if danger {
+        (t.danger, t.on_selection, t.danger)
+    } else if secondary {
+        (t.surface, t.text_muted, t.border)
+    } else {
+        (t.primary, t.on_selection, t.primary)
+    };
     let mut button = el()
         .key(key)
         .role("button")
         .label(label.clone())
         .focusable(enabled)
+        .disabled(!enabled)
         .cursor(if enabled {
             Cursor::Pointer
         } else {
             Cursor::Default
         })
-        .px(12.0)
-        .py(6.0)
-        .radius(4.0)
+        .h(32.0)
+        .px(11.0)
+        .center()
+        .radius(2.0)
         .fill(fill)
-        .opacity(if enabled { 1.0 } else { 0.65 })
+        .border(1.0, border)
+        .focus_ring(2.0, 2.0, t.primary)
+        .opacity(if enabled { 1.0 } else { 0.45 })
         .child(
             row()
                 .center_y()
                 .gap(6.0)
-                .child(icon(glyph, 13.0).color(Color::WHITE))
-                .child(text(label).font(type_::body()).color(Color::WHITE)),
+                .child(icon(glyph, 13.0).color(ink))
+                .child(text(label).font(type_::tab()).color(ink)),
         );
     if enabled {
         button = button
             .focus_on_press()
             .press_on_return()
-            .hover_fill(hover)
+            .hover_fill(if danger {
+                t.danger.alpha(0.88)
+            } else if secondary {
+                t.surface_muted
+            } else {
+                t.primary.alpha(0.9)
+            })
             .on_press(on_press);
     }
     button
@@ -1893,7 +1871,7 @@ fn parse_range_dates(state: &State) -> (RangeStatus, Option<(DateTime<Utc>, Date
 }
 
 fn emit_last_duration(state: &mut State) {
-    let end = Utc::now();
+    let end = crate::clock::now_utc();
     state.range_end = Some(end);
     state.range_start =
         Some(end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64));
@@ -1922,7 +1900,7 @@ fn apply_range(state: &mut State) -> bool {
     if let Some((start, end)) = range {
         state.range_start = Some(start);
         state.range_end = Some(end);
-        state.last_update = Some(Utc::now());
+        state.last_update = Some(crate::clock::now_utc());
         true
     } else {
         debug_assert_ne!(status, RangeStatus::Valid);
@@ -1945,17 +1923,17 @@ fn shift_range_inputs(state: &mut State, days: i64) -> bool {
 }
 
 fn set_range_today(state: &mut State) -> bool {
-    let today = date_value_from_naive(Local::now().date_naive());
+    let today = date_value_from_naive(crate::clock::now_local().date_naive());
     state.range_start_date = DateFieldState::new(Some(today));
     state.range_end_date = DateFieldState::new(Some(today));
     apply_range(state)
 }
 
 fn interval_label(label: &'static str, t: AwTheme) -> El {
-    el().w(76.0)
-        .h(31.0)
+    el().w(64.0)
+        .h(32.0)
         .center_y()
-        .child(text(label).font(type_::label()).color(t.text))
+        .child(text(label).font(type_::label()).color(t.quiet))
 }
 
 fn cancel_edit_loading(s: &mut AppState) {
@@ -2014,82 +1992,71 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
     let state = &s.pages.bucket_detail;
     let Some(core) = s.core_ready() else {
-        let mut page = page_card("page-bucket_detail", t).child(page_title(id.clone(), t));
-        page = match &s.core {
-            Load::Error(error) => page.child(
-                row()
-                    .w_full()
-                    .mt(10.0)
-                    .px(12.0)
-                    .py(8.0)
-                    .radius(4.0)
-                    .fill(rgb(248, 215, 218))
-                    .border(1.0, rgb(245, 198, 203))
-                    .child(
-                        text(crate::i18n::interpolate(
+        let page = page_card("page-bucket_detail", t).gap(0.0);
+        return match &s.core {
+            Load::Error(error) => page
+                .child(ui::page_header(id.clone(), None, el(), t))
+                .child(
+                    ui::notice(
+                        "bucket-detail-error",
+                        ui::NoticeTone::Error,
+                        crate::i18n::interpolate(
                             crate::i18n::tr(&locale, "ui.bucketDetail.loadError"),
                             &[("error", error.as_str())],
-                        ))
-                        .font(type_::body())
-                        .color(rgb(114, 28, 36)),
-                    ),
-            ),
-            _ => page.child(
-                text(crate::i18n::tr(&locale, "ui.bucketDetail.loading"))
-                    .font(type_::body())
-                    .color(t.text_muted)
-                    .mt(14.0),
-            ),
+                        ),
+                        t,
+                    )
+                    .mt(16.0),
+                ),
+            _ => page
+                .child(ui::page_header(id.clone(), None, el(), t))
+                .child(ui::empty_state(
+                    "bucket-detail-loading",
+                    crate::i18n::tr(&locale, "ui.bucketDetail.loading"),
+                    None,
+                    t,
+                )),
         };
-        return page;
     };
 
     let bucket = core.buckets.get(&id);
     if bucket.is_none() {
-        let mut page = page_card("page-bucket_detail", t).child(page_title(id.clone(), t));
-        page = page.child(
-            row()
-                .w_full()
-                .mt(10.0)
-                .px(12.0)
-                .py(8.0)
-                .radius(4.0)
-                .fill(rgb(255, 243, 205))
-                .border(1.0, rgb(255, 238, 186))
-                .child(
-                    row()
-                        .gap(4.0)
-                        .child(
-                            text(crate::i18n::interpolate(
-                                crate::i18n::tr(&locale, "extraViews.bucket.notFound"),
-                                &[("id", id.as_str())],
-                            ))
-                            .font(type_::body())
-                            .color(rgb(133, 100, 4)),
-                        )
-                        .child(
-                            text(crate::i18n::tr(&locale, "extraViews.bucket.seeAll"))
-                                .font(type_::body())
-                                .color(t.primary)
-                                .cursor(Cursor::Pointer)
-                                .role("link")
-                                .label(crate::i18n::tr(&locale, "extraViews.bucket.seeAll"))
-                                .focusable(true)
-                                .focus_on_press()
-                                .press_on_return()
-                                .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                                    s.set_route(Route::Buckets);
-                                }),
-                        ),
-                ),
-        );
+        let page = page_card("page-bucket_detail", t)
+            .gap(0.0)
+            .child(ui::page_header(id.clone(), None, el(), t))
+            .child(
+                ui::notice(
+                    "bucket-detail-missing",
+                    ui::NoticeTone::Warning,
+                    crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "extraViews.bucket.notFound"),
+                        &[("id", id.as_str())],
+                    ),
+                    t,
+                )
+                .mt(16.0),
+            )
+            .child(
+                ui::button_ghost(
+                    "bucket-detail-see-all",
+                    crate::i18n::tr(&locale, "extraViews.bucket.seeAll"),
+                    t,
+                    |s, _| s.set_route(Route::Buckets),
+                )
+                .mt(10.0),
+            );
         return page;
     }
     let bucket = bucket.unwrap();
 
     let mut page = page_card("page-bucket_detail", t)
         .gap(0.0)
-        .child(page_title(id.clone(), t).mb(8.0));
+        .child(ui::page_header(
+            id.clone(),
+            Some(format!("{} · {}", bucket._type, bucket.hostname)),
+            el(),
+            t,
+        ));
 
     // Metadata table. Upstream's client parses bucket timestamps into Date
     // objects before the iso8601 filter formats them, so the zone is the
@@ -2117,7 +2084,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         serde_json::to_string_pretty(&bucket.data).unwrap_or_else(|_| "{}".into())
     };
-    let mut meta = col().w_full().gap(0.0);
+    let mut meta = col().w_full().gap(0.0).pt(8.0).pb(10.0);
     meta = meta.child(meta_row(
         crate::i18n::tr(&locale, "ui.bucketDetail.type"),
         bucket._type.clone(),
@@ -2190,6 +2157,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
 
     let mode_row = row()
         .w_full()
+        .mt(12.0)
         .items_start()
         .child(interval_label(
             crate::i18n::tr(&locale, "ui.timeInterval.mode"),
@@ -2214,26 +2182,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             }
                         },
                     )
-                    .w(188.90625)
                     .center(),
                 )
+                .child(el().w(4.0))
                 .child(
-                    el().ml(-1.0).child(
-                        seg_button(
-                            "mode-range".into(),
-                            crate::i18n::tr(&locale, "ui.timeInterval.dateRange").into(),
-                            !state.last_duration_mode,
-                            t,
-                            |s, _tx| {
-                                let emitted = enter_range_mode(&mut s.pages.bucket_detail);
-                                if emitted && let Route::Bucket { id } = s.route.clone() {
-                                    load_range_events(s, &id);
-                                }
-                            },
-                        )
-                        .w(175.171875)
-                        .center(),
-                    ),
+                    seg_button(
+                        "mode-range".into(),
+                        crate::i18n::tr(&locale, "ui.timeInterval.dateRange").into(),
+                        !state.last_duration_mode,
+                        t,
+                        |s, _tx| {
+                            let emitted = enter_range_mode(&mut s.pages.bucket_detail);
+                            if emitted && let Route::Bucket { id } = s.route.clone() {
+                                load_range_events(s, &id);
+                            }
+                        },
+                    )
+                    .center(),
                 ),
         )
         .child(spacer())
@@ -2248,22 +2213,25 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             .focus_on_press()
                             .press_on_return()
                             .cursor(Cursor::Pointer)
-                            .px(8.0)
-                            .py(4.0)
-                            .radius(4.0)
+                            .h(32.0)
+                            .px(10.0)
+                            .center_y()
+                            .radius(ui::RADIUS_CONTROL)
                             .fill(t.surface)
                             .hover_fill(t.surface_muted)
-                            .border(1.0, rgb(52, 58, 64))
+                            .press_fill(t.recess)
+                            .focus_ring(2.0, 2.0, t.primary)
+                            .border(1.0, t.border)
                             .border_layout()
                             .child(
                                 row()
                                     .center_y()
-                                    .gap(8.0)
-                                    .child(icon(&SYNC, 16.0).color(rgb(52, 58, 64)))
+                                    .gap(7.0)
+                                    .child(icon(&ui::icons::REFRESH, 14.0).color(t.text_muted))
                                     .child(
                                         text(crate::i18n::tr(&locale, "ui.timeInterval.refresh"))
-                                            .font(type_::label())
-                                            .color(rgb(52, 58, 64)),
+                                            .font(type_::tab())
+                                            .color(t.text_muted),
                                     ),
                             )
                             .on_press(|s: &mut AppState, _tx: &mut Tx| {
@@ -2295,8 +2263,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 })
                                 .unwrap_or_default(),
                         )
-                        .font(rune::tok::TextStyle::new(12.8, 400.0).lh(21.0))
-                        .color(t.text_muted),
+                        .font(type_::micro())
+                        .color(t.quiet),
                     ),
                 ),
         );
@@ -2313,15 +2281,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         };
         if let Some(warning) = warning {
             page = page.child(
-                row()
-                    .w_full()
-                    .mt(8.0)
-                    .px(12.0)
-                    .py(8.0)
-                    .radius(4.0)
-                    .fill(rgb(255, 243, 205))
-                    .border(1.0, rgb(255, 238, 186))
-                    .child(text(warning).font(type_::body()).color(rgb(133, 100, 4))),
+                ui::notice("bucket-range-warning", ui::NoticeTone::Warning, warning, t).mt(8.0),
             );
         }
     }
@@ -2330,12 +2290,16 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     // Upstream lays Mode and Range out as a two-row CSS grid. The refresh
     // note at the right does not push the Range row down, so the row overlaps
     // the taller outer flex row by exactly the height of that note.
-    let mut range_row = row().w_full().items_start().mt(-21.0).child(interval_label(
-        crate::i18n::tr(&locale, "ui.timeInterval.range"),
-        t,
-    ));
+    let mut range_row = row()
+        .w_full()
+        .items_start()
+        .mt(8.0)
+        .gap(4.0)
+        .child(interval_label(
+            crate::i18n::tr(&locale, "ui.timeInterval.range"),
+            t,
+        ));
     if state.last_duration_mode {
-        let mut first = true;
         for hours in DURATIONS {
             let pill = seg_button(
                 format!("duration-{hours}"),
@@ -2356,13 +2320,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             );
             // The quick-duration labels keep Bootstrap's 8px bottom margin,
             // which is why the input-timeinterval grid is 39px tall here.
-            let pill = pill.mb(8.0);
-            range_row = range_row.child(if first {
-                first = false;
-                pill
-            } else {
-                el().ml(-1.0).child(pill)
-            });
+            range_row = range_row.child(pill);
         }
     } else {
         let mut start_date_control = DateField::new(&state.range_start_date)
@@ -2413,7 +2371,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             .w_full()
             .center_y()
             .mt(8.0)
-            .child(text("Shift").font(type_::label()).color(t.text).w(76.0));
+            .gap(4.0)
+            .child(text("Shift").font(type_::label()).color(t.quiet).w(64.0));
         for (label, days) in [("-1w", -7), ("-1d", -1)] {
             shift_row = shift_row.child(small_button(
                 format!("shift-{label}"),
@@ -2501,42 +2460,53 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     if showing_fallback {
         if let Some(first) = events.first() {
             page = page.child(
-                row()
-                    .w_full()
-                    .px(12.0)
-                    .py(12.0)
-                    .radius(4.0)
-                    .fill(rgb(209, 236, 241))
-                    .border(1.0, rgb(190, 229, 235))
-                    .border_layout()
-                    .child(
-                        text(format!(
-                            "{} {}{}",
-                            crate::i18n::tr(&locale, "extraViews.bucket.noEventsPrefix"),
-                            upstream_friendly_time(first.timestamp),
-                            crate::i18n::interpolate(
-                                crate::i18n::tr(&locale, "extraViews.bucket.noEventsSuffix"),
-                                &[("count", events.len().to_string().as_str())],
-                            )
-                        ))
-                        .font(type_::body())
-                        .color(rgb(12, 84, 96)),
+                ui::notice(
+                    "bucket-fallback-notice",
+                    ui::NoticeTone::Info,
+                    format!(
+                        "{} {}{}",
+                        crate::i18n::tr(&locale, "extraViews.bucket.noEventsPrefix"),
+                        upstream_friendly_time(first.timestamp),
+                        crate::i18n::interpolate(
+                            crate::i18n::tr(&locale, "extraViews.bucket.noEventsSuffix"),
+                            &[("count", events.len().to_string().as_str())],
+                        )
                     ),
+                    t,
+                )
+                .mt(12.0),
             );
         }
     }
 
     // Timeline visualization.
-    page = page.child(col().w_full().mt(16.0).child(timeline(
-        &events,
-        selection,
-        &bucket._type,
-        &core.settings,
-        state.timeline_view_start,
-        state.timeline_view_end,
-        &locale,
-        t,
-    )));
+    let timeline_width = if state.timeline_width > 10.0 {
+        state.timeline_width
+    } else {
+        1090.0
+    };
+    page = page.child(
+        col()
+            .key("bucket-timeline-frame")
+            .w_full()
+            .mt(12.0)
+            .child(timeline(
+                &events,
+                selection,
+                &bucket._type,
+                &core.settings,
+                state.timeline_view_start,
+                state.timeline_view_end,
+                &locale,
+                timeline_width,
+                t,
+            ))
+            .on_layout(|s: &mut AppState, [_x, _y, w, _h]| {
+                if (s.pages.bucket_detail.timeline_width - w).abs() > 0.5 {
+                    s.pages.bucket_detail.timeline_width = w;
+                }
+            }),
+    );
 
     // Event list card.
     let total = events.len();
@@ -2545,37 +2515,32 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let mut card = col()
         .key("event-list-card")
         .w_full()
-        .mt(8.0)
-        .radius(4.0)
-        .border(1.0, rgb(223, 223, 223))
+        .mt(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .border_layout()
-        .fill(t.surface)
         .child(
             row()
                 .w_full()
                 .center_y()
-                .px(20.0)
-                .py(12.0)
-                .fill(rgb(247, 247, 247))
+                .gap(10.0)
+                .pt(10.0)
+                .pb(8.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
                     text(crate::i18n::tr(&locale, "ui.eventList.title"))
-                        .font(type_::h4())
+                        .font(type_::section())
                         .color(t.text),
                 )
                 .child(
-                    text(format!(
-                        "  {}",
-                        crate::i18n::interpolate(
-                            crate::i18n::tr(&locale, "ui.eventList.showing"),
-                            &[
-                                ("shown", shown.to_string().as_str()),
-                                ("total", total.to_string().as_str()),
-                            ],
-                        )
+                    text(crate::i18n::interpolate(
+                        crate::i18n::tr(&locale, "ui.eventList.showing"),
+                        &[
+                            ("shown", shown.to_string().as_str()),
+                            ("total", total.to_string().as_str()),
+                        ],
                     ))
-                    .font(type_::body())
-                    .color(rgb(102, 102, 102)),
+                    .font(type_::label())
+                    .color(t.quiet),
                 )
                 .child(spacer())
                 .child(secondary_button(
@@ -2988,7 +2953,11 @@ mod tests {
     #[test]
     fn mutation_success_patches_rows_and_invalidates_event_responses() {
         let mut state = State::default();
-        let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut event = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         event.id = Some(9);
         state.range_events.push(event.clone());
         state.recent_events.push(event.clone());
@@ -3032,7 +3001,11 @@ mod tests {
     #[test]
     fn fallback_failure_retains_rows_from_a_delete_refresh() {
         let mut state = State::default();
-        let mut survivor = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut survivor = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         survivor.id = Some(4);
         state.range_events.push(survivor.clone());
         state.events_request_serial.set(2);
@@ -3059,7 +3032,11 @@ mod tests {
     fn fallback_success_marks_recent_rows_for_the_exact_range() {
         let mut state = State::default();
         state.events_request_serial.set(2);
-        let mut recent = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut recent = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         recent.id = Some(4);
 
         apply_range_answer(
@@ -3083,7 +3060,11 @@ mod tests {
     #[test]
     fn deletion_range_refresh_retains_rows_and_current_pagination_while_pending() {
         let mut app = AppState::new("http://server".into());
-        let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut event = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         event.id = Some(3);
         app.pages.bucket_detail.range_events.push(event);
         app.pages.bucket_detail.range_events_key = Some(("bucket".into(), 1, 2));
@@ -3156,7 +3137,7 @@ mod tests {
 
     #[test]
     fn friendly_time_matches_upstream_future_fast_path() {
-        let rendered = upstream_friendly_time(Utc::now() + Duration::seconds(120));
+        let rendered = upstream_friendly_time(crate::clock::now_utc() + Duration::seconds(120));
         assert_eq!(rendered, "-120s ago");
     }
 
@@ -3344,7 +3325,7 @@ mod tests {
         data.insert("app".into(), serde_json::json!("Code"));
         data.insert("title".into(), serde_json::json!("main.rs"));
         let mut event = Event::new(
-            Utc::now() - Duration::minutes(2),
+            crate::clock::now_utc() - Duration::minutes(2),
             Duration::minutes(2),
             data,
         );

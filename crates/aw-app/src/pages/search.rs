@@ -1,7 +1,7 @@
 use crate::theme::awtype as type_;
 use chrono::Local;
 use rune::tok::TextStyle;
-use rune::{Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, hairline, row, text, text_input};
+use rune::{Cx, El, Latest, ScrollSpec, TextEdit, Tx, col, el, hairline, row, text, text_input};
 use rune_kit::{
     ControlSize, DateField, DateFieldState, Kit, Select, SelectAppearance, SelectOption,
     SelectState, Spinner,
@@ -25,8 +25,9 @@ use crate::pages::query::{
     search_timeline_tooltip, selectable_timeline_events, summary_event_color,
     summary_event_data_text,
 };
-use crate::shell::{page_card, page_title, section_title};
+use crate::shell::page_card;
 use crate::theme::AwTheme;
+use crate::ui;
 
 pub struct State {
     pub pattern: TextEdit,
@@ -51,7 +52,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         Self {
             pattern: TextEdit::new(""),
             events: None,
@@ -483,9 +484,10 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
             .key(format!("search-window-event-{index}"))
             .role("listitem")
             .w_full()
-            .gap(4.0)
+            .flex_wrap()
+            .gap(14.0)
             .px(4.0)
-            .py(4.0)
+            .py(7.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
             .child(
                 icon_chip(&AW_CALENDAR, friendly_event_time(event_timestamp(event)), t)
@@ -527,19 +529,18 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
     }
     col()
         .w_full()
-        .border(1.0, t.border)
-        .radius(4.0)
+        .mt(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(
             row()
                 .w_full()
-                .px(20.0)
-                .py(12.0)
+                .py(10.0)
                 .center_y()
-                .gap(16.0)
-                .fill(t.surface_muted)
+                .gap(12.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
                     text(crate::i18n::tr(locale, "ui.eventList.title"))
-                        .font(type_::h4())
+                        .font(type_::section())
                         .color(t.text),
                 )
                 .child(
@@ -547,8 +548,8 @@ fn window_events_view(events: &[Value], state: &State, locale: &str, t: AwTheme)
                         crate::i18n::tr(locale, "ui.eventList.showing"),
                         &[("shown", &shown.to_string()), ("total", &total.to_string())],
                     ))
-                    .font(type_::body())
-                    .color(t.text_muted),
+                    .font(type_::label())
+                    .color(t.quiet),
                 )
                 .child(rune::spacer())
                 .child(small_secondary_button(
@@ -579,32 +580,32 @@ fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
             .w_full()
             .py(6.0)
             .px(4.0)
-            .border_sides([0.0, 0.0, 2.0, 0.0], t.border)
+            .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
             .child(
                 text(crate::i18n::tr(locale, "extraViews.search.timestamp"))
-                    .font(TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
+                    .font(type_::label())
+                    .color(t.quiet)
                     .role("columnheader")
                     .w(150.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "extraViews.search.duration"))
-                    .font(TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
+                    .font(type_::label())
+                    .color(t.quiet)
                     .role("columnheader")
                     .w(72.0),
             )
             .child(
                 text("URL")
-                    .font(TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
+                    .font(type_::label())
+                    .color(t.quiet)
                     .role("columnheader")
                     .w(430.0),
             )
             .child(
                 text(crate::i18n::tr(locale, "extraViews.search.title"))
-                    .font(TextStyle::new(16.0, 700.0).lh(24.0))
-                    .color(t.text)
+                    .font(type_::label())
+                    .color(t.quiet)
                     .role("columnheader"),
             ),
     );
@@ -633,14 +634,14 @@ fn browser_events_view(events: &[Value], locale: &str, t: AwTheme) -> El {
                 .hover_fill(t.surface_muted)
                 .child(
                     text(event_short_datetime(event, locale))
-                        .font(type_::body())
-                        .color(t.text)
+                        .font(type_::label())
+                        .color(t.text_muted)
                         .role("cell")
                         .w(150.0),
                 )
                 .child(
                     text(event_duration(event, locale))
-                        .font(type_::body())
+                        .font(type_::figure_small())
                         .color(t.text)
                         .role("cell")
                         .w(72.0),
@@ -732,18 +733,26 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         })
         .build(&kit, &mut overlays);
 
-    let mut root = page_card("page-search", t)
-        .gap(9.0)
-        .child(page_title(crate::i18n::tr(&locale, "search.title"), t));
+    let mut root = page_card("page-search", t).gap(0.0).child(ui::page_header(
+        crate::i18n::tr(&locale, "search.title"),
+        Some(format!(
+            "{}: {hostname}",
+            crate::i18n::tr(&locale, "ui.search.hostname")
+        )),
+        el(),
+        t,
+    ));
     if !state.error.is_empty() {
-        root = root.child(alert(state.error.clone(), t));
+        root = root.child(alert(state.error.clone(), t).mt(12.0));
     }
     root = root.child(
         row()
             .w_full()
             .center_y()
+            .mt(14.0)
+            .gap(8.0)
             .child(
-                text_input(&state.pattern, TextStyle::new(20.0, 400.0).lh(30.0))
+                text_input(&state.pattern, TextStyle::new(16.0, 400.0).lh(24.0))
                     .key("search-pattern")
                     .label(crate::i18n::tr(&locale, "ui.search.regexPlaceholder"))
                     .placeholder(
@@ -754,46 +763,61 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .color(t.text)
                     .grow(1.0)
                     .shrink()
-                    .h(48.0)
-                    .px(16.0)
+                    .h(40.0)
+                    .px(12.0)
+                    .radius(ui::RADIUS_CONTROL)
                     .fill(t.surface)
-                    .border(1.0, controls_border())
+                    .border(1.0, t.border)
+                    .focus_ring(2.0, 2.0, t.primary)
                     .on_edit(|s: &mut AppState| &mut s.pages.search.pattern)
                     .on_submit(|s: &mut AppState, _tx: &mut Tx| execute_search(s)),
             )
-            .child(
-                large_icon_button(
-                    "search-run",
-                    crate::i18n::tr(&locale, "search.searchBtn"),
-                    &AW_SEARCH,
-                    ButtonKind::Success,
-                    false,
-                    t,
-                    |s, _| execute_search(s),
-                )
-                .h(48.0)
-                .px(18.0)
-                .radius(0.0),
-            ),
+            .child(large_icon_button(
+                "search-run",
+                crate::i18n::tr(&locale, "search.searchBtn"),
+                &AW_SEARCH,
+                ButtonKind::Primary,
+                false,
+                t,
+                |s, _| execute_search(s),
+            )),
     );
     root = root.child(
-        row()
-            .w_full()
-            .mt(-5.0)
-            .child(
-                text(format!(
-                    "{}: {hostname}",
-                    crate::i18n::tr(&locale, "ui.search.hostname")
+        row().w_full().mt(6.0).center_y().justify_end().child(
+            row()
+                .key("search-toggle-options")
+                .role("button")
+                .label(crate::i18n::tr(
+                    &locale,
+                    if state.show_options {
+                        "ui.search.hideOptions"
+                    } else {
+                        "ui.search.showOptions"
+                    },
                 ))
-                .font(type_::small())
-                .color(t.text_muted),
-            )
-            .child(rune::spacer())
-            .child(
-                row()
-                    .key("search-toggle-options")
-                    .role("button")
-                    .label(crate::i18n::tr(
+                .focusable(true)
+                .press_on_return()
+                .cursor(rune::Cursor::Pointer)
+                .center_y()
+                .gap(5.0)
+                .px(8.0)
+                .py(5.0)
+                .radius(ui::RADIUS_CONTROL)
+                .hover_fill(t.surface_muted)
+                .focus_ring(2.0, 2.0, t.primary)
+                .child(
+                    rune::icon(
+                        if state.show_options {
+                            &AW_ANGLE_DOUBLE_UP
+                        } else {
+                            &AW_ANGLE_DOUBLE_DOWN
+                        },
+                        12.0,
+                    )
+                    .color(t.quiet),
+                )
+                .child(
+                    text(crate::i18n::tr(
                         &locale,
                         if state.show_options {
                             "ui.search.hideOptions"
@@ -801,49 +825,28 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                             "ui.search.showOptions"
                         },
                     ))
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(rune::Cursor::Pointer)
-                    .center_y()
-                    .gap(4.0)
-                    .px(8.0)
-                    .py(4.0)
-                    .child(
-                        rune::icon(
-                            if state.show_options {
-                                &AW_ANGLE_DOUBLE_UP
-                            } else {
-                                &AW_ANGLE_DOUBLE_DOWN
-                            },
-                            12.0,
-                        )
-                        .color(t.text),
-                    )
-                    .child(
-                        text(crate::i18n::tr(
-                            &locale,
-                            if state.show_options {
-                                "ui.search.hideOptions"
-                            } else {
-                                "ui.search.showOptions"
-                            },
-                        ))
-                        .font(type_::label())
-                        .color(t.text),
-                    )
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.search.show_options = !s.pages.search.show_options
-                    }),
-            ),
+                    .font(type_::label())
+                    .color(t.text_muted),
+                )
+                .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.search.show_options = !s.pages.search.show_options
+                }),
+        ),
     );
 
     if state.show_options {
         root = root.child(
             col()
                 .w_full()
-                .gap(9.0)
-                .pt(5.0)
-                .child(section_title(crate::i18n::tr(&locale, "search.options"), t))
+                .gap(10.0)
+                .mt(8.0)
+                .pt(10.0)
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light)
+                .child(ui::section_head(
+                    crate::i18n::tr(&locale, "search.options"),
+                    None,
+                    t,
+                ))
                 .child(
                     row()
                         .center_y()
@@ -865,7 +868,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .label(crate::i18n::tr(&locale, "query.start"))
                                 .locale(&browser_locale)
                                 .width(Some(330.0))
-                                .height(38.0)
+                                .height(34.0)
                                 .on_edit(|s: &mut AppState| &mut s.pages.search.startdate)
                                 .build(&kit, &mut overlays),
                         ),
@@ -881,7 +884,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                                 .label(crate::i18n::tr(&locale, "query.end"))
                                 .locale(&browser_locale)
                                 .width(Some(330.0))
-                                .height(38.0)
+                                .height(34.0)
                                 .on_edit(|s: &mut AppState| &mut s.pages.search.enddate)
                                 .build(&kit, &mut overlays),
                         ),
@@ -905,6 +908,18 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         );
     }
 
+    if state.events.is_none()
+        && state.browser_events.is_none()
+        && !state.searching
+        && state.error.is_empty()
+    {
+        root = root.child(ui::empty_state(
+            "search-initial",
+            crate::i18n::tr(&locale, "search.initialHint"),
+            None,
+            t,
+        ));
+    }
     if state.searching {
         root = root.child(
             row()
@@ -928,8 +943,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         crate::i18n::tr(&locale, "extraViews.search.windowEvents"),
                         events.len()
                     ))
-                    .font(type_::h5())
-                    .color(t.text),
+                    .font(type_::section())
+                    .color(t.text)
+                    .mt(8.0),
                 );
                 root = root.child(selectable_window_events(
                     events,
@@ -950,9 +966,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         crate::i18n::tr(&locale, "extraViews.search.browserEvents"),
                         events.len()
                     ))
-                    .font(type_::h5())
+                    .font(type_::section())
                     .color(t.text)
-                    .mt(8.0),
+                    .mt(12.0)
+                    .mb(4.0),
                 );
                 root = root.child(browser_events_view(events, &locale, t));
             }
@@ -960,11 +977,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let no_window = state.events.as_ref().is_some_and(Vec::is_empty);
         let no_browser = state.browser_events.as_ref().is_none_or(Vec::is_empty);
         if !state.searching && no_window && no_browser {
-            root = root.child(
-                text(crate::i18n::tr(&locale, "extraViews.search.noResults"))
-                    .font(type_::body())
-                    .color(t.text_muted),
-            );
+            root = root.child(ui::empty_state(
+                "search-empty",
+                crate::i18n::tr(&locale, "extraViews.search.noResults"),
+                None,
+                t,
+            ));
         }
         root = root.child(
             col()
@@ -982,7 +1000,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                         .child(
                             text(crate::i18n::tr(&locale, "search.addWeek"))
                                 .font(type_::body())
-                                .color(t.text),
+                                .color(t.text_muted),
                         )
                         .child(small_button(
                             "search-add-week",
@@ -1007,10 +1025,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
         root = root.child(overlay);
     }
     root
-}
-
-fn controls_border() -> rune::Color {
-    crate::theme::rgb(206, 212, 218)
 }
 
 #[cfg(test)]
@@ -1129,7 +1143,7 @@ mod tests {
             bucket.id = id.into();
             bucket._type = kind.into();
             bucket.hostname = host.into();
-            bucket.last_updated = Some(chrono::Utc::now() - chrono::Duration::days(days_ago));
+            bucket.last_updated = Some(crate::clock::now_utc() - chrono::Duration::days(days_ago));
             core.buckets.insert(id.into(), bucket);
         };
         insert("aw-watcher-window_zeta", "currentwindow", "zeta", 1);
