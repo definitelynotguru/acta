@@ -57,12 +57,14 @@ files.
 
 Known exceptions in this profile:
 
-- Two full capture passes produced 30 of 36 byte-identical images. Six clock-dependent
-  captures differed on rerun: `dark/timeline-24h`, `light/timeline-24h`,
-  `light/timeline`, `scenes/bucket-detail`, `scenes/timespiral` and
-  `sizes/timeline-24h-900x650`. Timeline 24 h uses a trailing wall-clock range
-  (`tools/ledger-timeline-24h.json`) and these scenes render live current-time markers or
-  relative time text tied to the capture minute. The stable 30 scenes are byte-identical.
+- Two full capture passes of the final build produced 31 of 36 byte-identical images; five
+  clock-dependent captures differed in that pair: `dark/timeline-24h`,
+  `light/timeline-24h`, `light/timeline`, `scenes/bucket-detail` and
+  `sizes/timeline-24h-900x650`. `scenes/timespiral` also renders a live "Now" marker and
+  differed in an earlier pass pair when the minute boundary crossed. Timeline 24 h uses a
+  trailing wall-clock range (`tools/ledger-timeline-24h.json`) and these six scenes render
+  live current-time markers or relative time text tied to the capture minute. The other 30
+  scenes are byte-identical across passes.
 - Activity first shown after a cold launch can display doubled totals before settling; the
   candidate reproduces the existing defect and does not change query math. Correctness
   sign-off remains blocked until it is resolved separately.
