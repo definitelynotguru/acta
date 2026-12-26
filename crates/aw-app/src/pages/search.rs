@@ -52,7 +52,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         Self {
             pattern: TextEdit::new(""),
             events: None,
@@ -1143,7 +1143,7 @@ mod tests {
             bucket.id = id.into();
             bucket._type = kind.into();
             bucket.hostname = host.into();
-            bucket.last_updated = Some(chrono::Utc::now() - chrono::Duration::days(days_ago));
+            bucket.last_updated = Some(crate::clock::now_utc() - chrono::Duration::days(days_ago));
             core.buckets.insert(id.into(), bucket);
         };
         insert("aw-watcher-window_zeta", "currentwindow", "zeta", 1);

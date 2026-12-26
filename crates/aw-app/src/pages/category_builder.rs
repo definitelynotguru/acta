@@ -73,7 +73,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = chrono::Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         Self {
             editor: EditorState::default(),
             visible_count: 10,

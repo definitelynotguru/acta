@@ -10,9 +10,15 @@ isolated `aw-server --testing --dbpath <db> --no-legacy-import`.
 ## Deterministic scene profile
 
 - Tooling binary: `cargo build --release --locked -p aw-app --features rune/tooling`.
-- Headless: `env DISPLAY=:9 AW_ORACLE_PRODUCTION=1 RUNE_GPU_LOG=1 HOME=<isolated> aw-app
-  --server http://127.0.0.1:15611 --scene <scene> --theme <light|dark> [--size WxH]
-  --snap <out.png> --settle`.
+- Deterministic capture binary: `cargo build --release --locked -p aw-app --features
+  rune/tooling,capture-clock`. The app's `capture-clock` feature is off in ordinary and
+  production builds; when compiled in, UI, model and API wall-clock reads use the fixed RFC
+  3339 timestamp in `ACTA_CAPTURE_NOW`, and startup prints `rune: capture-clock <timestamp>`
+  so capture logs prove the fixed clock was active.
+- Headless: `env DISPLAY=:9 TZ=UTC ACTA_CAPTURE_NOW=2026-12-26T00:30:00Z
+  AW_ORACLE_PRODUCTION=1 RUNE_GPU_LOG=1 HOME=<fresh isolated profile> aw-app --server
+  http://127.0.0.1:15611 --scene <scene> --theme <light|dark> [--size WxH] --snap <out.png>
+  --settle`.
 - Default viewport: 1280x900 logical points at scale 2 (2560x1800 pixels).
 - Renderer on this machine: llvmpipe software rasterizer under Xvfb `:9`. No hardware GPU.
 
@@ -28,8 +34,10 @@ activates it with Return before settling. Both scripts select the same 24-hour t
 `tools/ledger-capture.sh <out-dir> <aw-app-binary> <server-url>` writes the Ledger capture set:
 light and dark Activity, Timeline 24h and Trends at 1280x900, 900x650 narrow variants, German
 locale variants, reduced-motion Activity, and all remaining scenes light 1280x900. Every image
-is accompanied by hashes in `<out-dir>/manifest.json`. The script never edits expected files;
-compare runs produce a report beside the captures.
+is accompanied by hashes in `<out-dir>/manifest.json`. The script fixes `TZ=UTC`, defaults
+`ACTA_CAPTURE_NOW` to `2026-12-26T00:30:00Z`, uses a fresh temporary HOME profile unless
+`LEDGER_CAPTURE_HOME` is set, rejects binaries whose logs lack the `rune: capture-clock`
+marker, and never edits expected files; compare runs produce a report beside the captures.
 
 Scene list: home, activity, buckets, bucket-detail, timeline, timeline-24h, trends, report,
 query, alerts, timespiral, settings, settings-builder, category-builder, stopwatch,
@@ -57,21 +65,24 @@ files.
 
 Known exceptions in this profile:
 
-- Two full capture passes of the final build produced 31 of 36 byte-identical images; five
-  clock-dependent captures differed in that pair: `dark/timeline-24h`,
-  `light/timeline-24h`, `light/timeline`, `scenes/bucket-detail` and
-  `sizes/timeline-24h-900x650`. `scenes/timespiral` also renders a live "Now" marker and
-  differed in an earlier pass pair when the minute boundary crossed. Timeline 24 h uses a
-  trailing wall-clock range (`tools/ledger-timeline-24h.json`) and these six scenes render
-  live current-time markers or relative time text tied to the capture minute. The other 30
-  scenes are byte-identical across passes.
+- With the capture-clock build and script settings above, two full capture passes produce
+  36 of 36 byte-identical images, including Timeline 24 h, plain Timeline, Bucket Detail
+  and Timespiral. Earlier live-clock passes produced 31 of 36 identical images because those
+  six clock-dependent scenes rendered the current time or relative time text; the fixture
+  clock fix replaces those nondeterministic captures instead of ignoring their diffs.
 - Activity first shown after a cold launch can display doubled totals before settling; the
-  candidate reproduces the existing defect and does not change query math. Correctness
-  sign-off remains blocked until it is resolved separately.
+  candidate reproduces the existing defect and does not change query math. A controlled
+  reference/candidate A/B on the same navigation sequence showed both doubled from 0.5 s
+  through 9 s after cold navigation (correct 2 h 37 m at 10 s) and both doubled through 8 s
+  after Timeline-to-Activity re-navigation (correct at 12 s). Correctness sign-off remains
+  blocked until it is resolved separately.
 - The production GUI started with its embedded server still outlives SIGTERM while its HTTP
   server stops; the candidate reproduces the existing shutdown defect without changing
   shutdown behavior.
 - Only Linux x86_64 X11 under Xvfb with the llvmpipe software renderer was measured;
   macOS, Windows, Wayland, hardware GPU and real window-manager rows remain pending.
-- Dense Timeline at 3,000 visible events still exceeds the diagnostic frame-time target on
-  this software renderer; exact counts and ranges are recorded in `reports/ACTA-9.md`.
+- Dense Timeline at about 3,000 visible events now meets the diagnostic target on this
+  software renderer after hoisting repeated category-rule parsing out of the per-event view
+  path: paired large-fixture wall p50 5.77 s, max frame CPU 216 ms, 4,088 instances and
+  3,566 layout nodes, versus reference 23.12 s, 5,391 ms, 21,089 instances and 6,977 nodes.
+  Exact paired samples are recorded in `reports/ACTA-9.md`.

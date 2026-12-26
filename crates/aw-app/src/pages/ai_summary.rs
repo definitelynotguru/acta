@@ -778,7 +778,7 @@ pub fn build_context(
 ) -> Result<String, String> {
     let bucket = window_bucket(core, host)
         .ok_or_else(|| format!("No window-watcher bucket found for host: {host}"))?;
-    let end = Utc::now();
+    let end = crate::clock::now_utc();
     let start = end - chrono::Duration::days(days);
     let afk_bucket = afk_bucket(core, host).unwrap_or_default();
     let (browser_bucket_ids, browser_fallback_used) = browser_buckets(core, host);

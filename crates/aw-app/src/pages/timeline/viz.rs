@@ -269,6 +269,15 @@ pub fn categorize_event(
     settings: &serde_json::Value,
 ) -> (Vec<String>, Color) {
     let classes = crate::pages::activity::categorize::load_classes(settings);
+    categorize_event_with_classes(bucket_type, event, settings, &classes)
+}
+
+pub fn categorize_event_with_classes(
+    bucket_type: &str,
+    event: &Event,
+    settings: &serde_json::Value,
+    classes: &[crate::pages::activity::categorize::ClassRule],
+) -> (Vec<String>, Color) {
     let subject = match bucket_type {
         "currentwindow" => Some(format!(
             "{}\n{}",

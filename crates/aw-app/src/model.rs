@@ -24,7 +24,7 @@ pub struct CoreRequest {
 
 impl CoreRequest {
     pub fn local_day() -> Self {
-        let (start, end) = crate::api::local_day_range(chrono::Local::now());
+        let (start, end) = crate::api::local_day_range(crate::clock::now_local());
         Self {
             host: None,
             start,
@@ -794,7 +794,7 @@ fn add_calendar_months(date: chrono::NaiveDate, months: i32) -> chrono::NaiveDat
 
 /// Today's logical date under the upstream start-of-day offset.
 pub fn today_with_offset(start_of_day: &str) -> chrono::NaiveDate {
-    let now = chrono::Local::now();
+    let now = crate::clock::now_local();
     let (hour, minute) = parse_start_of_day(start_of_day);
     let boundary = now
         .date_naive()
@@ -869,7 +869,7 @@ pub fn local_period_range_with_settings(
                     if last >= first {
                         let (hour, minute) = parse_start_of_day(start_of_day);
                         let start = local_wall_datetime(first, hour, minute)
-                            .unwrap_or_else(|| chrono::Local::now().with_timezone(&Utc));
+                            .unwrap_or_else(|| crate::clock::now_local().with_timezone(&Utc));
                         let end =
                             local_wall_datetime(last + chrono::Duration::days(1), hour, minute)
                                 .unwrap_or(start + chrono::Duration::days(1));
@@ -909,7 +909,7 @@ pub fn local_period_range_with_settings(
     };
     let (hour, minute) = parse_start_of_day(start_of_day);
     let start = local_wall_datetime(start_date, hour, minute)
-        .unwrap_or_else(|| chrono::Local::now().with_timezone(&Utc));
+        .unwrap_or_else(|| crate::clock::now_local().with_timezone(&Utc));
     let end =
         local_wall_datetime(end_date, hour, minute).unwrap_or(start + chrono::Duration::days(1));
     (start, end)

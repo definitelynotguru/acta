@@ -563,7 +563,7 @@ pub fn split_calendar_periods(
         periods.push((current, next));
         current = next;
     }
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     periods
         .into_iter()
         .filter(|(start, _)| *start < now)
@@ -1454,7 +1454,7 @@ fn query_category_by_period(
         return Ok(Vec::new());
     };
     let query = query.join("\n");
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let mut out = Vec::new();
     for (period_start, period_end) in barchart_periods(start, end, period_length) {
         // Upstream drops buckets whose start is in the future.

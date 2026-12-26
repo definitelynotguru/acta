@@ -689,7 +689,7 @@ fn next_navigation_is_future(
     let next = shift_date_with_week_start(date, period, true, start_of_week, start_of_day);
     if period == "interval" {
         return parse_exact_interval(&next)
-            .is_some_and(|(start, _)| start.with_timezone(&Utc) >= Utc::now());
+            .is_some_and(|(start, _)| start.with_timezone(&Utc) >= crate::clock::now_utc());
     }
     if period == "range" {
         return parse_range_dates(&next)
@@ -1407,7 +1407,7 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
         let padding_pct = 0.3 * (100.0 / count);
         let width_pct = 100.0 / count - padding_pct;
         let center = periods.len() / 2;
-        let now = Utc::now();
+        let now = crate::clock::now_utc();
         for (index, (period, usage_time)) in periods.iter().zip(usage_times.iter()).enumerate() {
             let usage_time = *usage_time;
             let height_pct = 85.0 * usage_time / longest;

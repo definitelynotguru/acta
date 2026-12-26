@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+capture-clock = ["rune/tooling"]
+
 [dependencies]
 signal-hook = "0.3"
 rune = { workspace = true, features = ["woff2"] }

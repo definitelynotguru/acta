@@ -250,7 +250,7 @@ fn startup_write_effect(s: &AppState, key: &str, value: &Value) -> StartupWriteE
     let Some(core) = s.core_ready() else {
         return StartupWriteEffect::Bookkeeping;
     };
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     match key {
         "newReleaseCheckData" => {
             let release = release_offer(s);
@@ -1562,7 +1562,7 @@ pub(crate) fn watcher_liveness(s: &AppState, t: AwTheme) -> El {
         .cloned()
         .collect::<HashSet<_>>();
     let color = alert_color(AlertVariant::Warning, t);
-    for stale in stale_watchers(&core.buckets, host, &dismissed, Utc::now()) {
+    for stale in stale_watchers(&core.buckets, host, &dismissed, crate::clock::now_utc()) {
         root = root.child(watcher_banner(&stale, color, t));
     }
     root

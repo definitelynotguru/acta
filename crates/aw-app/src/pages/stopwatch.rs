@@ -332,7 +332,7 @@ pub(crate) fn request_stop_action(s: &mut AppState, event: Event) {
     stopped
         .data
         .insert("running".into(), serde_json::Value::Bool(false));
-    stopped.duration = Utc::now() - event.timestamp;
+    stopped.duration = crate::clock::now_utc() - event.timestamp;
     s.pages.stopwatch.action_loader.request(
         (s.server_url.clone(), stopped),
         |(server_url, stopped)| {
@@ -566,7 +566,7 @@ fn start_timer(server_url: &str, label: String) -> Result<(), String> {
         .as_object()
         .cloned()
         .unwrap_or_default();
-    let event = Event::new(Utc::now(), chrono::Duration::zero(), data);
+    let event = Event::new(crate::clock::now_utc(), chrono::Duration::zero(), data);
     client_for(server_url)?
         .heartbeat(BUCKET_ID, &event, 1.0)
         .map_err(|err| err.to_string())
@@ -632,7 +632,7 @@ fn lock_ticks(
 /// no-op when the text is unchanged, so stopped rows cost nothing most
 /// seconds and only running rows repaint once a second.
 fn tick_once(map: &Arc<Mutex<BTreeMap<i64, TickEntry>>>) {
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let entries = lock_ticks(map);
     for entry in entries.values() {
         let text = time_text(
@@ -652,7 +652,7 @@ fn tick_once(map: &Arc<Mutex<BTreeMap<i64, TickEntry>>>) {
 /// Running or stopped, every row ticks, because upstream re-renders every
 /// entry on each `now` tick and `friendlytime` ages with the clock too.
 fn sync_ticks(state: &State, events: &[Event], locale: &str) {
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let mut entries = lock_ticks(&state.tick_entries);
     let current = events
         .iter()
@@ -1577,7 +1577,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .mt(6.0),
             );
         } else {
-            let now = Utc::now();
+            let now = crate::clock::now_utc();
             for event in running {
                 let live = live_for(state, event.id);
                 page = page.child(timer_row(event, now, live, &locale, t));
@@ -1604,7 +1604,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     .mb(4.0),
             );
             let mut grouped: BTreeMap<String, Vec<Event>> = BTreeMap::new();
-            let now = Utc::now();
+            let now = crate::clock::now_utc();
             for event in stopped {
                 grouped
                     .entry(
@@ -1700,8 +1700,8 @@ mod tests {
 
     #[test]
     fn running_time_text_counts_up_from_timestamp() {
-        let started = Utc::now() - chrono::Duration::seconds(75);
-        let now = Utc::now();
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(75);
+        let now = crate::clock::now_utc();
         let text = time_text("en", true, started, 0.0, now);
         assert!(
             text.starts_with("Running for 1m 1"),
@@ -1712,8 +1712,8 @@ mod tests {
 
     #[test]
     fn stopped_time_text_uses_stored_duration() {
-        let started = Utc::now() - chrono::Duration::hours(2);
-        let now = Utc::now();
+        let started = crate::clock::now_utc() - chrono::Duration::hours(2);
+        let now = crate::clock::now_utc();
         let text = time_text("en", false, started, 90.0, now);
         assert!(
             text.starts_with("Started ") && text.ends_with("(1m 30s)"),
@@ -1723,8 +1723,8 @@ mod tests {
 
     #[test]
     fn time_text_uses_upstream_locale_catalog() {
-        let started = Utc::now() - chrono::Duration::seconds(75);
-        let now = Utc::now();
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(75);
+        let now = crate::clock::now_utc();
         let text = time_text("es", true, started, 0.0, now);
         assert!(
             text.starts_with("En ejecución durante "),
@@ -1738,11 +1738,11 @@ mod tests {
 
     #[test]
     fn tick_once_rewrites_running_text_and_leaves_stopped_alone() {
-        let started = Utc::now() - chrono::Duration::seconds(3);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(3);
         let state = State::default();
         let events = vec![
             running_event(1, started),
-            stopped_event(2, Utc::now() - chrono::Duration::hours(3), 5),
+            stopped_event(2, crate::clock::now_utc() - chrono::Duration::hours(3), 5),
         ];
         sync_ticks(&state, &events, "en");
         tick_once(&state.tick_entries);
@@ -1762,7 +1762,7 @@ mod tests {
     #[test]
     fn sync_ticks_prunes_removed_events_and_keeps_live_identity() {
         let state = State::default();
-        let started = Utc::now() - chrono::Duration::seconds(3);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(3);
         let events = vec![running_event(1, started), stopped_event(2, started, 5)];
         sync_ticks(&state, &events, "en");
         let first_live = lock_ticks(&state.tick_entries)
@@ -1786,7 +1786,7 @@ mod tests {
     #[test]
     fn sync_ticks_refreshes_timestamp_after_edit() {
         let state = State::default();
-        let started = Utc::now() - chrono::Duration::seconds(3);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(3);
         sync_ticks(&state, &[running_event(1, started)], "en");
         let edited_start = started - chrono::Duration::minutes(10);
         sync_ticks(&state, &[running_event(1, edited_start)], "en");
@@ -1882,7 +1882,7 @@ mod tests {
     fn prefetched_event_opens_editor_immediately() {
         let mut app = AppState::new("http://server".into());
         let mut event = Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(4),
             json!({"running": false, "label": "cached"})
                 .as_object()
@@ -2086,7 +2086,7 @@ mod tests {
         let mut app = AppState::new("http://server".into());
         *app.pages.stopwatch.error.borrow_mut() = "old".into();
         app.pages.stopwatch.refreshing.set(false);
-        let event = running_event(5, Utc::now() - chrono::Duration::seconds(20));
+        let event = running_event(5, crate::clock::now_utc() - chrono::Duration::seconds(20));
 
         request_stop_action(&mut app, event);
 
@@ -2098,7 +2098,7 @@ mod tests {
     #[test]
     fn stop_action_success_patches_row_before_followup_refresh() {
         let state = State::default();
-        let started = Utc::now() - chrono::Duration::seconds(20);
+        let started = crate::clock::now_utc() - chrono::Duration::seconds(20);
         let event = running_event(5, started);
         state.events.borrow_mut().push(event.clone());
         state.event_cache.borrow_mut().insert(5, event.clone());
@@ -2178,7 +2178,7 @@ mod tests {
         state.edit_loading = true;
         state.edit_loading_id = Some(12);
         let mut event = Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(4),
             serde_json::Map::new(),
         );
@@ -2195,7 +2195,7 @@ mod tests {
     fn mutation_success_optimistically_updates_visible_events() {
         let state = State::default();
         let mut old = Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(4),
             json!({"running": false, "label": "old"})
                 .as_object()

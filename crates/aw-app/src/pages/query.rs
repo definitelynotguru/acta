@@ -143,7 +143,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         let tomorrow = today + chrono::Duration::days(1);
         Self {
             query_code: TextEdit::new(DEFAULT_QUERY),
@@ -454,7 +454,7 @@ pub fn load_selected_query(s: &mut AppState) {
     else {
         return;
     };
-    let today = Local::now().date_naive();
+    let today = crate::clock::now_local().date_naive();
     let start_offset = day_offset(&saved, saved.start_day_offset, saved.start_offset, 0);
     let end_offset = day_offset(&saved, saved.end_day_offset, saved.end_offset, -1);
     s.pages
@@ -477,7 +477,7 @@ pub fn load_selected_query(s: &mut AppState) {
 }
 
 fn build_saved_query(s: &AppState, id: String, name: String) -> SavedQuery {
-    let today = Local::now().date_naive();
+    let today = crate::clock::now_local().date_naive();
     let start = s
         .pages
         .query
@@ -510,7 +510,7 @@ fn default_saved_query_name(query_code: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(|line| line.chars().take(60).collect())
-        .unwrap_or_else(|| format!("Query {}", Local::now().format("%Y-%m-%d")))
+        .unwrap_or_else(|| format!("Query {}", crate::clock::now_local().format("%Y-%m-%d")))
 }
 
 fn build_saved_query_id(name: &str, existing: &[String]) -> String {
@@ -2550,8 +2550,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
             ),
     );
 
-    let today = date_value(Local::now().date_naive()).expect("today is a valid date");
-    let tomorrow = date_value(Local::now().date_naive() + chrono::Duration::days(1))
+    let today = date_value(crate::clock::now_local().date_naive()).expect("today is a valid date");
+    let tomorrow = date_value(crate::clock::now_local().date_naive() + chrono::Duration::days(1))
         .expect("tomorrow is a valid date");
     root = root.child(
         row()

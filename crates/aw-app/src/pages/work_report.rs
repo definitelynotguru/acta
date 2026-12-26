@@ -138,7 +138,7 @@ fn periods(
 ) -> Vec<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
     let start_of_day = productivity_ui::start_of_day_setting(settings);
     let start_of_week = productivity_ui::start_of_week_setting(settings);
-    let today = productivity_ui::today_with_offset(chrono::Local::now(), &start_of_day);
+    let today = productivity_ui::today_with_offset(crate::clock::now_local(), &start_of_day);
     periods_for_today(date_range, today, &start_of_day, &start_of_week)
 }
 
@@ -1199,7 +1199,7 @@ mod tests {
 
     #[test]
     fn session_summary_bridges_short_gaps_and_counts_long_gaps() {
-        let start = chrono::Utc::now();
+        let start = crate::clock::now_utc();
         let event = |offset, duration| {
             Event::new(
                 start + chrono::Duration::seconds(offset),

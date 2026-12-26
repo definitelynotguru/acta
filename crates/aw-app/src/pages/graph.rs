@@ -49,7 +49,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         Self {
             max_depth_edit: TextEdit::new("3"),
             exclude_uncategorized: false,
@@ -1585,7 +1585,7 @@ mod tests {
         let mut app = crate::AppState::new("http://server".into());
         app.core = crate::model::Load::Ready(crate::fixtures::core_fixture());
         app.pages.graph.events.push(aw_models::Event::new(
-            Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(1),
             serde_json::Map::new(),
         ));

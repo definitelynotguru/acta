@@ -190,7 +190,7 @@ fn supported_hostnames(core: &crate::model::CoreData) -> Vec<String> {
 }
 
 fn start_of_day_boundary(settings: &serde_json::Value) -> chrono::DateTime<chrono::Utc> {
-    let now_local = Local::now();
+    let now_local = crate::clock::now_local();
     let text = settings
         .get("startOfDay")
         .and_then(|value| value.as_str())
@@ -291,7 +291,7 @@ fn check(s: &AppState) {
             "events = flood(query_bucket({window:?}));\nnot_afk = flood(query_bucket({afk:?}));\nnot_afk = filter_keyvals(not_afk, \"status\", [\"not-afk\"]);\nevents = filter_period_intersect(events, not_afk);\nevents = categorize(events, {categories});\nRETURN = events;"
         );
         let start = start_of_day_boundary(&core.settings);
-        let end = chrono::Utc::now();
+        let end = crate::clock::now_utc();
         let key = format!(
             "{host}\u{0}{window}\u{0}{afk}\u{0}{}\u{0}{}\u{0}{categories}",
             start.timestamp_millis(),
@@ -316,7 +316,7 @@ fn check(s: &AppState) {
     // `last_updated` below remains success-only, as upstream's display is.
     state
         .last_check_unix
-        .set(chrono::Utc::now().timestamp() as f64);
+        .set(crate::clock::now_utc().timestamp() as f64);
     *state.check_key.borrow_mut() = Some(input.key.clone());
     state.check_loader.request(input, |input| {
         let result = client_for(&input.server_url).and_then(|client| {
@@ -337,10 +337,11 @@ pub(crate) fn apply_check_answer(state: &mut State, answer: AlertCheckAnswer) ->
         Ok(totals) => {
             *state.alert_times.borrow_mut() = totals;
             state.error.borrow_mut().clear();
-            *state.last_updated.borrow_mut() = Local::now().format("%H:%M:%S").to_string();
+            *state.last_updated.borrow_mut() =
+                crate::clock::now_local().format("%H:%M:%S").to_string();
             state
                 .last_check_unix
-                .set(chrono::Utc::now().timestamp() as f64);
+                .set(crate::clock::now_utc().timestamp() as f64);
         }
         Err(err) => *state.error.borrow_mut() = err,
     }
@@ -433,7 +434,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let saving = state.saving;
     if state.autorefresh
         && !check_busy
-        && chrono::Utc::now().timestamp() as f64 - state.last_check_unix.get() >= 9.5
+        && crate::clock::now_utc().timestamp() as f64 - state.last_check_unix.get() >= 9.5
     {
         check(s);
     }

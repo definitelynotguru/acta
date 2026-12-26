@@ -5,8 +5,16 @@ out="${1:?usage: ledger-capture.sh <out-dir> <aw-app-binary> <server-url>}"
 bin="${2:?missing aw-app binary}"
 server="${3:-http://127.0.0.1:15611}"
 mkdir -p "$out"
-profile="${LEDGER_CAPTURE_HOME:-$HOME}"
+created_profile=0
+if [ -n "${LEDGER_CAPTURE_HOME:-}" ]; then
+  profile="$LEDGER_CAPTURE_HOME"
+else
+  profile="$(mktemp -d "${TMPDIR:-/tmp}/acta-ledger-capture.XXXXXX")"
+  created_profile=1
+fi
 export DISPLAY="${DISPLAY:-:9}"
+export TZ=UTC
+export ACTA_CAPTURE_NOW="${ACTA_CAPTURE_NOW:-2026-12-26T00:30:00Z}"
 export AW_ORACLE_PRODUCTION=1
 export RUNE_GPU_LOG=1
 export HOME="$profile"
@@ -24,7 +32,14 @@ set_setting() {
 }
 set_theme() { set_setting theme "$1"; }
 set_locale() { set_setting locale "$1"; }
-trap 'set_theme light || true; set_locale en || true' EXIT
+cleanup() {
+  set_theme light || true
+  set_locale en || true
+  if [ "$created_profile" = 1 ]; then
+    rm -rf "$profile"
+  fi
+}
+trap cleanup EXIT
 
 capture() {
   local name="$1" scene="$2" theme="$3" size="$4" extra="${5:-}"
@@ -35,6 +50,10 @@ capture() {
   # shellcheck disable=SC2206
   if [ -n "$extra" ]; then args+=($extra); fi
   "$bin" "${args[@]}" >"$out/$name.log" 2>&1
+  if ! grep -q '^rune: capture-clock ' "$out/$name.log"; then
+    echo "capture '$name' did not run a capture-clock build; build aw-app with --features rune/tooling,capture-clock" >&2
+    exit 1
+  fi
   echo "captured $name"
 }
 
@@ -61,7 +80,7 @@ for scene in home buckets bucket-detail report query alerts timespiral settings 
 done
 
 python3 - "$out" <<'PY'
-import hashlib, json, sys
+import hashlib, json, os, sys
 from pathlib import Path
 out = Path(sys.argv[1])
 rows = []
@@ -71,6 +90,10 @@ for png in sorted(out.rglob("*.png")):
         "sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
         "bytes": png.stat().st_size,
     })
-(out / "manifest.json").write_text(json.dumps({"captures": rows}, indent=2) + "\n")
+(out / "manifest.json").write_text(json.dumps({
+    "captures": rows,
+    "capture_clock": os.environ.get("ACTA_CAPTURE_NOW"),
+    "timezone": os.environ.get("TZ"),
+}, indent=2) + "\n")
 print(f"wrote manifest for {len(rows)} captures")
 PY

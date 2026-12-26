@@ -5,6 +5,7 @@ pub mod app_config;
 pub mod app_profile;
 pub mod autostart;
 pub mod canonical_queries;
+mod clock;
 mod collation;
 pub mod fixtures;
 pub mod i18n;
@@ -447,7 +448,7 @@ fn evaluate_notification_startup_writes(s: &mut AppState) {
     else {
         return;
     };
-    let now = chrono::Utc::now();
+    let now = crate::clock::now_utc();
     // The upstream component only contacts GitHub once an existing enabled
     // schedule is due. A missing key is first seeded into the future and does
     // not perform a release lookup on that mount.
@@ -1326,6 +1327,7 @@ fn scene_error(s: &mut AppState) {
 }
 
 pub fn spec() -> AppSpec<AppState> {
+    crate::clock::init_capture_clock();
     AppSpec {
         scenes: &[
             ("loading", scene_loading),
@@ -1656,9 +1658,10 @@ mod tests {
         app.set_route_with_confirmation(crate::routes::Route::Bucket { id: "b".into() }, || true);
         app.pages.bucket_detail.last_duration_mode = false;
         app.pages.bucket_detail.duration_hours = 24.0;
-        app.pages.bucket_detail.range_end = Some(chrono::Utc::now() - chrono::Duration::hours(5));
+        app.pages.bucket_detail.range_end =
+            Some(crate::clock::now_utc() - chrono::Duration::hours(5));
         app.set_route_with_confirmation(crate::routes::Route::Home, || true);
-        let before = chrono::Utc::now();
+        let before = crate::clock::now_utc();
         app.set_route_with_confirmation(crate::routes::Route::Bucket { id: "b".into() }, || true);
         assert!(app.pages.bucket_detail.last_duration_mode);
         assert_eq!(app.pages.bucket_detail.duration_hours, 1.0);

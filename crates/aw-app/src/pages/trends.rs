@@ -242,7 +242,7 @@ pub fn refresh_trends(s: &mut AppState) {
         };
         let filter_categories = selected_filter_paths(&cats, selected.as_deref());
         let start_of_day = configured_start_of_day(core);
-        let today = date_key(Utc::now(), start_of_day);
+        let today = date_key(crate::clock::now_utc(), start_of_day);
         let period_days = s.pages.trends.period_days.max(1);
         let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
         let mut dates = Vec::new();
@@ -959,7 +959,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     };
     let period_days = state.period_days.max(1);
     let start_of_day = configured_start_of_day(core);
-    let today = date_key(Utc::now(), start_of_day);
+    let today = date_key(crate::clock::now_utc(), start_of_day);
     let expected_key = format!(
         "{}|{}|{}|{}",
         host.clone().unwrap_or_default(),

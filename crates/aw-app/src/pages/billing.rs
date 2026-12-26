@@ -127,7 +127,7 @@ fn period(
 ) -> Option<(chrono::DateTime<Utc>, chrono::DateTime<Utc>)> {
     let start_of_day = productivity_ui::start_of_day_setting(settings);
     let start_of_week = productivity_ui::start_of_week_setting(settings);
-    let today = productivity_ui::today_with_offset(Local::now(), &start_of_day);
+    let today = productivity_ui::today_with_offset(crate::clock::now_local(), &start_of_day);
     period_for_today(date_range, today, &start_of_day, &start_of_week)
 }
 
@@ -520,7 +520,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let (export_start, export_end) = state
         .period_range
         .borrow()
-        .unwrap_or_else(|| (Utc::now(), Utc::now()));
+        .unwrap_or_else(|| (crate::clock::now_utc(), crate::clock::now_utc()));
     let export_csv = billing_csv(
         &rows,
         total_duration,
@@ -528,7 +528,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         |row| effective_rate(state, &row.key, rate),
         export_start,
         export_end,
-        Local::now(),
+        crate::clock::now_local(),
     );
     let export_filename = billing_export_filename(export_start);
     let export_locale = locale.clone();
@@ -1383,8 +1383,8 @@ mod tests {
                 duration: 3600.0,
             }],
             total_duration: 3600.0,
-            start: Utc::now(),
-            end: Utc::now(),
+            start: crate::clock::now_utc(),
+            end: crate::clock::now_utc(),
         }
     }
 

@@ -535,7 +535,7 @@ fn timespiral_shape(
             );
         }
     }
-    let now = Local::now();
+    let now = crate::clock::now_local();
     let now_hour = now.hour() as f32;
     let now_minute = now.minute() as f32;
     let (_, _, now_angle) = clock_label_geometry(now_hour, now_minute, max_radius, scale);
@@ -698,7 +698,7 @@ pub fn refresh_timespiral(s: &mut AppState) {
     s.pages.timespiral.events.clear();
     s.pages.timespiral.selected_event = None;
     s.pages.timespiral.error = None;
-    let start = local_minus_calendar_days(Utc::now(), 7);
+    let start = local_minus_calendar_days(crate::clock::now_utc(), 7);
     s.pages.timespiral.loader.request(
         (s.server_url.clone(), bucket_id, start),
         |(server_url, bucket_id, start)| match crate::api::client_for(&server_url).and_then(

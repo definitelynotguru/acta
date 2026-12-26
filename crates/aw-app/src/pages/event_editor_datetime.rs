@@ -264,7 +264,7 @@ pub(crate) fn parse_editor_datetime(text: &str) -> Result<DateTime<Utc>, String>
 fn new_popup_local_datetime() -> DateTime<Local> {
     // vue-datetime seeds an empty/invalid popup from the current time with
     // seconds and milliseconds cleared (`newPopupDatetime`).
-    let now = Local::now();
+    let now = crate::clock::now_local();
     let whole_minute = now.with_second(0).unwrap_or(now);
     whole_minute.with_nanosecond(0).unwrap_or(whole_minute)
 }

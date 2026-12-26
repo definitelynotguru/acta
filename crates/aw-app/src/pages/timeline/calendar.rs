@@ -378,7 +378,7 @@ fn calendar_grid(
     let column_w = grid_w / columns;
     let border = t.border;
     let minor = t.border_light;
-    let now = Local::now();
+    let now = crate::clock::now_local();
     let today = now.date_naive();
 
     // Fixed chrome: the day header and the frame stay in place while the
@@ -706,7 +706,9 @@ pub(super) fn calendar_view(
         .map(|bucket_type| convert_bucket_events(&cal.selected_bucket, bucket_type, &raw_events))
         .unwrap_or_default();
 
-    let selected_date = cal.date.unwrap_or_else(|| Local::now().date_naive());
+    let selected_date = cal
+        .date
+        .unwrap_or_else(|| crate::clock::now_local().date_naive());
     let dates = visible_dates(cal.view, selected_date);
     let title = period_title(cal.view, &dates);
 
@@ -802,7 +804,7 @@ pub(super) fn calendar_view(
         .child(fc_button(
             "timeline-calendar-today",
             "today",
-            !dates.contains(&Local::now().date_naive()),
+            !dates.contains(&crate::clock::now_local().date_naive()),
             t,
             |s, _| {
                 s.pages.timeline.calendar.date = None;
@@ -815,7 +817,9 @@ pub(super) fn calendar_view(
             t,
             move |s, _| {
                 let cal = &mut s.pages.timeline.calendar;
-                let current = cal.date.unwrap_or_else(|| Local::now().date_naive());
+                let current = cal
+                    .date
+                    .unwrap_or_else(|| crate::clock::now_local().date_naive());
                 let days = if cal.view == CalendarGridView::Week {
                     7
                 } else {
@@ -831,7 +835,9 @@ pub(super) fn calendar_view(
             t,
             move |s, _| {
                 let cal = &mut s.pages.timeline.calendar;
-                let current = cal.date.unwrap_or_else(|| Local::now().date_naive());
+                let current = cal
+                    .date
+                    .unwrap_or_else(|| crate::clock::now_local().date_naive());
                 let days = if cal.view == CalendarGridView::Week {
                     7
                 } else {

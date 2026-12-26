@@ -88,7 +88,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let today = Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         let yesterday = (today - chrono::Duration::days(1))
             .format("%Y-%m-%d")
             .to_string();
@@ -2045,7 +2045,8 @@ fn report_friendly_event_time(timestamp: &str) -> String {
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(timestamp) else {
         return timestamp.to_string();
     };
-    let seconds = (Utc::now() - parsed.with_timezone(&Utc)).num_milliseconds() as f64 / 1000.0;
+    let seconds =
+        (crate::clock::now_utc() - parsed.with_timezone(&Utc)).num_milliseconds() as f64 / 1000.0;
     if seconds <= 60.0 {
         format!("{}s ago", seconds.round() as i64)
     } else {
@@ -2860,7 +2861,7 @@ mod tests {
     #[test]
     fn report_csv_formats_category_like_upstream_string_array() {
         let event = Event::new(
-            chrono::Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(42),
             json!({"app":"code","title":"x","$category":["Work","Programming"]})
                 .as_object()
@@ -2926,7 +2927,7 @@ mod tests {
         app.pages.report.generating = true;
         app.pages.report.filter_afk = false;
         let event = Event::new(
-            chrono::Utc::now(),
+            crate::clock::now_utc(),
             chrono::Duration::seconds(42),
             json!({"app":"code","title":"x"})
                 .as_object()
@@ -3046,7 +3047,7 @@ mod tests {
     #[test]
     fn report_defaults_and_date_validation_match_query_options() {
         let mut app = fixture_app();
-        let today = chrono::Local::now().date_naive();
+        let today = crate::clock::now_local().date_naive();
         assert_eq!(
             app.pages.report.start.text,
             (today - chrono::Duration::days(1))
@@ -3147,8 +3148,8 @@ mod tests {
             Ok((
                 vec![fixture_event(0, 10, json!({"title":"kept"}))],
                 12,
-                chrono::Utc::now(),
-                chrono::Utc::now(),
+                crate::clock::now_utc(),
+                crate::clock::now_utc(),
             )),
         );
 
@@ -3400,7 +3401,7 @@ mod tests {
 
     #[test]
     fn event_list_friendly_time_keeps_upstream_future_quirk() {
-        let future = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc3339();
+        let future = (crate::clock::now_utc() + chrono::Duration::seconds(30)).to_rfc3339();
         let rendered = report_friendly_event_time(&future);
         assert!(rendered.ends_with("s ago"), "{rendered}");
         assert!(rendered.starts_with('-'), "{rendered}");

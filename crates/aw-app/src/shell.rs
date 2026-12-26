@@ -856,7 +856,7 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
     main_col = main_col.child(main_scroll);
 
-    let mut frame = row().key("app-shell").w_full().h_full().fill(t.background);
+    let mut frame = row().key("app-shell").w_full().h_full();
     if narrow {
         if s.nav_drawer_open {
             let mut menu_layer = Vec::new();
@@ -882,13 +882,7 @@ pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
 }
 
 pub fn page_card(key: &'static str, t: AwTheme) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .px(28.0)
-        .pt(14.0)
-        .pb(28.0)
-        .fill(t.surface)
+    col().key(key).w_full().px(28.0).pt(14.0).pb(28.0)
 }
 
 pub fn page_title(title: impl Into<String>, t: AwTheme) -> El {

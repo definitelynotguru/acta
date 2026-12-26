@@ -1684,7 +1684,7 @@ fn sunburst_clock_body(data: &ActivityData<'_>, t: AwTheme) -> El {
         let hour = day_start_local.hour() as f64 + day_start_local.minute() as f64 / 60.0;
         clock_marks.push((hour, format!("{} ☀", day_start_local.format("%H:%M"))));
     }
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     if now >= data.core.day_start && now < data.core.day_end {
         let local_now = now.with_timezone(&Local);
         let hour = local_now.hour() as f64 + local_now.minute() as f64 / 60.0;
@@ -2061,7 +2061,7 @@ fn daily_timeline_body(data: &ActivityData<'_>, t: AwTheme) -> El {
 
     // vis-timeline's default `showCurrentTime` marker is a two-pixel
     // #ff7f6e line when the fixed day contains the current instant.
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     if now >= start && now < end {
         let x = x_for_ms(now.timestamp_millis());
         shape = shape.line([x, 0.0], [x, plot_h], 2.0, LineCap::Butt, t.danger);

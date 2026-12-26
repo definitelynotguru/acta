@@ -21,7 +21,7 @@ use crate::theme::{AwTheme, rgb};
 use crate::ui;
 use viz::{
     FILTER_ICON, SYNC_ICON, active_periods_for_host_with_events, all_category_options, button,
-    button_dark_enabled, button_light, categorize_event, checkbox_row, event_end,
+    button_dark_enabled, button_light, categorize_event_with_classes, checkbox_row, event_end,
     filter_period_intersect, format_clock, format_datetime, friendly_duration, icon_button_dark,
     select_menu, short_bucket_label, small_chip, title_for_event, warning_alert,
 };
@@ -1069,7 +1069,7 @@ fn merge_category_interval_events(events: &[Event]) -> Vec<Event> {
 }
 
 fn natural_timeline_end(core: &CoreData) -> DateTime<Utc> {
-    let mut end = Utc::now();
+    let mut end = crate::clock::now_utc();
     let mut event_starts = Vec::new();
     let mut latest_window_end: Option<DateTime<Utc>> = None;
     for bucket in core.buckets.values() {
@@ -1104,7 +1104,7 @@ fn refresh_last_duration_range(s: &mut AppState) {
     state.view_range_start = None;
     state.view_range_end = None;
     state.pan_offset_seconds = 0.0;
-    state.interval_last_update = Some(Utc::now());
+    state.interval_last_update = Some(crate::clock::now_utc());
 }
 
 fn current_timeline_query_range(s: &AppState) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
@@ -1311,6 +1311,7 @@ fn collect_rows(
     let mut active_periods_by_host: HashMap<String, Vec<(DateTime<Utc>, DateTime<Utc>)>> =
         HashMap::new();
 
+    let classes = crate::pages::activity::categorize::load_classes(&core.settings);
     let mut rows = Vec::new();
     let mut total_events = 0usize;
     let empty_range_events = HashMap::new();
@@ -1376,7 +1377,12 @@ fn collect_rows(
                     continue;
                 }
                 if !s.filter_categories.is_empty() && bucket._type != "afkstatus" {
-                    let (category, _) = categorize_event(&bucket._type, original, &core.settings);
+                    let (category, _) = categorize_event_with_classes(
+                        &bucket._type,
+                        original,
+                        &core.settings,
+                        &classes,
+                    );
                     // Events from bucket types without a categorization string are always kept,
                     // matching getCategorizationStringFromEvent returning null upstream.
                     let categorizable = bucket._type == "currentwindow"
@@ -1418,7 +1424,8 @@ fn collect_rows(
                 if event_end(&event) < start || event.timestamp > end {
                     continue;
                 }
-                let (category, color) = categorize_event(&bucket._type, &event, &core.settings);
+                let (category, color) =
+                    categorize_event_with_classes(&bucket._type, &event, &core.settings, &classes);
                 let title = title_for_event(&bucket._type, &event);
                 events.push(RowEvent {
                     bucket_id: bucket.id.clone(),
@@ -1498,7 +1505,8 @@ fn collect_rows(
                 if event_end(&event) < start || event.timestamp > end {
                     continue;
                 }
-                let (category, color) = categorize_event(&bucket._type, &event, &core.settings);
+                let (category, color) =
+                    categorize_event_with_classes(&bucket._type, &event, &core.settings, &classes);
                 let title = title_for_event(&bucket._type, &event);
                 source_events.push(RowEvent {
                     bucket_id: bucket.id.clone(),
@@ -1941,7 +1949,7 @@ fn apply_timeline_range_inputs(state: &mut State) -> Option<(DateTime<Utc>, Date
         state.view_range_start = None;
         state.view_range_end = None;
         state.pan_offset_seconds = 0.0;
-        state.interval_last_update = Some(Utc::now());
+        state.interval_last_update = Some(crate::clock::now_utc());
     } else {
     }
     range
@@ -1969,7 +1977,7 @@ fn shift_timeline_inputs(state: &mut State, days: i64) -> Option<(DateTime<Utc>,
 /// optional time inputs are untouched, so entering an exact sub-day range and
 /// pressing Today keeps those endpoint times rather than resetting them.
 fn set_timeline_today(state: &mut State) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let today = date_value_from_naive(Local::now().date_naive());
+    let today = date_value_from_naive(crate::clock::now_local().date_naive());
     state.range_start_date = DateFieldState::new(Some(today));
     state.range_end_date = DateFieldState::new(Some(today));
     apply_timeline_range_inputs(state)
@@ -2107,7 +2115,7 @@ fn zoom_timeline_window(state: &mut State, factor: f64, pointer_fraction: f64) {
                 .last_range_end
                 .map(|end| end - Duration::milliseconds((state.pan_offset_seconds * 1000.0) as i64))
         });
-        let end = end.unwrap_or_else(Utc::now);
+        let end = end.unwrap_or_else(crate::clock::now_utc);
         let start = state.view_range_start.unwrap_or_else(|| {
             end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64)
         });
@@ -4032,7 +4040,10 @@ mod tests {
         let mut state = State::default();
         set_time(&mut state.range_start_time, "09:30");
         set_time(&mut state.range_end_time, "17:45");
-        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let today = crate::clock::now_local()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
 
         let range = set_timeline_today(&mut state).expect("valid today range");
 
@@ -4047,8 +4058,8 @@ mod tests {
     #[test]
     fn shift_controls_use_edited_inputs_without_inventing_empty_ranges() {
         let mut state = State::default();
-        let prior_start = Utc::now() - Duration::hours(4);
-        let prior_end = Utc::now();
+        let prior_start = crate::clock::now_utc() - Duration::hours(4);
+        let prior_end = crate::clock::now_utc();
         state.range_start = Some(prior_start);
         state.range_end = Some(prior_end);
 
@@ -4604,7 +4615,11 @@ mod tests {
     #[test]
     fn saved_event_patches_cached_custom_range_row() {
         let mut state = State::default();
-        let mut event = Event::new(Utc::now(), Duration::seconds(4), serde_json::Map::new());
+        let mut event = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(4),
+            serde_json::Map::new(),
+        );
         event.id = Some(7);
         state
             .range_events_by_bucket

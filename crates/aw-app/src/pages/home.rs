@@ -176,7 +176,7 @@ pub(crate) fn flush_engagement(state: &mut State) {
     if elapsed <= 0.0 {
         return;
     }
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let today = local_date_string(now);
     let mut store = prefs();
     let accrual = accrue_engagement_seconds(store.get(ENGAGED_SECONDS_KEY), &today, elapsed);
@@ -252,7 +252,7 @@ pub(crate) fn ensure_supporter_nudge_evaluated(s: &mut AppState) {
     let Some(core) = s.core_ready() else {
         return;
     };
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let server_supporter = json_truthy(core.settings.get("supporter"));
     let source = if s.pages.home.supporter_nudge_hidden
         || server_supporter

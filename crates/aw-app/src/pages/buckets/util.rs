@@ -12,7 +12,7 @@ use crate::model::event_seconds;
 /// hard-coded `in 4h` / `4h ago` form, other locales use narrow ICU relative
 /// time, and narrow table cells use unit-only `+2d` / `4h` output.
 pub fn compact_relative_time(ts: DateTime<Utc>, locale: &str, unit_only: bool) -> String {
-    compact_relative_time_at(ts, Utc::now(), locale, unit_only)
+    compact_relative_time_at(ts, crate::clock::now_utc(), locale, unit_only)
 }
 
 pub(crate) fn compact_relative_time_at(
@@ -83,7 +83,7 @@ pub(crate) fn compact_relative_time_at(
 /// Approximation of upstream `friendlytime` (moment `humanize(true)`),
 /// with the same `<= 60s` fast path as `friendlydate`.
 pub fn friendly_time(ts: DateTime<Utc>) -> String {
-    let secs = (Utc::now() - ts).num_milliseconds() as f64 / 1000.0;
+    let secs = (crate::clock::now_utc() - ts).num_milliseconds() as f64 / 1000.0;
     if secs.abs() <= 60.0 && secs >= 0.0 {
         return format!("{}s ago", secs.round() as i64);
     }
@@ -125,7 +125,7 @@ fn humanize(secs: f64) -> String {
 
 /// Upstream `isRecent`: less than 120 seconds old.
 pub fn is_recent(ts: DateTime<Utc>) -> bool {
-    (Utc::now() - ts).num_seconds() < 120
+    (crate::clock::now_utc() - ts).num_seconds() < 120
 }
 
 /// Upstream `friendlyduration` / `seconds_to_duration`: `1h 2m 3s` style.

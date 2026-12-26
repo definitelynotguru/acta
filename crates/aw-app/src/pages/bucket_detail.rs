@@ -38,7 +38,7 @@ const DURATIONS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 12.0, 24.0, 48
 /// fast path: a future timestamp is rendered as a negative second count rather
 /// than moment's "in ..." phrasing (visible in the oracle capture).
 pub(crate) fn upstream_friendly_time(ts: DateTime<Utc>) -> String {
-    let since_now = (ts - Utc::now()).num_milliseconds() as f64 / 1000.0;
+    let since_now = (ts - crate::clock::now_utc()).num_milliseconds() as f64 / 1000.0;
     if -since_now <= 60.0 {
         format!("{}s ago", (-since_now).round() as i64)
     } else {
@@ -174,7 +174,7 @@ impl Default for State {
         // InputTimeInterval emits its default one-hour range when mounted;
         // after that the parent's v-model range remains fixed until a control
         // emits again. Keep the same snapshot rather than advancing every frame.
-        let end = Utc::now();
+        let end = crate::clock::now_utc();
         let start = end - Duration::hours(1);
         Self {
             expanded: false,
@@ -267,7 +267,7 @@ fn current_selection(state: &State) -> (DateTime<Utc>, DateTime<Utc>) {
     if let (Some(start), Some(end)) = (state.range_start, state.range_end) {
         (start, end)
     } else {
-        let now = Utc::now();
+        let now = crate::clock::now_utc();
         (
             now - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64),
             now,
@@ -882,7 +882,7 @@ fn timeline(
         });
     }
 
-    let now = Utc::now();
+    let now = crate::clock::now_utc();
     let now_x = (now >= fit_start && now <= fit_end).then(|| x_for(now));
     if let Some(x) = now_x {
         shape = shape.line([x, 0.0], [x, PLOT_H], 1.5, LineCap::Butt, t.primary);
@@ -1871,7 +1871,7 @@ fn parse_range_dates(state: &State) -> (RangeStatus, Option<(DateTime<Utc>, Date
 }
 
 fn emit_last_duration(state: &mut State) {
-    let end = Utc::now();
+    let end = crate::clock::now_utc();
     state.range_end = Some(end);
     state.range_start =
         Some(end - Duration::milliseconds((state.duration_hours * 3600_000.0) as i64));
@@ -1900,7 +1900,7 @@ fn apply_range(state: &mut State) -> bool {
     if let Some((start, end)) = range {
         state.range_start = Some(start);
         state.range_end = Some(end);
-        state.last_update = Some(Utc::now());
+        state.last_update = Some(crate::clock::now_utc());
         true
     } else {
         debug_assert_ne!(status, RangeStatus::Valid);
@@ -1923,7 +1923,7 @@ fn shift_range_inputs(state: &mut State, days: i64) -> bool {
 }
 
 fn set_range_today(state: &mut State) -> bool {
-    let today = date_value_from_naive(Local::now().date_naive());
+    let today = date_value_from_naive(crate::clock::now_local().date_naive());
     state.range_start_date = DateFieldState::new(Some(today));
     state.range_end_date = DateFieldState::new(Some(today));
     apply_range(state)
@@ -2953,7 +2953,11 @@ mod tests {
     #[test]
     fn mutation_success_patches_rows_and_invalidates_event_responses() {
         let mut state = State::default();
-        let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut event = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         event.id = Some(9);
         state.range_events.push(event.clone());
         state.recent_events.push(event.clone());
@@ -2997,7 +3001,11 @@ mod tests {
     #[test]
     fn fallback_failure_retains_rows_from_a_delete_refresh() {
         let mut state = State::default();
-        let mut survivor = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut survivor = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         survivor.id = Some(4);
         state.range_events.push(survivor.clone());
         state.events_request_serial.set(2);
@@ -3024,7 +3032,11 @@ mod tests {
     fn fallback_success_marks_recent_rows_for_the_exact_range() {
         let mut state = State::default();
         state.events_request_serial.set(2);
-        let mut recent = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut recent = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         recent.id = Some(4);
 
         apply_range_answer(
@@ -3048,7 +3060,11 @@ mod tests {
     #[test]
     fn deletion_range_refresh_retains_rows_and_current_pagination_while_pending() {
         let mut app = AppState::new("http://server".into());
-        let mut event = Event::new(Utc::now(), Duration::seconds(5), serde_json::Map::new());
+        let mut event = Event::new(
+            crate::clock::now_utc(),
+            Duration::seconds(5),
+            serde_json::Map::new(),
+        );
         event.id = Some(3);
         app.pages.bucket_detail.range_events.push(event);
         app.pages.bucket_detail.range_events_key = Some(("bucket".into(), 1, 2));
@@ -3121,7 +3137,7 @@ mod tests {
 
     #[test]
     fn friendly_time_matches_upstream_future_fast_path() {
-        let rendered = upstream_friendly_time(Utc::now() + Duration::seconds(120));
+        let rendered = upstream_friendly_time(crate::clock::now_utc() + Duration::seconds(120));
         assert_eq!(rendered, "-120s ago");
     }
 
@@ -3309,7 +3325,7 @@ mod tests {
         data.insert("app".into(), serde_json::json!("Code"));
         data.insert("title".into(), serde_json::json!("main.rs"));
         let mut event = Event::new(
-            Utc::now() - Duration::minutes(2),
+            crate::clock::now_utc() - Duration::minutes(2),
             Duration::minutes(2),
             data,
         );
