@@ -48,6 +48,7 @@ type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::E>;
 type MediumDateTimeFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDT>;
 type MonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
 type LongDateFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDE>;
+type WeekdayYearMonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDE>;
 type ShortDateFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
 type YearMonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMD>;
 
@@ -62,6 +63,9 @@ thread_local! {
         RefCell::new(HashMap::new());
     static LONG_DATE_FORMATTERS: RefCell<HashMap<String, LongDateFormatter>> =
         RefCell::new(HashMap::new());
+    static WEEKDAY_YEAR_MONTH_DAY_FORMATTERS: RefCell<
+        HashMap<String, WeekdayYearMonthDayFormatter>,
+    > = RefCell::new(HashMap::new());
     static SHORT_DATE_FORMATTERS: RefCell<HashMap<String, ShortDateFormatter>> =
         RefCell::new(HashMap::new());
     static YEAR_MONTH_DAY_FORMATTERS: RefCell<HashMap<String, YearMonthDayFormatter>> =
@@ -187,6 +191,28 @@ pub(crate) fn localized_short_date(date: NaiveDate, locale_tag: &str) -> String 
                     .map(|date| formatter.format(&date).to_string())
             })
             .unwrap_or_else(|| date.format("%b %-d").to_string())
+    })
+}
+
+pub(crate) fn localized_weekday_year_month_day(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    WEEKDAY_YEAR_MONTH_DAY_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                WeekdayYearMonthDayFormatter::try_new(locale.into(), fieldsets::YMDE::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%a, %b %-d, %Y").to_string())
     })
 }
 

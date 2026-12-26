@@ -810,6 +810,7 @@ fn push_popup_menu_overlay(s: &AppState, k: &Kit, overlays: &mut Vec<El>) {
 }
 
 pub fn shell(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
+    cx.help_look(crate::theme::help_look(t));
     let locale = shell_locale(s);
     let content = ui::instant_motion(crate::pages::view(s, cx, t));
     let mut overlays = Vec::new();

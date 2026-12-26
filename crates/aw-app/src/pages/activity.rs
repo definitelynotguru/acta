@@ -113,20 +113,10 @@ fn vis_title(title: impl Into<String>, t: AwTheme) -> El {
     text(title.into()).font(type_::section()).color(t.text)
 }
 
-fn activity_heading(
-    locale: &str,
-    detail: impl Into<String>,
-    host_context: Option<&str>,
-    controls: El,
-    t: AwTheme,
-) -> El {
-    let mut subtitle = detail.into();
-    if let Some(host) = host_context.filter(|host| !host.is_empty()) {
-        subtitle = format!("{subtitle} · {host}");
-    }
+fn activity_heading(locale: &str, subtitle: impl Into<String>, controls: El, t: AwTheme) -> El {
     ui::page_header(
         crate::i18n::tr(locale, "activity.title"),
-        Some(subtitle),
+        Some(subtitle.into()),
         controls,
         t,
     )
@@ -889,47 +879,79 @@ fn localized_date_span(start: NaiveDate, end: NaiveDate, locale: &str) -> String
     }
 }
 
-fn localized_period_detail(
+fn localized_period_control_candidates(
     date: &str,
     period: &str,
     start_of_week: &str,
     start_of_day: &str,
     locale: &str,
-) -> String {
+) -> Vec<String> {
+    let medium_date = |day: NaiveDate| {
+        vec![
+            crate::pages::event_editor_datetime::localized_weekday_year_month_day(day, locale),
+            crate::pages::event_editor_datetime::localized_year_month_day(day, locale),
+            crate::pages::event_editor_datetime::localized_short_date(day, locale),
+        ]
+    };
+    let mut candidates = Vec::new();
     if period == "all" {
-        return crate::i18n::tr(locale, "activity.periodAllTime").to_string();
+        candidates.push(capitalize_label(crate::i18n::tr(
+            locale,
+            "activity.periodAllTime",
+        )));
+        return candidates;
     }
-    if period == "range" {
-        if let Some((start, end)) = parse_range_dates(date) {
-            return localized_date_span(start, end, locale);
+    if period == "range"
+        && let Some((start, end)) = parse_range_dates(date)
+    {
+        if start == end {
+            candidates.extend(medium_date(start));
+        } else {
+            candidates.push(localized_date_span(start, end, locale));
+            candidates.push(format!(
+                "{} – {}",
+                crate::pages::event_editor_datetime::localized_short_date(start, locale),
+                crate::pages::event_editor_datetime::localized_short_date(end, locale)
+            ));
+            candidates.extend(medium_date(end));
         }
+        return candidates;
     }
-    if period == "interval" {
-        if let Some((start, end)) = parse_exact_interval(date) {
-            let start = start.with_timezone(&Local);
-            let end = end.with_timezone(&Local);
-            if start.date_naive() == end.date_naive() {
-                return format!(
-                    "{} · {}–{}",
-                    crate::pages::event_editor_datetime::localized_long_date(
-                        start.date_naive(),
-                        locale
-                    ),
-                    start.format("%H:%M"),
-                    end.format("%H:%M")
-                );
-            }
-            return format!(
-                "{} {} – {} {}",
-                crate::pages::event_editor_datetime::localized_short_date(
-                    start.date_naive(),
-                    locale
-                ),
-                start.format("%H:%M"),
-                crate::pages::event_editor_datetime::localized_short_date(end.date_naive(), locale),
-                end.format("%H:%M")
+    if period == "interval"
+        && let Some((start, end)) = parse_exact_interval(date)
+    {
+        let start = start.with_timezone(&Local);
+        let end = end.with_timezone(&Local);
+        if start.date_naive() == end.date_naive() {
+            let day = start.date_naive();
+            let times = format!("{}–{}", start.format("%H:%M"), end.format("%H:%M"));
+            candidates.push(format!(
+                "{} · {times}",
+                crate::pages::event_editor_datetime::localized_weekday_year_month_day(day, locale)
+            ));
+            candidates.push(format!(
+                "{} · {times}",
+                crate::pages::event_editor_datetime::localized_year_month_day(day, locale)
+            ));
+            candidates.push(format!(
+                "{} · {times}",
+                crate::pages::event_editor_datetime::localized_short_date(day, locale)
+            ));
+        } else {
+            let start_label = crate::pages::event_editor_datetime::localized_short_date(
+                start.date_naive(),
+                locale,
             );
+            let end_label =
+                crate::pages::event_editor_datetime::localized_short_date(end.date_naive(), locale);
+            candidates.push(format!(
+                "{start_label} {} – {end_label} {}",
+                start.format("%H:%M"),
+                end.format("%H:%M")
+            ));
+            candidates.extend(medium_date(end.date_naive()));
         }
+        return candidates;
     }
     let anchor = parse_date(date).unwrap_or_else(|| crate::model::today_with_offset(start_of_day));
     let base = crate::model::period_start_date(anchor, period, start_of_week);
@@ -941,7 +963,35 @@ fn localized_period_detail(
         "last30d" => (base - Duration::days(29), base + Duration::days(1)),
         _ => (base, base + Duration::days(1)),
     };
-    localized_date_span(start, exclusive_end - Duration::days(1), locale)
+    let end = exclusive_end - Duration::days(1);
+    if start == end {
+        candidates.extend(medium_date(start));
+    } else {
+        candidates.push(localized_date_span(start, end, locale));
+        candidates.push(format!(
+            "{} – {}",
+            crate::pages::event_editor_datetime::localized_short_date(start, locale),
+            crate::pages::event_editor_datetime::localized_short_date(end, locale)
+        ));
+        candidates.extend(medium_date(anchor));
+    }
+    if candidates.is_empty() {
+        candidates.push(date.to_string());
+    }
+    candidates
+}
+
+fn control_date_text_width(label: &str) -> f32 {
+    rune::text::measure(label, &[], type_::control(), None).0
+}
+
+fn select_period_control_label(candidates: &[String], max_text_width: f32) -> String {
+    candidates
+        .iter()
+        .find(|candidate| control_date_text_width(candidate) <= max_text_width)
+        .or_else(|| candidates.last())
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn events_filtered(core: &CoreData, state: &State, host: &str) -> Vec<Event> {
@@ -2073,7 +2123,7 @@ pub(crate) fn set_category_filter(s: &mut AppState, filter: Option<String>) {
     s.force_refresh = true;
 }
 
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
     let locale = crate::effective_locale(s);
     let (host, date, period, requested_view_id) = match &s.route {
         Route::Activity {
@@ -2102,13 +2152,8 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         let loading_detail = parse_date(&date)
             .map(|parsed| crate::pages::event_editor_datetime::localized_long_date(parsed, &locale))
             .unwrap_or_else(|| date.clone());
-        let page = page_card("page-activity", t).child(activity_heading(
-            &locale,
-            loading_detail,
-            None,
-            el(),
-            t,
-        ));
+        let page =
+            page_card("page-activity", t).child(activity_heading(&locale, loading_detail, el(), t));
         return match &s.core {
             Load::Error(error) => page.child(
                 row()
@@ -2320,8 +2365,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .get("startOfWeek")
         .and_then(|value| value.as_str())
         .unwrap_or("Monday");
-    let title_detail =
-        localized_period_detail(&date, &period, start_of_week, start_of_day, &locale);
     // Upstream `filters_set`: a category filter counts as one and switching
     // AFK filtering off counts as another. AFK exclusion is on by default.
     let filters_set = usize::from(state.filter_category.is_some()) + usize::from(!state.filter_afk);
@@ -2430,8 +2473,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
         .gap(0.0)
         .child(activity_heading(
             &locale,
-            title_detail.clone(),
-            Some(host_context.as_str()),
+            host_context.as_str(),
             header_controls,
             t,
         ));
@@ -2709,11 +2751,19 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     }
 
     // Toolbar: period groups, date navigation, then filters/refresh flush right.
-    let date_display = parse_date(&date)
-        .map(|parsed| {
-            crate::pages::event_editor_datetime::localized_year_month_day(parsed, &locale)
-        })
-        .unwrap_or_else(|| date.clone());
+    let window_width = cx.window_size().0;
+    let (max_date_text_width, max_date_pill_width) = if window_width >= 1200.0 {
+        (190.0, 224.0)
+    } else if window_width >= 992.0 {
+        (132.0, 166.0)
+    } else {
+        (94.0, 126.0)
+    };
+    let date_candidates =
+        localized_period_control_candidates(&date, &period, start_of_week, start_of_day, &locale);
+    let date_display = select_period_control_label(&date_candidates, max_date_text_width);
+    let date_pill_width =
+        (control_date_text_width(&date_display) + 34.0).clamp(126.0, max_date_pill_width);
     let primary = matches!(period.as_str(), "day" | "last7d" | "last30d");
     let extended_label = match period.as_str() {
         "week" => capitalize_label(crate::i18n::tr(&locale, "activity.periodWeek")),
@@ -2862,7 +2912,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                     s.pages.activity.period_menu_open = !s.pages.activity.period_menu_open;
                 },
             )
-            .w(126.0)
+            .w(date_pill_width)
             .help(choose_date_label),
             next_button,
         ],
@@ -3820,5 +3870,165 @@ mod tests {
             crate::routes::Route::Activity { category: None, .. }
         ));
         assert_eq!(state.pages.activity.filter_category, None);
+    }
+
+    #[test]
+    fn period_control_localizes_date_and_range_with_compact_fallbacks() {
+        let en_day =
+            localized_period_control_candidates("2026-12-10", "day", "Monday", "04:00", "en");
+        assert!(en_day[0].contains("Thu"), "{:?}", en_day);
+        assert!(en_day[0].contains("Dec 10, 2026"), "{:?}", en_day);
+        assert_eq!(select_period_control_label(&en_day, 94.0), en_day[1]);
+        assert!(!control_date_text_width(&en_day[1]).gt(&94.0));
+
+        let de_day =
+            localized_period_control_candidates("2026-12-10", "day", "Monday", "04:00", "de");
+        assert!(de_day[0].contains("Do."), "{:?}", de_day);
+        let de_compact = select_period_control_label(&de_day, 94.0);
+        assert!(!de_compact.is_empty());
+        assert!(control_date_text_width(&de_compact) <= 94.0);
+
+        let range =
+            localized_period_control_candidates("2026-12-10", "last30d", "Monday", "04:00", "en");
+        assert!(range[0].contains("Nov 11"), "{:?}", range);
+        assert!(range[0].contains("Dec 10, 2026"), "{:?}", range);
+        let compact_range = select_period_control_label(&range, 94.0);
+        assert!(!compact_range.is_empty());
+        assert!(control_date_text_width(&compact_range) <= 94.0);
+
+        let custom = localized_period_control_candidates(
+            "2026-12-01..2026-12-10",
+            "range",
+            "Monday",
+            "04:00",
+            "en",
+        );
+        assert!(custom[0].contains("Dec 1"), "{:?}", custom);
+        assert!(custom[0].contains("Dec 10, 2026"), "{:?}", custom);
+        let interval = localized_period_control_candidates(
+            "2026-12-10T09:30:00+00:00..2026-12-10T17:45:00+00:00",
+            "interval",
+            "Monday",
+            "04:00",
+            "en",
+        );
+        assert!(interval[0].contains("09:30–17:45"), "{:?}", interval);
+        let all = localized_period_control_candidates("", "all", "Monday", "04:00", "en");
+        assert_eq!(all, vec!["All time".to_string()]);
+    }
+
+    #[test]
+    fn header_shows_tracked_host_without_repeating_the_date_control() {
+        fn mount(
+            date: Option<&str>,
+            period: &str,
+            locale: &str,
+            size: (f32, f32),
+        ) -> rune::Runtime<AppState> {
+            let mut app = AppState::new("http://server".into());
+            app.route = Route::Activity {
+                host: "oracle-host".into(),
+                period_length: Some(period.into()),
+                date: date.map(str::to_string),
+                view_id: None,
+                category: None,
+            };
+            let mut core = crate::fixtures::core_fixture();
+            core.settings["locale"] = serde_json::json!(locale);
+            app.core = crate::model::Load::Ready(core);
+            let mut rt = rune::Runtime::new(
+                app,
+                |s: &AppState, cx: &mut Cx<AppState>| {
+                    crate::shell::shell(s, cx, crate::theme::theme(false))
+                },
+                size,
+                rune::Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            rt.frame(0.016);
+            rt
+        }
+        fn header_and_date<'a>(
+            rt: &'a rune::Runtime<AppState>,
+        ) -> (String, Option<(String, [f32; 4], bool)>) {
+            let elements = rt.elements();
+            let header = elements
+                .iter()
+                .find(|e| {
+                    e.text.as_deref().is_some_and(|t| {
+                        t == "Tracked host: oracle-host" || t == "Erfasstes Gerät: oracle-host"
+                    })
+                })
+                .and_then(|e| e.text.clone())
+                .expect("tracked host subtitle");
+            let date = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("period-date"))
+                .and_then(|button| {
+                    elements.iter().find_map(|e| {
+                        let text = e.text.as_deref()?;
+                        (text != "Choose date range"
+                            && e.rect[0] >= button.rect[0]
+                            && e.rect[1] >= button.rect[1]
+                            && e.rect[0] + e.rect[2] <= button.rect[0] + button.rect[2] + 1.0
+                            && e.rect[1] + e.rect[3] <= button.rect[1] + button.rect[3] + 1.0)
+                            .then(|| (text.to_string(), button.rect, e.text_cut))
+                    })
+                });
+            (header, date)
+        }
+
+        let wide = mount(Some("2026-12-10"), "day", "en", (1280.0, 900.0));
+        let texts: Vec<String> = wide.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t == "Tracked host: oracle-host"));
+        assert!(
+            !texts.iter().any(|t| t.contains("December 10, 2026")),
+            "static header date must not repeat the control: {texts:?}"
+        );
+        let (header, date) = header_and_date(&wide);
+        assert_eq!(header, "Tracked host: oracle-host");
+        let (date_text, button_rect, cut) = date.expect("wide date control text");
+        assert!(date_text.contains("Thu"), "{date_text}");
+        assert!(date_text.contains("Dec 10, 2026"), "{date_text}");
+        assert!(!cut);
+        assert!(button_rect[2] > 126.0);
+
+        let narrow = mount(Some("2026-12-10"), "day", "en", (900.0, 650.0));
+        let (_, date) = header_and_date(&narrow);
+        let (narrow_text, narrow_rect, narrow_cut) = date.expect("narrow date control text");
+        assert_eq!(narrow_text, "Dec 10, 2026");
+        assert!(narrow_rect[2] <= 126.5);
+        assert!(!narrow_cut);
+
+        let narrow_de = mount(Some("2026-12-10"), "day", "de", (900.0, 650.0));
+        let (header_de, date_de) = header_and_date(&narrow_de);
+        assert_eq!(header_de, "Erfasstes Gerät: oracle-host");
+        let (_, rect_de, cut_de) = date_de.expect("translated compact date control text");
+        assert!(rect_de[2] <= 126.5);
+        assert!(!cut_de);
+
+        let month = mount(Some("2026-12-10"), "last30d", "en", (1280.0, 900.0));
+        let (_, date_month) = header_and_date(&month);
+        let (date_month_text, _, cut_month) = date_month.expect("30d date control text");
+        assert!(date_month_text.contains("Nov 11"), "{date_month_text}");
+        assert!(
+            date_month_text.contains("Dec 10, 2026"),
+            "{date_month_text}"
+        );
+        assert!(!cut_month);
+        let mut month = month;
+        month.click("period-date");
+        month.frame(0.016);
+        assert!(month.state.pages.activity.period_menu_open);
+        assert!(month.find("activity-period-menu").is_some());
+
+        let all = mount(None, "all", "en", (1280.0, 900.0));
+        assert!(all.find("period-date").is_none());
+        let all_texts: Vec<String> = all.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(all_texts.iter().any(|t| t == "Tracked host: oracle-host"));
+        assert!(
+            !all_texts.iter().any(|t| t.contains("December")),
+            "{all_texts:?}"
+        );
     }
 }

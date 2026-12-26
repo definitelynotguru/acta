@@ -245,6 +245,20 @@ pub fn theme(dark: bool) -> AwTheme {
     }
 }
 
+/// Ledger-styled tooltip look for Rune's native `.help` tooltips.
+pub(crate) fn help_look(t: AwTheme) -> rune::HelpLook {
+    rune::HelpLook::system(t.dark)
+        .fill(t.surface)
+        .ink(t.text)
+        .ring(1.0, t.rule_strong)
+        .radius(4.0)
+        .padding(8.0, 5.0)
+        .font(crate::theme::awtype::small())
+        .max_width(Some(300.0))
+        .gap(6.0)
+        .fade(0.08, 0.06, 0.98)
+}
+
 static ACTIVE_DARK: AtomicBool = AtomicBool::new(false);
 static ACTIVE_REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
 

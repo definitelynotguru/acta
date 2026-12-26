@@ -2436,6 +2436,7 @@ fn timeline_canvas(
     end: DateTime<Utc>,
     swimlane: Swimlane,
     selected_key: Option<&str>,
+    hovering_event: bool,
     width: f32,
     t: AwTheme,
     locale: &str,
@@ -2651,8 +2652,10 @@ fn timeline_canvas(
         .focusable(true)
         .focus_on_press()
         .focus_ring(2.0, 2.0, t.primary)
-        .label(crate::i18n::tr(locale, "timeline.visualizationLabel"))
-        .help(crate::i18n::tr(locale, "timeline.scrollHint"));
+        .label(crate::i18n::tr(locale, "timeline.visualizationLabel"));
+    if !hovering_event {
+        overlay = overlay.help(crate::i18n::tr(locale, "timeline.scrollHint"));
+    }
     overlay = overlay.child(
         canvas(shape.view_box(width, height))
             .size(width, height)
@@ -2774,27 +2777,30 @@ fn timeline_canvas(
             let hover_detail = detail.clone();
             let press_detail = detail.clone();
             let press_key = key.clone();
+            let mut hit = el()
+                .key(key)
+                .role("button")
+                .label(label)
+                .checked(is_selected)
+                .focusable(true)
+                .focus_on_press()
+                .press_on_return()
+                .focus_ring(2.0, 2.0, t.primary)
+                .focus_ring_radius(2.0)
+                .cursor(Cursor::Pointer)
+                .absolute(x, y)
+                .size(bar_width, lane_h);
+            if !is_selected {
+                hit = hit.help(detail);
+            }
             hits.push(
-                el().key(key)
-                    .role("button")
-                    .label(label)
-                    .checked(is_selected)
-                    .focusable(true)
-                    .focus_on_press()
-                    .press_on_return()
-                    .focus_ring(2.0, 2.0, t.primary)
-                    .focus_ring_radius(2.0)
-                    .cursor(Cursor::Pointer)
-                    .absolute(x, y)
-                    .size(bar_width, lane_h)
-                    .help(detail)
-                    .on_hover_change(move |s: &mut AppState, inside, _tx: &mut Tx| {
-                        s.pages.timeline.hover_event = inside.then(|| hover_detail.clone());
-                    })
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.pages.timeline.selected_event = Some(press_detail.clone());
-                        s.pages.timeline.selected_event_key = Some(press_key.clone());
-                    }),
+                hit.on_hover_change(move |s: &mut AppState, inside, _tx: &mut Tx| {
+                    s.pages.timeline.hover_event = inside.then(|| hover_detail.clone());
+                })
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.pages.timeline.selected_event = Some(press_detail.clone());
+                    s.pages.timeline.selected_event_key = Some(press_key.clone());
+                }),
             );
         }
     }
@@ -4313,6 +4319,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 view_end,
                 state.swimlane,
                 state.selected_event_key.as_deref(),
+                state.hover_event.is_some(),
                 visual_width,
                 t,
                 locale,
@@ -5292,12 +5299,83 @@ mod tests {
             .expect("window event hit target")
             .key
             .expect("event key");
+        let other_key = rt
+            .elements()
+            .into_iter()
+            .find_map(|element| {
+                let key = element.key?;
+                (key.starts_with("timeline-hit-") && key != event_key).then_some(key)
+            })
+            .expect("another event hit target");
+        let help_for = |rt: &rune::Runtime<AppState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .expect("event hit target")
+                .help
+        };
+        let rect_for = |rt: &rune::Runtime<AppState>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .expect("event hit target")
+                .rect
+        };
+        let overlay_help = |rt: &rune::Runtime<AppState>| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("timeline-visualization"))
+                .expect("timeline overlay")
+                .help
+        };
+        assert!(help_for(&rt, &event_key).is_some());
+        let event_rect = rect_for(&rt, &event_key);
+        rt.pointer_move(
+            event_rect[0] + event_rect[2] / 2.0,
+            event_rect[1] + event_rect[3] / 2.0,
+        );
+        rt.frame(0.016);
+        assert!(rt.state.pages.timeline.hover_event.is_some());
+        assert!(
+            overlay_help(&rt).is_none(),
+            "overlay scroll hint must yield to the event tooltip"
+        );
         rt.click(&event_key);
         rt.frame(0.016);
         assert_eq!(
             rt.state.pages.timeline.selected_event_key.as_deref(),
             Some(event_key.as_str())
         );
+        assert!(
+            help_for(&rt, &event_key).is_none(),
+            "selected event must not repeat its inspector details in a hover tooltip"
+        );
+        assert!(
+            overlay_help(&rt).is_none(),
+            "selected event hover must not fall through to the scroll hint"
+        );
+        assert!(
+            help_for(&rt, &other_key).is_some(),
+            "unselected events keep their hover preview tooltip"
+        );
+        let other_rect = rect_for(&rt, &other_key);
+        rt.pointer_move(
+            other_rect[0] + other_rect[2] / 2.0,
+            other_rect[1] + other_rect[3] / 2.0,
+        );
+        rt.frame(0.016);
+        assert!(
+            help_for(&rt, &other_key).is_some(),
+            "moving to another event preserves its hover preview"
+        );
+        assert_eq!(
+            rt.state.pages.timeline.selected_event_key.as_deref(),
+            Some(event_key.as_str())
+        );
+        rt.pointer_move(20.0, 20.0);
+        rt.frame(0.016);
+        assert!(rt.state.pages.timeline.hover_event.is_none());
+        assert!(overlay_help(&rt).is_some());
         assert!(rt.find("timeline-inspector-panel").is_some());
         assert!(rt.find("timeline-inspector-edit").is_some());
         assert!(rt.find("timeline-editor-dialog").is_none());
@@ -5428,6 +5506,7 @@ mod tests {
                     end,
                     Swimlane::None,
                     s.pages.timeline.selected_event_key.as_deref(),
+                    s.pages.timeline.hover_event.is_some(),
                     1280.0,
                     t,
                     "en",
