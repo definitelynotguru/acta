@@ -2096,6 +2096,7 @@ pub(crate) fn fetch_core_with_force(
         editor_query,
         active_history,
         active_history_error,
+        active_history_loaded: include_active_history,
         category_by_period,
         category_by_period_error,
         period_length,
