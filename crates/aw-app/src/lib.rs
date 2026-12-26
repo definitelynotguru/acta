@@ -308,12 +308,20 @@ impl AppState {
         self.force_refresh = false;
         self.force_earliest_refresh = false;
         self.next_refresh = now + REFRESH_SECONDS;
-        let input = (self.server_url.clone(), self.core_request(), force);
-        self.core_loader
-            .request(input, |(server_url, request, force)| {
-                api::fetch_core_with_force(&server_url, &request, force)
+        let include_active_history = matches!(self.route, Route::Activity { .. });
+        let input = (
+            self.server_url.clone(),
+            self.core_request(),
+            force,
+            include_active_history,
+        );
+        self.core_loader.request(
+            input,
+            |(server_url, request, force, include_active_history)| {
+                api::fetch_core_with_force(&server_url, &request, force, include_active_history)
                     .map_err(|err| err.to_string())
-            });
+            },
+        );
     }
 }
 

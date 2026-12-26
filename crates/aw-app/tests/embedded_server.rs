@@ -1306,16 +1306,32 @@ fn embedded_all_time_custom_bucket_events_cover_older_imported_data() {
 struct LogicalDayBoundaryEvents {
     window: String,
     inside: chrono::DateTime<Utc>,
+    day_start: chrono::DateTime<Utc>,
+    day_end: chrono::DateTime<Utc>,
 }
 
 fn seed_logical_day_boundary_events(
     client: &aw_client_rust::blocking::AwClient,
     host: &str,
 ) -> LogicalDayBoundaryEvents {
-    let logical_today = aw_app::model::today_with_offset("04:00")
+    let mut start_of_day = (chrono::Local::now() - Duration::hours(8))
+        .format("%H:%M")
+        .to_string();
+    if start_of_day == "00:00" {
+        start_of_day = "00:01".into();
+    }
+    client
+        .set_setting("startOfDay", &serde_json::json!(start_of_day))
+        .expect("set custom startOfDay");
+    let logical_today = aw_app::model::today_with_offset(&start_of_day)
         .format("%Y-%m-%d")
         .to_string();
-    let (day_start, _) = aw_app::model::local_period_range(Some(&logical_today), "day");
+    let (day_start, day_end) = aw_app::model::local_period_range_with_settings(
+        Some(&logical_today),
+        "day",
+        &start_of_day,
+        "Monday",
+    );
     let window = format!("aw-watcher-window_{host}");
     create_bucket_for_host(client, &window, "currentwindow", host);
     let outside = day_start - Duration::hours(2);
@@ -1330,7 +1346,12 @@ fn seed_logical_day_boundary_events(
             ],
         )
         .expect("insert boundary window events");
-    LogicalDayBoundaryEvents { window, inside }
+    LogicalDayBoundaryEvents {
+        window,
+        inside,
+        day_start,
+        day_end,
+    }
 }
 
 #[test]
@@ -1393,10 +1414,6 @@ fn embedded_local_day_core_fetch_is_bounded_to_logical_day() {
     let (_tempdir, base_url) = spawn_test_server("core-logical-day-range");
     let client = client_for(&base_url).expect("client");
     let fixture = seed_logical_day_boundary_events(&client, "oracle-host");
-    let logical_today = aw_app::model::today_with_offset("04:00")
-        .format("%Y-%m-%d")
-        .to_string();
-    let (day_start, day_end) = aw_app::model::local_period_range(Some(&logical_today), "day");
 
     let core = aw_app::api::fetch_core(&base_url, &aw_app::model::CoreRequest::local_day())
         .expect("fetch local-day core");
@@ -1407,6 +1424,6 @@ fn embedded_local_day_core_fetch_is_bounded_to_logical_day() {
         "raw core cache leaked events outside the selected logical day: {events:?}"
     );
     assert_eq!(events[0].timestamp, fixture.inside);
-    assert_eq!(core.day_start, day_start);
-    assert_eq!(core.day_end, day_end);
+    assert_eq!(core.day_start, fixture.day_start);
+    assert_eq!(core.day_end, fixture.day_end);
 }

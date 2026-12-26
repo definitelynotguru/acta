@@ -1937,13 +1937,14 @@ fn widened_event_start(day_start: DateTime<Utc>, earliest: Option<DateTime<Utc>>
 }
 
 pub fn fetch_core(server_url: &str, request: &CoreRequest) -> Result<CoreData, String> {
-    fetch_core_with_force(server_url, request, false)
+    fetch_core_with_force(server_url, request, false, true)
 }
 
 pub(crate) fn fetch_core_with_force(
     server_url: &str,
     request: &CoreRequest,
     force: bool,
+    include_active_history: bool,
 ) -> Result<CoreData, String> {
     let client = client_for(server_url)?;
     let info = client.get_info().map_err(|err| err.to_string())?;
@@ -2048,19 +2049,23 @@ pub(crate) fn fetch_core_with_force(
         .period_length
         .clone()
         .unwrap_or_else(|| "interval".into());
-    let (active_history, active_history_error) = match query_active_history(
-        &client,
-        &buckets,
-        &settings,
-        &query_hosts,
-        &availability,
-        day_start,
-        day_end,
-        &period_length,
-        &effective_request,
-    ) {
-        Ok(history) => (history, None),
-        Err(err) => (Vec::new(), Some(err)),
+    let (active_history, active_history_error) = if include_active_history {
+        match query_active_history(
+            &client,
+            &buckets,
+            &settings,
+            &query_hosts,
+            &availability,
+            day_start,
+            day_end,
+            &period_length,
+            &effective_request,
+        ) {
+            Ok(history) => (history, None),
+            Err(err) => (Vec::new(), Some(err)),
+        }
+    } else {
+        (Vec::new(), None)
     };
     let (category_by_period, category_by_period_error) = match query_category_by_period(
         &client,
