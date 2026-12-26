@@ -1302,3 +1302,128 @@ fn embedded_all_time_custom_bucket_events_cover_older_imported_data() {
     let core = aw_app::api::fetch_core(&base_url, &request).expect("fetch all-time core");
     assert_eq!(core.bucket_events("imported-custom").len(), 1);
 }
+
+struct LogicalDayBoundaryEvents {
+    window: String,
+    inside: chrono::DateTime<Utc>,
+    day_start: chrono::DateTime<Utc>,
+    day_end: chrono::DateTime<Utc>,
+}
+
+fn seed_logical_day_boundary_events(
+    client: &aw_client_rust::blocking::AwClient,
+    host: &str,
+) -> LogicalDayBoundaryEvents {
+    let mut start_of_day = (chrono::Local::now() - Duration::hours(8))
+        .format("%H:%M")
+        .to_string();
+    if start_of_day == "00:00" {
+        start_of_day = "00:01".into();
+    }
+    client
+        .set_setting("startOfDay", &serde_json::json!(start_of_day))
+        .expect("set custom startOfDay");
+    let logical_today = aw_app::model::today_with_offset(&start_of_day)
+        .format("%Y-%m-%d")
+        .to_string();
+    let (day_start, day_end) = aw_app::model::local_period_range_with_settings(
+        Some(&logical_today),
+        "day",
+        &start_of_day,
+        "Monday",
+    );
+    let window = format!("aw-watcher-window_{host}");
+    create_bucket_for_host(client, &window, "currentwindow", host);
+    let outside = day_start - Duration::hours(2);
+    let inside = day_start + Duration::minutes(5);
+    let row = data(&[("app", "Code".into()), ("title", "main.rs".into())]);
+    client
+        .insert_events(
+            &window,
+            vec![
+                Event::new(outside, Duration::minutes(62), row.clone()),
+                Event::new(inside, Duration::minutes(62), row),
+            ],
+        )
+        .expect("insert boundary window events");
+    LogicalDayBoundaryEvents {
+        window,
+        inside,
+        day_start,
+        day_end,
+    }
+}
+
+#[test]
+fn embedded_day_activity_total_ignores_events_outside_logical_day() {
+    let (_tempdir, base_url) = spawn_test_server("activity-logical-day-total");
+    let client = client_for(&base_url).expect("client");
+    let info = client.get_info().expect("info");
+    assert_ne!(info.hostname, "oracle-host");
+    seed_logical_day_boundary_events(&client, "oracle-host");
+
+    let mut core = aw_app::api::fetch_core(&base_url, &aw_app::model::CoreRequest::local_day())
+        .expect("fetch local-day core");
+    assert!(
+        core.activity_query.get("window").is_none(),
+        "fixture host must exercise the raw-event fallback: {}",
+        core.activity_query
+    );
+    core.settings["locale"] = serde_json::json!("en");
+
+    let mut app = aw_app::AppState::new(base_url);
+    app.route = aw_app::routes::Route::Activity {
+        host: "oracle-host".into(),
+        period_length: Some("day".into()),
+        date: None,
+        view_id: None,
+        category: None,
+    };
+    app.core = aw_app::model::Load::Ready(core);
+    let mut runtime = rune::Runtime::new(
+        app,
+        |s: &aw_app::AppState, cx: &mut rune::Cx<aw_app::AppState>| {
+            aw_app::shell::shell(s, cx, aw_app::theme::theme(false))
+        },
+        (1400.0, 1000.0),
+        rune::Env::new(true, 1.0),
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let texts = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.text)
+        .collect::<Vec<_>>();
+    assert!(
+        texts.iter().any(|text| text == "Active time"),
+        "Activity header missing: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text == "1h 2m"),
+        "Activity total should include only the event inside the logical day: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.starts_with("2h 4m")),
+        "Activity total doubled outside-day history: {texts:?}"
+    );
+}
+
+#[test]
+fn embedded_local_day_core_fetch_is_bounded_to_logical_day() {
+    let (_tempdir, base_url) = spawn_test_server("core-logical-day-range");
+    let client = client_for(&base_url).expect("client");
+    let fixture = seed_logical_day_boundary_events(&client, "oracle-host");
+
+    let core = aw_app::api::fetch_core(&base_url, &aw_app::model::CoreRequest::local_day())
+        .expect("fetch local-day core");
+    let events = core.bucket_events(&fixture.window);
+    assert_eq!(
+        events.len(),
+        1,
+        "raw core cache leaked events outside the selected logical day: {events:?}"
+    );
+    assert_eq!(events[0].timestamp, fixture.inside);
+    assert_eq!(core.day_start, fixture.day_start);
+    assert_eq!(core.day_end, fixture.day_end);
+}

@@ -1854,10 +1854,17 @@ fn period_usage_ruler(core: &CoreData, locale: &str, t: AwTheme) -> El {
     }
     if periods.is_empty() {
         root = root.child(
-            text(crate::i18n::tr(locale, "visualizations.noData"))
-                .font(type_::label())
-                .color(t.text_muted)
-                .absolute(14.0, 10.0),
+            text(crate::i18n::tr(
+                locale,
+                if core.active_history_loaded {
+                    "visualizations.noData"
+                } else {
+                    "common.loading"
+                },
+            ))
+            .font(type_::label())
+            .color(t.text_muted)
+            .absolute(14.0, 10.0),
         );
     } else if today_x.is_some() {
         root = root.child(
@@ -3835,6 +3842,69 @@ mod tests {
             .expect("new view modal");
         assert_eq!(modal.rect[1], 28.0);
         assert_eq!(modal.rect[2], 500.0);
+    }
+
+    #[test]
+    fn period_usage_ruler_distinguishes_loading_from_empty_history() {
+        let mut core = crate::fixtures::core_fixture();
+        core.active_history.clear();
+        core.active_history_loaded = false;
+        let mut app = AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(core);
+        let mut runtime = rune::Runtime::new(
+            app,
+            |s: &AppState, _cx: &mut Cx<AppState>| {
+                period_usage_ruler(
+                    s.core_ready().expect("core"),
+                    "en",
+                    crate::theme::theme(false),
+                )
+            },
+            (1200.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        let texts = runtime
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![crate::i18n::tr("en", "common.loading").to_string()]
+        );
+
+        let core = match runtime.state.core {
+            crate::model::Load::Ready(mut core) => {
+                core.active_history_loaded = true;
+                core
+            }
+            _ => panic!("ready core"),
+        };
+        let mut app = AppState::new("http://server".into());
+        app.core = crate::model::Load::Ready(core);
+        let mut runtime = rune::Runtime::new(
+            app,
+            |s: &AppState, _cx: &mut Cx<AppState>| {
+                period_usage_ruler(
+                    s.core_ready().expect("core"),
+                    "en",
+                    crate::theme::theme(false),
+                )
+            },
+            (1200.0, 100.0),
+            rune::Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        let texts = runtime
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![crate::i18n::tr("en", "visualizations.noData").to_string()]
+        );
     }
 
     #[test]

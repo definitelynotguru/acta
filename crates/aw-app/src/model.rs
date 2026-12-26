@@ -29,7 +29,7 @@ impl CoreRequest {
             host: None,
             start,
             end,
-            period_length: None,
+            period_length: Some("day".into()),
             period_date: None,
             filter_afk: true,
             include_audible: false,
@@ -79,6 +79,10 @@ pub struct CoreData {
     /// period, used by the period-usage strip.
     pub active_history: Vec<ActiveHistoryPeriod>,
     pub active_history_error: Option<String>,
+    /// Whether this snapshot requested the Activity-only active history.
+    /// Non-Activity snapshots leave this false so Activity can refresh on
+    /// entry and show loading until real history arrives.
+    pub active_history_loaded: bool,
     /// Per-barchart-bucket category aggregates from upstream `categoryQuery`.
     /// Hours for a single day, days for week/month-length views, and calendar
     /// months for year/long ranges.

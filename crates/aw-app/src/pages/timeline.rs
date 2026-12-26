@@ -1070,11 +1070,16 @@ fn merge_category_interval_events(events: &[Event]) -> Vec<Event> {
 
 fn natural_timeline_end(core: &CoreData) -> DateTime<Utc> {
     let mut end = crate::clock::now_utc();
-    let mut event_starts = Vec::new();
+    let mut has_past_event = false;
     let mut latest_window_end: Option<DateTime<Utc>> = None;
     for bucket in core.buckets.values() {
+        if bucket.metadata.start.is_some_and(|start| start <= end) {
+            has_past_event = true;
+        }
         for event in core.bucket_events(&bucket.id) {
-            event_starts.push(event.timestamp);
+            if event.timestamp <= end {
+                has_past_event = true;
+            }
             if bucket._type == "currentwindow" {
                 let event_end = event_end(event);
                 latest_window_end =
@@ -1082,9 +1087,7 @@ fn natural_timeline_end(core: &CoreData) -> DateTime<Utc> {
             }
         }
     }
-    if event_starts.iter().all(|start| *start > end)
-        && let Some(latest) = latest_window_end
-    {
+    if !has_past_event && let Some(latest) = latest_window_end {
         end = latest;
     }
     end
@@ -5596,5 +5599,37 @@ mod tests {
         );
         press(&mut rt, rune::Key::Escape);
         assert!(rt.state.pages.timeline.selected_event_key.is_none());
+    }
+
+    #[test]
+    fn natural_timeline_end_preserves_history_metadata_for_future_day_events() {
+        let mut core = crate::fixtures::core_fixture();
+        core.events_by_bucket.clear();
+        let window = "aw-watcher-window_oracle-host";
+        let now = crate::clock::now_utc();
+        let future_start = now + Duration::hours(1);
+        let future_end = future_start + Duration::minutes(30);
+        core.events_by_bucket.insert(
+            window.into(),
+            vec![Event::new(
+                future_start,
+                Duration::minutes(30),
+                serde_json::json!({"app": "Code"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )],
+        );
+        core.buckets.get_mut(window).unwrap().metadata.start = Some(now - Duration::days(10));
+
+        let before = crate::clock::now_utc();
+        let end = natural_timeline_end(&core);
+        assert!(
+            end >= before && end <= crate::clock::now_utc(),
+            "end should remain near now when bucket history predates the selected day: {end:?}"
+        );
+
+        core.buckets.get_mut(window).unwrap().metadata.start = None;
+        assert_eq!(natural_timeline_end(&core), future_end);
     }
 }
