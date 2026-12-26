@@ -123,12 +123,17 @@ fn date_key(ts: chrono::DateTime<Utc>, start_of_day: (u32, u32)) -> NaiveDate {
     }
 }
 
-fn format_short_date(date: NaiveDate) -> String {
-    date.format("%b %-d").to_string()
+fn format_short_date(date: NaiveDate, locale: &str) -> String {
+    crate::pages::event_editor_datetime::localized_short_date(date, locale)
 }
 
-fn format_weekday_date(date: NaiveDate) -> String {
-    date.format("%a, %b %-d").to_string()
+fn format_weekday_date(date: NaiveDate, locale: &str) -> String {
+    let weekdays = crate::pages::event_editor_datetime::localized_weekday_names(locale);
+    let weekday = weekdays
+        .get(date.weekday().num_days_from_monday() as usize)
+        .cloned()
+        .unwrap_or_else(|| date.format("%a").to_string());
+    format!("{weekday}, {}", format_short_date(date, locale))
 }
 
 fn day_boundary(date: NaiveDate, start_of_day: (u32, u32)) -> chrono::DateTime<Utc> {
@@ -411,21 +416,7 @@ fn delta_class_color(delta: f64, t: AwTheme) -> Color {
 /// Upstream `seconds_to_duration`: hour/minute/second suffixes come from the
 /// active Vue i18n catalog while the numeric layout remains fixed.
 fn localized_duration(locale: &str, seconds: f64) -> String {
-    let hours = (seconds / 3600.0).floor() as i64;
-    let minutes = ((seconds / 60.0) % 60.0).floor() as i64;
-    let secs = (seconds % 60.0).floor() as i64;
-    let hour_unit = crate::i18n::tr(locale, "common.durationHours");
-    let minute_unit = crate::i18n::tr(locale, "common.durationMinutes");
-    let second_unit = crate::i18n::tr(locale, "common.durationSeconds");
-    let mut parts = Vec::new();
-    if hours > 0 {
-        parts.push(format!("{hours}{hour_unit}"));
-        parts.push(format!("{minutes}{minute_unit}"));
-    } else if minutes > 0 {
-        parts.push(format!("{minutes}{minute_unit}"));
-    }
-    parts.push(format!("{secs}{second_unit}"));
-    parts.join(" ")
+    crate::model::format_duration_compact(seconds, locale)
 }
 
 fn format_delta(locale: &str, current: f64, previous: f64) -> String {
@@ -439,6 +430,27 @@ fn format_delta(locale: &str, current: f64, previous: f64) -> String {
     }
     let pct = delta / previous * 100.0;
     format!("{}{:.0}%", if delta >= 0.0 { "+" } else { "" }, pct)
+}
+
+fn active_time_comparison(locale: &str, vs_previous: &str, current: f64, previous: f64) -> String {
+    if previous <= 0.0 && current > 0.0 {
+        return crate::i18n::tr(locale, "ui.trends.noPriorActivity").to_string();
+    }
+    format!("{vs_previous}: {}", format_delta(locale, current, previous))
+}
+
+fn daily_average_comparison(locale: &str, current: f64, previous: f64) -> String {
+    if previous <= 0.0 && current > 0.0 {
+        return crate::i18n::tr(locale, "ui.trends.noPriorActivity").to_string();
+    }
+    if previous <= 0.0 {
+        return format!("0 {}", crate::i18n::tr(locale, "ui.trends.perDay"));
+    }
+    format!(
+        "{} {}",
+        format_delta(locale, current, previous),
+        crate::i18n::tr(locale, "ui.trends.perDay")
+    )
 }
 
 /// Display-only translation of upstream's install-default category path
@@ -534,11 +546,12 @@ fn grouped_buckets(
     days: &[(NaiveDate, PeriodBucket)],
     group_by: TrendGroupBy,
     start_of_week_iso: u32,
+    locale: &str,
 ) -> Vec<(String, PeriodBucket)> {
     if group_by == TrendGroupBy::Day {
         return days
             .iter()
-            .map(|(date, bucket)| (format_short_date(*date), bucket.clone()))
+            .map(|(date, bucket)| (format_short_date(*date, locale), bucket.clone()))
             .collect();
     }
     let mut order = Vec::new();
@@ -563,7 +576,7 @@ fn grouped_buckets(
         .into_iter()
         .map(|start| {
             let bucket = weeks.remove(&start).unwrap_or_default();
-            (format_short_date(start), bucket)
+            (format_short_date(start, locale), bucket)
         })
         .collect()
 }
@@ -580,23 +593,58 @@ fn nice_time_axis(max_value_hours: f64) -> (f64, f64) {
     }
 }
 
+fn trends_empty_chart(width: f32, locale: &str, t: AwTheme) -> El {
+    const H: f32 = 238.0;
+    const TOP: f32 = 24.0;
+    const PLOT_H: f32 = 162.0;
+    const LEFT: f32 = 46.0;
+    const RIGHT: f32 = 8.0;
+    let width = width.max(320.0);
+    let plot_w = (width - LEFT - RIGHT).max(80.0);
+    let mut shape = Shape::new();
+    for i in 0..=3 {
+        let y = (TOP + PLOT_H - PLOT_H * i as f32 / 3.0).round();
+        shape = shape.line(
+            [LEFT, y],
+            [LEFT + plot_w, y],
+            1.0,
+            LineCap::Butt,
+            if i == 0 { t.border } else { t.border_light },
+        );
+    }
+    el().key("trends-barchart")
+        .w(width)
+        .h(H)
+        .child(
+            canvas(shape.view_box(width, H))
+                .size(width, H)
+                .absolute(0.0, 0.0),
+        )
+        .child(
+            text(crate::i18n::tr(locale, "ui.trends.noData"))
+                .font(type_::subtitle())
+                .color(t.text_muted)
+                .w(width)
+                .align(Align::Center)
+                .absolute(0.0, TOP + PLOT_H / 2.0 - 12.0),
+        )
+}
+
 fn stacked_barchart(
     buckets: &[(String, PeriodBucket)],
     width: f32,
     locale: &str,
     t: AwTheme,
 ) -> El {
-    const H: f32 = 176.0;
-    const TOP: f32 = 14.0;
-    const PLOT_H: f32 = 122.0;
-    const LEFT: f32 = 36.0;
+    const H: f32 = 238.0;
+    const TOP: f32 = 24.0;
+    const PLOT_H: f32 = 162.0;
+    const LEFT: f32 = 46.0;
+    const RIGHT: f32 = 8.0;
     let width = width.max(320.0);
-    let plot_w = (width - LEFT - 2.0).max(80.0);
-    if buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
-        return text(crate::i18n::tr(locale, "visualizations.noData"))
-            .font(type_::subtitle())
-            .color(t.text_muted)
-            .py(18.0);
+    let plot_w = (width - LEFT - RIGHT).max(80.0);
+    if buckets.is_empty() || buckets.iter().all(|(_, bucket)| bucket.total <= 0.0) {
+        return trends_empty_chart(width, locale, t);
     }
     let max_hours = buckets
         .iter()
@@ -605,11 +653,22 @@ fn stacked_barchart(
         .max(0.25);
     let (axis_max, axis_step) = nice_time_axis(max_hours);
     let horizontal_lines = (axis_max / axis_step).round().max(1.0) as usize;
+    let nonzero = buckets.iter().filter(|(_, b)| b.total > 0.0).count();
+    let sparse = nonzero <= 5;
     let grid = t.border_light;
     let axis = t.border;
     let mut shape = Shape::new();
 
     let slot = plot_w / buckets.len().max(1) as f32;
+    let label_style = type_::small();
+    let max_label_w = buckets
+        .iter()
+        .map(|(label, _)| rune::text::measure(label, &[], label_style, None).0)
+        .fold(0.0f32, f32::max);
+    let label_spacing = (max_label_w + 14.0).max(24.0);
+    let label_step = ((label_spacing / slot.max(1.0)).ceil() as usize).max(1);
+    let mut labeled_indices: Vec<usize> = (0..buckets.len()).rev().step_by(label_step).collect();
+    labeled_indices.reverse();
     for i in 0..=horizontal_lines {
         let y = (TOP + PLOT_H - PLOT_H * i as f32 / horizontal_lines as f32).round();
         shape = shape.line(
@@ -620,16 +679,19 @@ fn stacked_barchart(
             if i == 0 { axis } else { grid },
         );
     }
-    if slot >= 18.0 {
-        for index in 0..=buckets.len() {
-            let x = (LEFT + index as f32 * slot).round();
-            shape = shape.line([x, TOP], [x, TOP + PLOT_H], 1.0, LineCap::Butt, grid);
-        }
+    for &index in &labeled_indices {
+        let x = (LEFT + (index as f32 + 0.5) * slot).round();
+        shape = shape.line([x, TOP], [x, TOP + PLOT_H], 1.0, LineCap::Butt, grid);
     }
 
+    let bar_width = (slot * 0.58).clamp(3.0, 38.0);
+    let mut bar_tops: Vec<(usize, f32, f64)> = Vec::new();
     for (index, (_label, bucket)) in buckets.iter().enumerate() {
-        let bar_width = (slot * 0.62).clamp(2.0, 46.0);
         let x = LEFT + index as f32 * slot + (slot - bar_width) / 2.0;
+        if bucket.total <= 0.0 {
+            shape = shape.rect([x, TOP + PLOT_H - 2.0, bar_width, 2.0], t.quiet.alpha(0.42));
+            continue;
+        }
         let mut y = TOP + PLOT_H;
         let mut parts = bucket.by_category.values().collect::<Vec<_>>();
         parts.sort_by_key(|(path, _, _)| path.join(" > "));
@@ -639,9 +701,14 @@ fn stacked_barchart(
             }
             let h = ((*seconds / 3600.0) / axis_max * PLOT_H as f64) as f32;
             y -= h;
-            shape = shape.rect([x, y, bar_width, h.max(1.0)], *color);
+            shape = shape.rect(
+                [x, y, bar_width, h.max(1.0)],
+                crate::theme::ledger_category_fill(*color, &t),
+            );
         }
+        bar_tops.push((index, y.max(TOP), bucket.total));
     }
+
     let mut root = el().key("trends-barchart").w(width).h(H);
     root = root.child(
         canvas(shape.view_box(width, H))
@@ -662,28 +729,41 @@ fn stacked_barchart(
             text(label)
                 .font(type_::small())
                 .color(t.quiet)
-                .absolute(0.0, y - 7.0)
-                .w(30.0)
+                .absolute(0.0, y - 8.0)
+                .w(LEFT - 10.0)
                 .align(Align::End),
         );
     }
-    // Drop labels until measured slot width clears the label bounds.
-    let label_step = ((44.0 / slot.max(1.0)).ceil() as usize).max(1);
-    for (index, (label, _)) in buckets.iter().enumerate() {
-        if index % label_step != 0 {
-            continue;
-        }
-        let x = LEFT + index as f32 * slot;
-        let label_w = (slot * label_step as f32).min(plot_w);
+    let label_w = (max_label_w + 4.0).max(24.0).min(plot_w);
+    for &index in &labeled_indices {
+        let (label, _) = &buckets[index];
+        let center = LEFT + (index as f32 + 0.5) * slot;
         root = root.child(
             text(label.clone())
-                .font(type_::small())
+                .font(label_style)
                 .color(t.quiet)
-                .absolute(x, TOP + PLOT_H + 8.0)
+                .absolute(center - label_w / 2.0, TOP + PLOT_H + 10.0)
                 .w(label_w)
                 .truncate()
-                .center(),
+                .align(Align::Center),
         );
+    }
+    if sparse {
+        for (index, bar_top, total) in bar_tops {
+            let center = LEFT + (index as f32 + 0.5) * slot;
+            let label_w = 92.0f32.min(plot_w);
+            root = root.child(
+                text(crate::model::format_duration_compact(total, locale))
+                    .font(type_::label())
+                    .color(t.text)
+                    .absolute(
+                        (center - label_w / 2.0).max(LEFT - 20.0),
+                        (bar_top - 20.0).max(0.0),
+                    )
+                    .w(label_w)
+                    .align(Align::Center),
+            );
+        }
     }
     root
 }
@@ -865,7 +945,9 @@ fn trends_table(
                         .min_w(0.0)
                         .center_y()
                         .gap(7.0)
-                        .child(crate::ui::category_swatch(color))
+                        .child(crate::ui::category_swatch(
+                            crate::theme::ledger_category_fill(color, &t),
+                        ))
                         .child(
                             text(category_path_label(locale, &path))
                                 .font(type_::body())
@@ -989,19 +1071,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             PeriodBucket::default(),
         )
     };
-    let grouped = grouped_buckets(&days, state.group_by, configured_start_of_week(core));
+    let grouped = grouped_buckets(
+        &days,
+        state.group_by,
+        configured_start_of_week(core),
+        &locale,
+    );
     let current_start = today - Duration::days(period_days.saturating_sub(1) as i64);
     let previous_start = current_start - Duration::days(period_days as i64);
     let previous_end = current_start - Duration::days(1);
     let current_label = format!(
         "{} – {}",
-        format_short_date(current_start),
-        format_short_date(today)
+        format_short_date(current_start, &locale),
+        format_short_date(today, &locale)
     );
     let previous_label = format!(
         "{} – {}",
-        format_short_date(previous_start),
-        format_short_date(previous_end)
+        format_short_date(previous_start, &locale),
+        format_short_date(previous_end, &locale)
     );
     let avg = current.total / period_days as f64;
     let avg_prev = previous.total / period_days as f64;
@@ -1196,27 +1283,24 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 ui::stat(
                     crate::i18n::tr(&locale, "ui.trends.activeTime"),
                     localized_duration(&locale, current.total),
-                    Some(format!(
-                        "{}: {}",
-                        vs_previous,
-                        format_delta(&locale, current.total, previous.total)
+                    Some(active_time_comparison(
+                        &locale,
+                        &vs_previous,
+                        current.total,
+                        previous.total,
                     )),
                     t,
                 ),
                 ui::stat(
                     crate::i18n::tr(&locale, "ui.trends.dailyAverage"),
                     localized_duration(&locale, avg),
-                    Some(format!(
-                        "{} {}",
-                        format_delta(&locale, avg, avg_prev),
-                        crate::i18n::tr(&locale, "ui.trends.perDay")
-                    )),
+                    Some(daily_average_comparison(&locale, avg, avg_prev)),
                     t,
                 ),
                 ui::stat(
                     crate::i18n::tr(&locale, "ui.trends.mostActiveDay"),
                     busiest
-                        .map(|(date, _)| format_weekday_date(date))
+                        .map(|(date, _)| format_weekday_date(date, &locale))
                         .unwrap_or_else(|| "—".into()),
                     Some(
                         busiest
@@ -1262,9 +1346,14 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 s.pages.trends.group_by = TrendGroupBy::Week;
             },
         ));
+    let chart_caption = if state.group_by == TrendGroupBy::Week {
+        crate::i18n::tr(&locale, "ui.trends.chartCaptionWeek")
+    } else {
+        crate::i18n::tr(&locale, "ui.trends.chartCaptionDay")
+    };
     let mut chart_section = ui::sheet_section("trends-chart-section", t)
         .mt(4.0)
-        .gap(8.0)
+        .gap(10.0)
         .child(
             row()
                 .w_full()
@@ -1272,7 +1361,20 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
                 .justify_between()
                 .gap(12.0)
                 .flex_wrap()
-                .child(text(chart_title).font(type_::section()).color(t.text))
+                .child(
+                    col()
+                        .gap(2.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text(chart_title).font(type_::h4()).color(t.text))
+                        .child(
+                            text(chart_caption)
+                                .font(type_::label())
+                                .color(t.quiet)
+                                .wrap(),
+                        ),
+                )
                 .child(group_buttons),
         );
     let fallback_width = 900.0;
@@ -1281,6 +1383,50 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
     } else {
         fallback_width
     };
+    let mut legend_cats = current.by_category.values().collect::<Vec<_>>();
+    legend_cats.sort_by(|a, b| b.2.total_cmp(&a.2));
+    if !legend_cats.is_empty() {
+        let mut legend = row()
+            .w_full()
+            .flex_wrap()
+            .center_y()
+            .gap(16.0)
+            .pt(2.0)
+            .pb(2.0);
+        let total_cats = legend_cats.len();
+        for (path, color, seconds) in legend_cats.into_iter().take(6) {
+            legend = legend.child(
+                row()
+                    .center_y()
+                    .gap(6.0)
+                    .child(crate::ui::category_swatch(
+                        crate::theme::ledger_category_fill(*color, &t),
+                    ))
+                    .child(
+                        text(category_path_label(&locale, path))
+                            .font(type_::label())
+                            .color(t.text_muted),
+                    )
+                    .child(
+                        text(crate::model::format_duration_compact(*seconds, &locale))
+                            .font(type_::label())
+                            .color(t.quiet),
+                    ),
+            );
+        }
+        if total_cats > 6 {
+            let count = (total_cats - 6).to_string();
+            legend = legend.child(
+                text(crate::i18n::interpolate(
+                    crate::i18n::tr(&locale, "ui.trends.moreCategories"),
+                    &[("count", &count)],
+                ))
+                .font(type_::label())
+                .color(t.quiet),
+            );
+        }
+        chart_section = chart_section.child(legend);
+    }
     let chart_frame = el()
         .key("trends-chart-frame")
         .w_full()
@@ -1291,34 +1437,17 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>, t: AwTheme) -> El {
             }
         });
     chart_section = chart_section.child(chart_frame);
-    let mut legend_cats = current.by_category.values().collect::<Vec<_>>();
-    legend_cats.sort_by(|a, b| b.2.total_cmp(&a.2));
-    if !legend_cats.is_empty() {
-        let mut legend = row().w_full().flex_wrap().center_y().gap(14.0).pt(4.0);
-        for (path, color, _seconds) in legend_cats.into_iter().take(5) {
-            legend = legend.child(
-                row()
-                    .center_y()
-                    .gap(6.0)
-                    .child(crate::ui::category_swatch(*color))
-                    .child(
-                        text(category_path_label(&locale, path))
-                            .font(type_::label())
-                            .color(t.text_muted),
-                    ),
-            );
-        }
-        chart_section = chart_section.child(legend);
-    }
     root = root.child(chart_section);
     root = root.child(
         ui::sheet_section("trends-changes-section", t)
             .gap(4.0)
-            .child(ui::section_head(
-                crate::i18n::tr(&locale, "ui.trends.topChanges"),
-                None,
-                t,
-            ))
+            .child(
+                row().w_full().items_baseline().gap(10.0).flex_wrap().child(
+                    text(crate::i18n::tr(&locale, "ui.trends.topChanges"))
+                        .font(type_::h4())
+                        .color(t.text),
+                ),
+            )
             .child(trends_table(state, &current, &previous, &locale, t)),
     );
     root
@@ -1417,5 +1546,22 @@ mod tests {
         assert_eq!(category_row_order(&rt), vec!["Beta", "Alpha", "Zed"]);
         assert_eq!(rt.state.pages.trends.sort_key, TrendSortKey::Current);
         assert!(!rt.state.pages.trends.sort_desc);
+    }
+
+    #[test]
+    fn zero_previous_period_uses_clear_stats_copy() {
+        assert_eq!(
+            active_time_comparison("en", "vs previous 7 days", 3600.0, 0.0),
+            "No prior activity"
+        );
+        assert_eq!(
+            daily_average_comparison("en", 600.0, 0.0),
+            "No prior activity"
+        );
+        assert_eq!(daily_average_comparison("en", 0.0, 0.0), "0 per day");
+        assert_eq!(
+            daily_average_comparison("en", 1200.0, 600.0),
+            "+100% per day"
+        );
     }
 }

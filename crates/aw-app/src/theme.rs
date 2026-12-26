@@ -174,6 +174,50 @@ impl AwTheme {
     }
 }
 
+fn approx_color(color: Color, expected: Color) -> bool {
+    (color.r - expected.r).abs() < 0.0005
+        && (color.g - expected.g).abs() < 0.0005
+        && (color.b - expected.b).abs() < 0.0005
+        && (color.a - expected.a).abs() < 0.0005
+}
+
+/// Upstream install-default category colors stored in settings are bright web
+/// pastels. Analytics and Timeline render those known defaults in the active
+/// Ledger chart palette so charts sit on the paper/dark surfaces; any custom
+/// user-assigned category color passes through untouched.
+pub fn ledger_category_fill(color: Color, t: &AwTheme) -> Color {
+    if approx_color(color, rgb(74, 222, 128)) {
+        return t.category_green;
+    }
+    if approx_color(color, rgb(103, 232, 249)) {
+        return t.category_cyan;
+    }
+    if approx_color(color, rgb(248, 113, 113)) {
+        return t.chart[4];
+    }
+    if approx_color(color, rgb(251, 146, 60)) {
+        return if t.dark {
+            rgb(214, 153, 95)
+        } else {
+            rgb(158, 104, 54)
+        };
+    }
+    if approx_color(color, rgb(250, 204, 21)) {
+        return if t.dark {
+            rgb(214, 185, 104)
+        } else {
+            rgb(146, 116, 31)
+        };
+    }
+    if approx_color(color, rgb(163, 230, 53)) {
+        return t.chart[3];
+    }
+    if approx_color(color, rgb(204, 204, 204)) {
+        return t.uncategorized;
+    }
+    color
+}
+
 /// Pick near-black or warm-white ink for text drawn over an arbitrary stored
 /// category fill. Rune colour channels are linear-light, matching WCAG luminance.
 pub fn ink_on(fill: Color) -> Color {
@@ -565,6 +609,7 @@ pub mod awtype {
 
     #[cfg(test)]
     mod tests {
+
         use super::*;
 
         #[test]
@@ -723,5 +768,27 @@ mod control_kit_tests {
         );
         let normal = super::control_kit_for_theme_motion(super::theme(false), 1.0, false);
         assert_ne!(normal.motion.control, rune::Spring::NONE);
+    }
+
+    #[test]
+    fn ledger_category_fill_maps_stock_defaults_and_keeps_custom_colors() {
+        let light = super::theme(false);
+        let dark = super::theme(true);
+        assert_eq!(
+            super::ledger_category_fill(super::rgb(74, 222, 128), &light),
+            light.category_green
+        );
+        assert_eq!(
+            super::ledger_category_fill(super::rgb(103, 232, 249), &dark),
+            dark.category_cyan
+        );
+        assert_eq!(
+            super::ledger_category_fill(super::rgb(248, 113, 113), &light),
+            light.chart[4]
+        );
+        assert_eq!(
+            super::ledger_category_fill(super::rgb(17, 34, 51), &light),
+            super::rgb(17, 34, 51)
+        );
     }
 }

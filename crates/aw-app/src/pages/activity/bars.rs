@@ -46,6 +46,13 @@ fn truncate_label(label: &str) -> String {
     out
 }
 
+fn share_fraction(seconds: f64, total_seconds: f64) -> f32 {
+    if total_seconds <= 0.0 {
+        return 0.0;
+    }
+    (seconds / total_seconds).clamp(0.0, 1.0) as f32
+}
+
 pub struct Bars<'a> {
     pub key: &'a str,
     pub usage: &'a [Usage],
@@ -71,78 +78,76 @@ pub fn summary_bars(
         .filter(|(_, usage)| usage.seconds > 0.0)
         .collect::<Vec<_>>();
     let no_visible_rows = visible.is_empty();
-    let max = visible
-        .iter()
-        .map(|(_, usage)| usage.seconds)
-        .fold(0.0, f64::max)
-        .max(1.0);
     let total_seconds: f64 = bars.usage.iter().map(|usage| usage.seconds).sum();
     let total = bars.usage.len();
     let shown = bars.usage.iter().take(bars.limit).count();
     let mut list = col().key(bars.key).w_full().gap(0.0);
     for (index, item) in visible {
         let color = bars.colors.get(index).copied().unwrap_or(t.uncategorized);
-        let ratio = (item.seconds / max).clamp(0.0, 1.0) as f32;
+        let ratio = share_fraction(item.seconds, total_seconds);
         let share = if total_seconds > 0.0 {
             format!("{:.0}%", item.seconds / total_seconds * 100.0)
         } else {
             String::new()
         };
         let name = truncate_label(&item.key);
-        let duration = crate::model::format_duration_locale(item.seconds, locale);
-        let mut track = row().grow(1.0).min_w(52.0).h(8.0);
+        let duration = crate::model::format_duration_compact(item.seconds, locale);
+        let mut track = row().w_full().h(5.0);
         if ratio >= 0.999 {
-            track = track.child(el().grow(1.0).h(8.0).fill(color));
+            track = track.child(el().w_full().h(5.0).fill(color));
         } else {
             track = track
-                .child(el().grow(ratio.max(0.002)).h(8.0).fill(color))
+                .child(el().grow(ratio.max(0.002)).h(5.0).fill(color))
                 .child(
                     el().grow((1.0 - ratio).max(0.002))
-                        .h(8.0)
+                        .h(5.0)
                         .fill(t.surface_muted),
                 );
         }
         list = list.child(
-            row()
+            col()
                 .w_full()
-                .min_h(28.0)
-                .center_y()
-                .gap(10.0)
+                .py(7.0)
+                .gap(6.0)
                 .border_sides([0.0, 0.0, 1.0, 0.0], t.border_light)
                 .child(
-                    text(name)
-                        .font(type_::strong())
-                        .color(t.text)
-                        .w(132.0)
-                        .truncate(),
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(10.0)
+                        .child(
+                            text(name)
+                                .font(type_::strong())
+                                .color(t.text)
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(duration)
+                                .font(type_::figure_small())
+                                .color(t.text)
+                                .w(86.0)
+                                .align(Align::End),
+                        )
+                        .child(
+                            text(share)
+                                .font(type_::label())
+                                .color(t.quiet)
+                                .w(36.0)
+                                .align(Align::End),
+                        ),
                 )
-                .child(track)
-                .child(
-                    text(duration)
-                        .font(type_::figure_small())
-                        .color(t.text)
-                        .w(66.0)
-                        .align(Align::End),
-                )
-                .child(
-                    text(share)
-                        .font(type_::label())
-                        .color(t.quiet)
-                        .w(36.0)
-                        .align(Align::End),
-                ),
+                .child(track),
         );
     }
     if no_visible_rows {
         list = list.child(
-            text(if bars.usage.is_empty() {
-                crate::i18n::tr(locale, "visualizations.noData")
-            } else {
-                "No data"
-            })
-            .font(type_::subtitle())
-            .color(t.text_muted)
-            .py(10.0),
+            text(crate::i18n::tr(locale, "visualizations.noData"))
+                .font(type_::subtitle())
+                .color(t.text_muted)
+                .py(10.0),
         );
     }
     if bars.with_limit && total > 0 {
@@ -160,7 +165,7 @@ pub fn summary_bars(
             buttons = buttons.child(limit_button(
                 &format!("{}-less", bars.key),
                 &ANGLE_DOUBLE_UP_ICON,
-                "Show less",
+                crate::i18n::tr(locale, "ui.summary.showLess"),
                 t,
                 on_less,
             ));
@@ -220,5 +225,13 @@ mod tests {
         let light_fill = crate::theme::rgb(204, 204, 204);
         assert_eq!(label_colors(dark_fill).0, Color::WHITE);
         assert_eq!(label_colors(light_fill).0, crate::theme::rgb(51, 51, 51));
+    }
+
+    #[test]
+    fn bar_fill_uses_share_of_the_full_known_total() {
+        assert!((share_fraction(34.0, 100.0) - 0.34).abs() < 1e-6);
+        assert!((share_fraction(55.0, 100.0) - 0.55).abs() < 1e-6);
+        assert_eq!(share_fraction(12.0, 0.0), 0.0);
+        assert_eq!(share_fraction(150.0, 100.0), 1.0);
     }
 }

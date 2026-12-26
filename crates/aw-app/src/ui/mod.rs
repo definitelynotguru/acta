@@ -1,5 +1,5 @@
 //! Ledger presentation primitives shared by Acta pages: line icons, buttons,
-//! segmented controls, tabs, headers, notices, states and the 4x4 stipple.
+//! segmented controls, tabs, headers, notices, states and the sparse stipple.
 
 use std::sync::OnceLock;
 
@@ -187,20 +187,19 @@ pub fn acta_mark(t: AwTheme, size: f32) -> El {
         )
 }
 
-fn bayer4_inked(cx: u32, cy: u32) -> bool {
-    const BAYER4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    BAYER4[cy as usize][cx as usize] <= 5
+fn sparse_stipple_inked(cx: u32, cy: u32) -> bool {
+    matches!((cx, cy), (0, 0) | (2, 1) | (1, 3) | (3, 2))
 }
 
 fn stipple_pixels() -> &'static Pixels {
     static TILE: OnceLock<Pixels> = OnceLock::new();
     TILE.get_or_init(|| {
-        // Independent 4x4 Bayer rank tile, six of sixteen cells inked. Each
-        // rank cell is two pixels so the tile lands on integer device pixels.
+        // Four sparse marks on an 8px tile. Gaps are evidence, not the
+        // dominant mark on the plot, so the pattern stays quiet.
         let mut rgba = vec![0u8; 8 * 8 * 4];
         for cy in 0..4u32 {
             for cx in 0..4u32 {
-                if !bayer4_inked(cx, cy) {
+                if !sparse_stipple_inked(cx, cy) {
                     continue;
                 }
                 for y in 0..2u32 {
@@ -217,14 +216,19 @@ fn stipple_pixels() -> &'static Pixels {
     })
 }
 
-/// Tiled stipple block tinted with the theme's stipple ink. Use for known
+/// Sparse tiled stipple tinted with the theme's stipple ink. Use for known
 /// missing spans or gap swatches at integer sizes.
 pub fn stipple(width: f32, height: f32, t: AwTheme) -> El {
+    let tint = if t.dark {
+        t.stipple.alpha(0.30)
+    } else {
+        t.stipple.alpha(0.38)
+    };
     el().w(width)
         .h(height)
         .pixels_tile(stipple_pixels(), [8.0, 8.0])
         .image_filter(ImageFilter::Nearest)
-        .pixels_tint(t.stipple)
+        .pixels_tint(tint)
 }
 
 pub fn stipple_swatch(size: f32, t: AwTheme) -> El {
@@ -236,8 +240,8 @@ pub fn gap_key(label: impl Into<String>, t: AwTheme) -> El {
     row()
         .center_y()
         .gap(6.0)
-        .child(stipple_swatch(14.0, t))
-        .child(text(label.into()).font(type_::label()).color(t.quiet))
+        .child(stipple_swatch(13.0, t))
+        .child(text(label.into()).font(type_::label()).color(t.text_muted))
 }
 
 /// Page content changes land instantly; occasional surfaces below opt in.

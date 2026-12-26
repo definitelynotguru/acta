@@ -685,7 +685,10 @@ fn usage_colors_for(
                 .get(&usage.key)
                 .cloned()
                 .unwrap_or_else(|| vec![usage.key.clone()]);
-            color_for_category(classes, &path, t.uncategorized)
+            crate::theme::ledger_category_fill(
+                color_for_category(classes, &path, t.uncategorized),
+                &t,
+            )
         })
         .collect()
 }
@@ -730,7 +733,12 @@ fn category_bars(data: &ActivityData<'_>, state: &super::State, t: AwTheme) -> E
     let colors = data
         .category_usage
         .iter()
-        .map(|(_, path)| color_for_category(data.classes, path, t.uncategorized))
+        .map(|(_, path)| {
+            crate::theme::ledger_category_fill(
+                color_for_category(data.classes, path, t.uncategorized),
+                &t,
+            )
+        })
         .collect();
     simple_bars(
         format!("vis-top-categories-{}", usage.len()),
@@ -3367,10 +3375,26 @@ fn visualization_card(
     if editing {
         title_row = title_row.child(drag_handle(view_id, index, state.saving, t));
     }
-    title_row = title_row.child(vis_title(
-        views::visualization_title(data.locale, &element.kind),
-        t,
-    ));
+    let (card_title, card_caption) = match element.kind.as_str() {
+        "timeline_barchart" => {
+            let hourly = data.core.category_by_period.is_empty()
+                || matches!(data.core.period_length.as_str(), "day" | "interval");
+            let title = if hourly {
+                crate::i18n::tr(data.locale, "activity.hourlyActivity")
+            } else {
+                crate::i18n::tr(data.locale, "activity.activityOverTime")
+            };
+            (
+                title.to_string(),
+                Some(crate::i18n::tr(data.locale, "activity.chartCaption").to_string()),
+            )
+        }
+        _ => (
+            views::visualization_title(data.locale, &element.kind).to_string(),
+            None,
+        ),
+    };
+    title_row = title_row.child(text(card_title).font(type_::h4()).color(t.text));
     title_row = title_row.child(spacer());
     if editing {
         let view_remove = view_id.to_string();
@@ -3397,14 +3421,18 @@ fn visualization_card(
     }
     let mut card = col()
         .key(format!("vis-{view_id}-{index}-{}", element.kind))
-        .pt(10.0)
-        .pb(12.0)
+        .pt(12.0)
+        .pb(14.0)
         .gap(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border_light);
     if large {
         card = card.w_full();
     } else {
-        card = card.grow(1.0).shrink().min_w(300.0).max_w(540.0);
+        card = card.grow(1.0).shrink().min_w(300.0);
+    }
+    card = card.child(title_row);
+    if let Some(caption) = card_caption {
+        card = card.child(text(caption).font(type_::label()).color(t.quiet).mt(-4.0));
     }
     let rect_key = card_rect_key(view_id, index);
     card.on_layout(move |s: &mut AppState, rect| {
@@ -3414,7 +3442,6 @@ fn visualization_card(
             .borrow_mut()
             .insert(rect_key.clone(), rect);
     })
-    .child(title_row)
     .child(visualization_body(
         element, view_id, index, data, state, t, kit, overlays,
     ))

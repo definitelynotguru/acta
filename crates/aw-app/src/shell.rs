@@ -454,45 +454,63 @@ fn brand_button(t: AwTheme) -> El {
 }
 
 fn status_lines(s: &AppState, locale: &str, t: AwTheme) -> Vec<El> {
-    let mut out = Vec::new();
-    let (dot, line) = match &s.core {
-        crate::model::Load::Ready(core) => (
-            t.success,
-            format!(
-                "{} {} · {} {}",
-                localized_shell_label(locale, "footer.host"),
-                core.hostname,
+    match &s.core {
+        crate::model::Load::Ready(core) => vec![
+            row()
+                .w_full()
+                .items_start()
+                .gap(7.0)
+                .child(el().size(7.0, 7.0).radius(4.0).fill(t.success).mt(4.0))
+                .child(
+                    text(localized_shell_label(locale, "shell.connected"))
+                        .font(type_::label())
+                        .color(t.text_muted)
+                        .wrap()
+                        .grow(1.0),
+                ),
+            text(format!(
+                "{} {}",
                 localized_shell_label(locale, "footer.version"),
                 core.server_version
-            ),
-        ),
-        crate::model::Load::Loading => (
-            t.quiet,
-            localized_shell_label(locale, "nav.loading").to_string(),
-        ),
-        crate::model::Load::Error(error) => (t.danger, format!("Error: {error}")),
-    };
-    out.push(
-        row()
-            .w_full()
-            .items_start()
-            .gap(6.0)
-            .child(el().size(7.0, 7.0).radius(4.0).fill(dot).mt(4.0))
-            .child(
-                text(line)
-                    .font(type_::label())
-                    .color(t.text_muted)
-                    .wrap()
-                    .grow(1.0),
-            ),
-    );
-    out
+            ))
+            .font(type_::micro())
+            .color(t.quiet)
+            .pl(14.0)
+            .wrap(),
+        ],
+        crate::model::Load::Loading => vec![
+            row()
+                .w_full()
+                .items_start()
+                .gap(6.0)
+                .child(el().size(7.0, 7.0).radius(4.0).fill(t.quiet).mt(4.0))
+                .child(
+                    text(localized_shell_label(locale, "nav.loading"))
+                        .font(type_::label())
+                        .color(t.text_muted),
+                ),
+        ],
+        crate::model::Load::Error(error) => vec![
+            row()
+                .w_full()
+                .items_start()
+                .gap(6.0)
+                .child(el().size(7.0, 7.0).radius(4.0).fill(t.danger).mt(4.0))
+                .child(
+                    text(format!("Error: {error}"))
+                        .font(type_::label())
+                        .color(t.danger)
+                        .wrap()
+                        .grow(1.0),
+                ),
+        ],
+    }
 }
 
 fn sidebar_foot(s: &AppState, locale: &str, t: AwTheme) -> El {
     let mut foot = col()
         .w_full()
-        .gap(5.0)
+        .gap(3.0)
         .pt(10.0)
         .px(18.0)
         .pb(12.0)
@@ -500,29 +518,18 @@ fn sidebar_foot(s: &AppState, locale: &str, t: AwTheme) -> El {
     for line in status_lines(s, locale, t) {
         foot = foot.child(line);
     }
-    foot = foot.child(
-        row()
-            .w_full()
-            .items_start()
-            .gap(6.0)
-            .mt(3.0)
-            .child(ui::stipple_swatch(15.0, t).mt(1.0))
-            .child(
-                text("4×4 stipple · unrecorded coverage")
-                    .font(type_::micro())
-                    .color(t.quiet)
-                    .wrap()
-                    .grow(1.0),
-            ),
-    );
     foot
 }
 
-fn scope_line(s: &AppState, t: AwTheme) -> El {
+fn scope_text(s: &AppState, locale: &str) -> String {
     let host = s
         .core_ready()
         .map(|core| core.hostname.clone())
         .unwrap_or_else(|| "—".into());
+    format!("{} · {host}", localized_shell_label(locale, "shell.server"))
+}
+
+fn scope_line(s: &AppState, locale: &str, t: AwTheme) -> El {
     row()
         .w_full()
         .center_y()
@@ -532,7 +539,7 @@ fn scope_line(s: &AppState, t: AwTheme) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
         .child(icon(&icons::HOST, 13.0).color(t.quiet))
         .child(
-            text(format!("{host} · local"))
+            text(scope_text(s, locale))
                 .font(type_::label())
                 .color(t.quiet),
         )
@@ -596,7 +603,7 @@ fn desktop_sidebar(s: &AppState, locale: &str, t: AwTheme, k: &Kit, layer: &mut 
         .fill(t.surface_muted)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
         .child(brand_button(t))
-        .child(scope_line(s, t))
+        .child(scope_line(s, locale, t))
         .child(sidebar_nav(s, locale, t, k, layer, false))
         .child(sidebar_foot(s, locale, t))
 }
@@ -634,11 +641,7 @@ fn icon_button_styled(
         .on_press(on_press)
 }
 
-fn mobile_top_bar(s: &AppState, _locale: &str, t: AwTheme) -> El {
-    let host = s
-        .core_ready()
-        .map(|core| core.hostname.clone())
-        .unwrap_or_else(|| "—".into());
+fn mobile_top_bar(s: &AppState, locale: &str, t: AwTheme) -> El {
     row()
         .key("top-nav")
         .w_full()
@@ -651,7 +654,7 @@ fn mobile_top_bar(s: &AppState, _locale: &str, t: AwTheme) -> El {
         .child(brand_button(t).px(0.0).pt(0.0).pb(0.0))
         .child(el().w(1.0).h(16.0).fill(t.border))
         .child(
-            text(format!("{host} · local"))
+            text(scope_text(s, locale))
                 .font(type_::label())
                 .color(t.quiet)
                 .grow(1.0),
@@ -713,7 +716,7 @@ fn nav_drawer_overlay(
                 .mr(12.0),
             ),
     );
-    panel = panel.child(scope_line(s, t));
+    panel = panel.child(scope_line(s, locale, t));
     panel = panel.child(sidebar_nav(s, locale, t, k, menu_layer, true));
     panel = panel.child(sidebar_foot(s, locale, t));
 

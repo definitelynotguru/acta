@@ -47,6 +47,9 @@ type MonthFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::M>;
 type WeekdayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::E>;
 type MediumDateTimeFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDT>;
 type MonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
+type LongDateFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMDE>;
+type ShortDateFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::MD>;
+type YearMonthDayFormatter = FixedCalendarDateTimeFormatter<Gregorian, fieldsets::YMD>;
 
 thread_local! {
     static MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> = RefCell::new(HashMap::new());
@@ -56,6 +59,12 @@ thread_local! {
     static MONTH_DAY_FORMATTERS: RefCell<HashMap<String, MonthDayFormatter>> =
         RefCell::new(HashMap::new());
     static SHORT_MONTH_FORMATTERS: RefCell<HashMap<String, MonthFormatter>> =
+        RefCell::new(HashMap::new());
+    static LONG_DATE_FORMATTERS: RefCell<HashMap<String, LongDateFormatter>> =
+        RefCell::new(HashMap::new());
+    static SHORT_DATE_FORMATTERS: RefCell<HashMap<String, ShortDateFormatter>> =
+        RefCell::new(HashMap::new());
+    static YEAR_MONTH_DAY_FORMATTERS: RefCell<HashMap<String, YearMonthDayFormatter>> =
         RefCell::new(HashMap::new());
 }
 
@@ -134,6 +143,72 @@ pub(crate) fn localized_short_month_name(date: NaiveDate, locale_tag: &str) -> S
                     .map(|date| formatter.format(&date).to_string())
             })
             .unwrap_or_else(|| date.format("%b").to_string())
+    })
+}
+
+pub(crate) fn localized_long_date(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    LONG_DATE_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                LongDateFormatter::try_new(locale.into(), fieldsets::YMDE::long())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%A, %B %-d, %Y").to_string())
+    })
+}
+
+pub(crate) fn localized_short_date(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    SHORT_DATE_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                ShortDateFormatter::try_new(locale.into(), fieldsets::MD::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%b %-d").to_string())
+    })
+}
+
+pub(crate) fn localized_year_month_day(date: NaiveDate, locale_tag: &str) -> String {
+    let locale = picker_locale(locale_tag);
+    let key = locale_tag.to_string();
+    YEAR_MONTH_DAY_FORMATTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(&key)
+            && let Ok(formatter) =
+                YearMonthDayFormatter::try_new(locale.into(), fieldsets::YMD::medium())
+        {
+            cache.insert(key.clone(), formatter);
+        }
+        cache
+            .get(&key)
+            .and_then(|formatter| {
+                IcuDate::try_new_gregorian(date.year(), date.month() as u8, date.day() as u8)
+                    .ok()
+                    .map(|date| formatter.format(&date).to_string())
+            })
+            .unwrap_or_else(|| date.format("%b %-d, %Y").to_string())
     })
 }
 
